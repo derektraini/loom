@@ -486,3 +486,67 @@ fn pi_threads_and_a_pi_coordinator_work_through_the_same_hub() {
     assert_eq!(h.thread("t-0002").unwrap().provider, "claude");
     assert!(h.thread_calls("t-0002")[0]["provider"].is_null(), "claude invocations are not pi invocations");
 }
+
+#[test]
+fn a_per_thread_model_change_applies_at_the_next_spawn() {
+    let rules = json!([coord("job", "Started.", json!([start("Job", "do job")])), quiet_reports(), thread_rule("do job", work_script("a.txt", "done")), thread_rule("again", json!([{"report": {"status": "done", "summary": "again done"}}]))]);
+    let mut h = H::new("model", rules);
+    h.send("a job please");
+    h.wait("first turn", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1));
+    h.cmd(Command::SetThreadModel { slug: "demo".into(), tid: "t-0001".into(), model: "sonnet".into(), effort: "high".into() });
+    h.wait("model saved", 5.0, |h| h.thread("t-0001").unwrap().model == "sonnet");
+    // The idle process is closed so the very next message starts one with the new model.
+    h.send_thread("t-0001", "again please");
+    h.wait("second turn", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2));
+    let calls = h.thread_calls("t-0001");
+    assert_eq!(calls.len(), 2);
+    let argv = |i: usize| -> Vec<String> { calls[i]["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
+    assert!(argv(0).windows(2).any(|w| w[0] == "--model" && w[1] == "haiku"));
+    assert!(argv(1).windows(2).any(|w| w[0] == "--model" && w[1] == "sonnet") && argv(1).windows(2).any(|w| w[0] == "--effort" && w[1] == "high"));
+    assert!(argv(1).iter().any(|a| a == "--resume"), "same session, new model");
+}
+
+#[test]
+fn memory_past_its_budget_is_tidied_once_and_can_be_undone() {
+    let tidy = "# Pitfalls\n\n## Use UTC in tests\n<!-- loom: kind=pitfall; hook=tests assume UTC -->\n\nRun the test suite with TZ=UTC.\n";
+    let rules = json!([
+        {"when": {"role": "curator"}, "envelope": {"files": [{"file": "pitfalls.md", "content": tidy}, {"file": "../../project.json", "content": "{}"}, {"file": "decisions.md", "content": "   "}]}},
+        coord("remember one more", "Saved.", json!([{"type": "remember", "file": "decisions.md", "title": "One more", "content": "Another decision.", "kind": "decision"}])),
+    ]);
+    let mut h = H::new("curate", rules);
+    // 200 near-duplicate entries put the index over its 150-line budget.
+    let mut big = String::from("# Pitfalls\n");
+    for i in 0..200 {
+        big.push_str(&format!("\n## UTC note {i}\n<!-- loom: kind=pitfall; hook=utc {i} -->\n\nTests need TZ=UTC ({i}).\n"));
+    }
+    h.cmd(Command::SaveMemoryFile { slug: "demo".into(), file: "pitfalls.md".into(), text: big.clone() });
+    h.wait("the big file", 5.0, |h| h.memory().over_budget());
+    h.send("remember one more thing");
+    h.wait("tidied", 15.0, |h| h.memory().read("pitfalls.md") == tidy);
+    assert!(!h.memory().over_budget());
+    assert!(h.memory().read("decisions.md").contains("Another decision."), "an empty rewrite is refused");
+    assert!(h.store.load_project("demo").unwrap().name == "Demo", "a file name outside memory is confined, not followed");
+    h.wait("the toast", 5.0, |h| h.toasts().iter().any(|t| t.contains("Memory was tidied")));
+    let curator_calls = h.calls().into_iter().filter(|c| c["env"]["LOOM_ROLE"] == "curator").count();
+    assert_eq!(curator_calls, 1);
+    // Another write inside the hour does not tidy again, and Undo restores the previous file.
+    h.cmd(Command::UndoMemory { slug: "demo".into() });
+    h.wait("undone", 5.0, |h| h.memory().read("pitfalls.md") == big);
+    h.send("remember one more thing");
+    h.settle();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(h.calls().into_iter().filter(|c| c["env"]["LOOM_ROLE"] == "curator").count(), 1, "at most once an hour");
+}
+
+#[test]
+fn window_layout_and_the_open_project_are_remembered_across_launches() {
+    let mut h = H::new("prefs", json!([]));
+    let prefs = UiPrefs { last_project: Some("demo".into()), sidebar_width: 300.0, sidebar_open: false, inspector_width: 420.0, inspector_open: true };
+    h.cmd(Command::SaveUi(prefs.clone()));
+    h.wait("state.json", 5.0, |h| h.home.join("state.json").exists());
+    h.restart();
+    h.wait("prefs replayed at startup", 5.0, |h| h.events.iter().any(|e| matches!(e, loom_core::hub::UiEvent::UiPrefs(p) if p == &prefs)));
+    let first = h.events.iter().position(|e| matches!(e, loom_core::hub::UiEvent::UiPrefs(_))).unwrap();
+    let projects = h.events.iter().position(|e| matches!(e, loom_core::hub::UiEvent::Projects { .. })).unwrap();
+    assert!(first < projects, "prefs arrive before the project list so the right project opens");
+}

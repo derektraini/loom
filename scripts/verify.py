@@ -124,6 +124,24 @@ CHECKS = [
     ("M7.scene.cli-missing", 7, "A3", "Scene: CLI-missing banner", "scene", "cli-missing"),
     ("M7.scene.route-choice", 7, "A4", "Scene: manual routing chooser with the stuck banner", "scene", "route-choice"),
 
+    ("M7.thread-model", 7, "F7", "A per-thread model change applies at the next process spawn, same session", "test", "-p loom-core --test hub_lifecycle a_per_thread_model"),
+    ("M4.exploration", 4, "F1", "First-run exploration only proposes (suggestions), and only when asked", "test", "-p loom-core --test hub_routing first_run_exploration"),
+    ("M4.read-thread", 4, "A5", "read_thread feeds a bounded digest into a second turn, at most two hops", "test", "-p loom-core --test hub_routing read_thread_feeds"),
+    ("M4.coordinator-actions", 4, "F2", "Coordinator can park/resolve/stop threads and change enforced settings; cannot override running work", "test", "-p loom-core --test hub_routing the_coordinator_can_park"),
+    ("M4.fuse", 4, "A1", "The daily thread fuse refuses start number 101 and resets the next day", "test", "-p loom-core --test hub_routing the_daily_fuse"),
+    ("M4.priority", 4, "A5", "A user message goes ahead of queued thread reports", "test", "-p loom-core --test hub_routing a_user_message_goes_ahead"),
+    ("M6.ui-drop-delete", 6, "F9", "UI: files dropped on the Context tab are added; Delete asks first and Cancel deletes nothing", "test", "-p loom-app --test ui_flows files_dropped"),
+    ("M9.perf", 9, "infra", "A frame does not get proportionally slower as conversation and transcript history grow", "test", "-p loom-app --test ui_perf"),
+    ("M5.memory-curation", 5, "F5", "Memory past its index budget is tidied by one model call, at most hourly, with history and undo", "test", "-p loom-core --test hub_lifecycle memory_past_its_budget"),
+    ("M7.ui-prefs", 7, "F9", "Window layout and the open project are remembered across launches (state.json, written by the hub)", "test", "-p loom-core --test hub_lifecycle window_layout"),
+    ("M7.ui-reopen", 7, "F9", "UI: the window reopens on the project it was left on, with the Overview as it was", "test", "-p loom-app --test ui_flows the_window_reopens"),
+    ("M9.strip", 9, "infra", "Scripted interaction filmstrip (tap a thread card, back, close the Overview) renders from the fixture scene", "cmd", "mkdir -p evidence/strips && \"$CARGO_TARGET_DIR/debug/loom\" --scene conversation --script fixtures/scripts/open_thread.json --frames 156 --every 12 --cols 5 --size 1280x800 --scale 1 --strip evidence/strips/open_thread.png >/dev/null 2>&1 && test $(stat -f %z evidence/strips/open_thread.png) -gt 200000"),
+    # Things the plan describes that this build does not prove or does not have. Their status and
+    # cause live in scripts/deferred.json so the scorecard says so instead of staying silent.
+    ("M7.limit-real", 7, "F8", "REAL: the shape of a genuine usage-limit stop", "note", ""),
+    ("M7.project-icon", 7, "F9", "Per-project icon setting", "note", ""),
+    ("M9.notify-delivery", 9, "F10", "A desktop notification actually delivered from the bundle", "note", ""),
+    ("M10.import-session", 10, "F1", "Import a local CLI session into a project (the plan's stretch item)", "note", ""),
     ("M8.pi-parser", 8, "F7", "pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume", "test", "-p loom-engine --lib pi"),
     ("M8.pi-engine", 8, "F7", "pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope", "test", "-p loom-engine --test fake_pi"),
     ("M8.pi-hub", 8, "F7", "pi threads and a pi coordinator through the same hub; per-task provider override", "test", "-p loom-core --test hub_lifecycle pi_threads"),
@@ -135,6 +153,12 @@ CHECKS = [
     ("M9.notify-policy", 9, "F10", "Notification policy per project setting (default / every turn / off)", "test", "-p loom-app --lib notification_policy"),
     ("M9.dot", 9, "F4", "UI: the attention dot shows when a thread needs you and the Overview is closed", "test", "-p loom-app --test ui_flows the_dot_shows"),
     ("M9.a11y", 9, "infra", "UI: every control on the live main screen has an accessible name", "test", "-p loom-app --test ui_flows every_control"),
+    ("M10.bundle", 10, "infra", "Loom.app exists on the external drive, is signed (ad hoc) and carries its icon and loomctl", "cmd", "test -x \"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" -a -x \"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loomctl\" -a -s \"$LOOM_BUILD_ROOT/Loom.app/Contents/Resources/Loom.icns\" && codesign --verify \"$LOOM_BUILD_ROOT/Loom.app\""),
+    ("M10.finder-path", 10, "A3", "From the bundle, with a Finder-like environment (PATH=/usr/bin:/bin:/usr/sbin:/sbin), claude is still found and usable", "cmd", "env -i HOME=\"$HOME\" USER=\"$USER\" SHELL=\"$SHELL\" PATH=/usr/bin:/bin:/usr/sbin:/sbin \"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loomctl\" doctor"),
+    ("M10.notify-bundle", 10, "F10", "Launched from the bundle, desktop notifications are available", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --loom-notify-check | grep -q 'available: true'"),
+    ("M10.release-headless", 10, "infra", "The release binary in the bundle renders a scene headlessly (tooling feature)", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --scene conversation --snap \"$LOOM_BUILD_ROOT/scratch/release-snap.png\" --size 1280x800 --scale 1 >/dev/null 2>&1 && test -s \"$LOOM_BUILD_ROOT/scratch/release-snap.png\""),
+    ("M10.windowed", 10, "F1", "Recorded windowed run: Loom.app launched by LaunchServices, project created and a real reply received (evidence/windowed; not re-run here)", "cmd", "test -s evidence/windowed/window.png && grep -q '\"kind\":\"coordinator\"' evidence/windowed/conversation.jsonl"),
+    ("M10.report", 10, "infra", "REPORT.md exists and its scorecard matches this run's verify.json", "cmd", "python3 scripts/scorecard.py --check"),
     ("M9.visual", 9, "infra", "Agent-reviewed visual rubric over every scene (clipping, overlap, contrast, empty states, alignment) >= 90%", "cmd", "python3 scripts/check_visual.py"),
 ]
 
@@ -310,6 +334,8 @@ def main():
                 code, out = run(arg, log, timeout=900, env={"LOOM_REAL": "1"})
                 fails = [l.strip() for l in out.splitlines() if "FAIL" in l]
                 status, detail = ("PASS", (out.strip().splitlines() or ["ok"])[-1][:200]) if code == 0 and not fails else ("FAIL", (fails[0] if fails else f"exit {code}")[:300])
+        elif kind == "note":
+            status, detail = "FAIL", "a note check needs an entry in scripts/deferred.json"
         else:
             status, detail = "FAIL", f"unknown check kind {kind}"
         regression = status == "FAIL" and cid in baseline

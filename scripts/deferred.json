@@ -1,0 +1,6 @@
+{
+ "M7.limit-real": "BLOCKED: a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan; the detection heuristic (last rate_limit_event rejected, or the error text says a usage limit) is exercised only against the fake CLI (M7.limit). Spike S8.",
+ "M7.project-icon": "DEFERRED: not built. Projects have a name and a goal; the icon field exists in project.json but no UI sets it. Cosmetic, cut to protect the vertical slice.",
+ "M9.notify-delivery": "DEFERRED: not observed end to end. From Loom.app notifications are available (M10.notify-bundle) and the policy is tested (M9.notify-policy), but the first post raises the macOS permission prompt, which only Derek can answer.",
+ "M10.import-session": "DEFERRED: not built. The plan lists it as a stretch item outside the overnight ladder."
+}

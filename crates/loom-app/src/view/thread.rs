@@ -45,6 +45,18 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             s.send(Command::LoadReview { slug: sl.clone(), tid: th.clone() });
         }));
     }
+    // Per-thread model: applies the next time the thread's process starts.
+    if t.provider == "claude" {
+        menu = menu.separator().group_label("Model for this thread");
+        for m in ["opus", "sonnet", "haiku"] {
+            let (sl, th, effort) = (slug.clone(), tid.to_owned(), t.effort.clone());
+            menu = menu.item(MenuItem::new(m).key(format!("thread-menu-model-{m}")).checked(t.model == m).disabled(working).on_select(move |s: &mut UiState| {
+                s.open_menu = None;
+                s.send(Command::SetThreadModel { slug: sl.clone(), tid: th.clone(), model: m.to_owned(), effort: effort.clone() });
+            }));
+        }
+        menu = menu.separator();
+    }
     let cwd = t.cwd.clone();
     menu = menu.item(MenuItem::new("Reveal working folder").key("thread-menu-reveal").on_select_tx(move |s: &mut UiState, tx: &mut Tx| {
         s.open_menu = None;
@@ -98,7 +110,11 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
     let mut list = col().key("thread-list").w_full().px(14.0).py(12.0).gap(10.0);
     for it in items {
-        list = list.child(item(k, &slug, tid, it));
+        // Everything but an open permission card is settled text: memoize by content.
+        list = list.child(match it.kind.as_str() {
+            "permission" => item(k, &slug, tid, it),
+            _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, k.dark), || item(k, &slug, tid, it)),
+        });
     }
     let stream = v.streams.get(tid).map(String::as_str).unwrap_or("");
     if !stream.trim().is_empty() {

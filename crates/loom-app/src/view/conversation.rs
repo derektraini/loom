@@ -19,7 +19,12 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
         list = list.child(welcome(p, k));
     }
     for e in &v.conv {
-        list = list.child(entry(s, k, &slug, e));
+        // Plain entries never change once written: memoize them so a streamed delta costs the
+        // rows that changed, not the whole history. Cards read live thread state and are rebuilt.
+        list = list.child(match e.kind.as_str() {
+            "user" | "coordinator" | "system" => rune::memo(format!("entry:{}", e.n), (&e.text, k.dark), || entry(s, k, &slug, e)),
+            _ => entry(s, k, &slug, e),
+        });
     }
     if v.busy {
         // The coordinator's reply as it streams (`say` is first in the envelope so it renders live).
@@ -61,6 +66,7 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
 
 fn empty(s: &UiState, k: &Kit) -> El {
     let cli = match s.claude() {
+        _ if !s.probed && s.clock > 8.0 => "Still starting. If macOS is asking whether Loom may access a folder or a removable volume, answer it: Loom is waiting on that.".to_owned(),
         _ if !s.probed => "Checking for the claude CLI…".to_owned(),
         Some(p) if p.usable() => format!("Using claude {} at {}", p.version.clone().unwrap_or_default(), p.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
         _ => "The claude CLI was not found or is not signed in. Loom drives your own signed-in CLI.".to_owned(),
@@ -79,7 +85,7 @@ fn empty(s: &UiState, k: &Kit) -> El {
             .build(k)
             .key("empty-new"),
     )
-    .child(theme::faint(k, cli).key("empty-cli"))
+    .child(text(cli).key("empty-cli").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().max_w(460.0).align(rune::Align::Center))
 }
 
 fn welcome(p: &Project, k: &Kit) -> El {

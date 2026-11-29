@@ -410,6 +410,7 @@ impl Hub {
                 match self.memory(slug).remember(&file, title, hook.as_deref(), content, kind.as_deref().unwrap_or("reference"), now) {
                     Ok(()) => {
                         self.emit_memory(slug);
+                        self.maybe_curate(slug);
                         self.toast(format!("Saved to memory: {title}"));
                         format!("remembered in {file}")
                     }

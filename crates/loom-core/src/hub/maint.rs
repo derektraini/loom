@@ -503,3 +503,88 @@ impl Hub {
         }
     }
 }
+
+/// The curator's instructions: merge, dedupe and shorten, never invent.
+const CURATE_SYSTEM: &str = r#"You tidy a project's memory files. You are given every topic file. Merge duplicates, drop entries that are obsolete or contradicted by a newer entry, tighten wording, and keep each entry as a `## Title` section followed by a line `<!-- loom: kind=<decision|requirement|pitfall|preference|reference>; hook=<one-line summary> -->` and then its content. Never invent facts and never drop a still-valid decision, requirement or user preference. Reply with one JSON object: {"files": [{"file": "decisions.md", "content": "<the whole new file>"}]} containing only the files you changed."#;
+
+const CURATE_SCHEMA: &str = r#"{"type":"object","properties":{"files":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"content":{"type":"string"}},"required":["file","content"]}}},"required":["files"]}"#;
+
+impl Hub {
+    /// Past the index budget, tidy memory with one model call (at most once an hour per project).
+    /// Every file it rewrites is snapshotted first, so the change can be undone in Settings > Memory.
+    pub(crate) fn maybe_curate(&mut self, slug: &str) {
+        let now = self.now();
+        let mem = self.memory(slug);
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        if !p.meta.memory_enabled || p.curating || now - p.last_curated < 3600 || p.meta.status != ProjectStatus::Active || !mem.over_budget() {
+            return;
+        }
+        let choice = p.meta.coordinator.clone();
+        let Some(provider) = self.providers.get(&choice.provider).cloned() else { return };
+        // Needs structured output; a provider without it keeps the files as they are.
+        if !provider.caps().structured_output {
+            return;
+        }
+        p.curating = true;
+        p.last_curated = now;
+        let dir = self.store.project_dir(slug).join("coordinator");
+        let system_file = dir.join("curate.md");
+        let _ = store::write_atomic(&system_file, CURATE_SYSTEM.as_bytes());
+        let mut prompt = String::from("These are the project's memory files.\n\n");
+        for f in mem.files() {
+            prompt.push_str(&format!("<file name=\"{f}\">\n{}\n</file>\n", mem.read(&f)));
+        }
+        prompt.push_str("\n<event type=\"curate_memory\">\nThe index is over its budget. Tidy the files.\n</event>\n");
+        let spec = loom_engine::Oneshot {
+            cwd: self.store.project_dir(slug),
+            prompt,
+            system_prompt_file: Some(system_file),
+            json_schema: Some(CURATE_SCHEMA.to_owned()),
+            model: choice.model,
+            effort: choice.effort,
+            tools: Vec::new(),
+            env: vec![("LOOM_ROLE".into(), "curator".into()), ("LOOM_PROJECT".into(), slug.to_owned())],
+            max_budget_usd: self.cfg.max_budget_usd,
+            timeout_secs: self.cfg.coordinator_timeout_secs,
+        };
+        let tx = self.tx.clone();
+        let slug = slug.to_owned();
+        std::thread::spawn(move || {
+            let result = provider.oneshot(&spec, &mut |_| {}, &mut |_| {}).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(HubMsg::Curated { slug, result });
+        });
+    }
+
+    pub(crate) fn on_curated(&mut self, slug: &str, result: Result<TurnEnd, String>) {
+        let now = self.now();
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        p.curating = false;
+        let (provider, model) = (p.meta.coordinator.provider.clone(), p.meta.coordinator.model.clone());
+        let Ok(end) = result else { return };
+        let row = crate::usage::row(now, "coordinator", None, &provider, &model, &end.usage, end.usage.cost_total_usd);
+        let _ = self.store.append_usage(slug, &row);
+        if end.reason != loom_engine::EndReason::Completed {
+            return;
+        }
+        let Some(files) = end.structured.as_ref().and_then(|v| v["files"].as_array()).cloned() else { return };
+        let mem = self.memory(slug);
+        let known = mem.files();
+        let mut changed = 0;
+        for f in files.iter().take(12) {
+            let (Some(name), Some(content)) = (f["file"].as_str(), f["content"].as_str()) else { continue };
+            let name = crate::memory::safe_file(Some(name), None);
+            // Only existing topic files are rewritten, and never to nothing.
+            if !known.contains(&name) || content.trim().is_empty() || content == mem.read(&name) {
+                continue;
+            }
+            if mem.write_file(&name, content, now).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.emit_memory(slug);
+            self.toast(format!("Memory was tidied ({changed} file{}). Undo it in Settings > Memory.", if changed == 1 { "" } else { "s" }));
+        }
+        self.emit_usage(slug);
+    }
+}

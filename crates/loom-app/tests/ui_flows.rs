@@ -227,3 +227,55 @@ fn the_dot_shows_when_a_thread_needs_you_and_the_overview_is_closed() {
     assert!(screen_text(&rt).contains("Which locales?"));
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+#[test]
+fn files_dropped_on_the_context_tab_are_added_and_delete_asks_first() {
+    let f = Fake::new("drop", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    let notes = f.root.join("notes.md");
+    std::fs::write(&notes, "dropped").unwrap();
+    rt.update(|s, _| s.tab = loom_app::state::OverviewTab::Context);
+    pump_until(&mut rt, 5.0, "the context tab", |rt| has(rt, "context-empty"));
+    let at = rt.find("context-empty");
+    rt.drop_files(vec![notes], at);
+    pump_until(&mut rt, 10.0, "the dropped file in the library", |rt| rt.state.view().unwrap().library.iter().any(|i| i.path == "files/notes.md"));
+    assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/library/files/notes.md")).unwrap(), "dropped");
+
+    // Delete lives in Settings > Advanced and asks before doing anything.
+    click(&mut rt, "settings-open");
+    rt.update(|s, _| s.settings_tab = SettingsTab::Advanced);
+    pump_until(&mut rt, 5.0, "advanced settings", |rt| has(rt, "settings-delete"));
+    click(&mut rt, "settings-delete");
+    pump_until(&mut rt, 5.0, "the confirm dialog", |rt| has(rt, "confirm-delete") && has(rt, "confirm-cancel"));
+    click(&mut rt, "confirm-cancel");
+    pump_until(&mut rt, 5.0, "dialog closed", |rt| rt.state.confirm.is_none());
+    assert!(f.home.join("projects/demo/project.json").exists(), "cancel deletes nothing");
+    click(&mut rt, "settings-delete");
+    pump_until(&mut rt, 5.0, "the confirm dialog again", |rt| has(rt, "confirm-delete"));
+    click(&mut rt, "confirm-delete");
+    pump_until(&mut rt, 10.0, "the project is gone", |rt| rt.state.projects.is_empty() && !f.home.join("projects/demo").exists());
+    assert!(has(&rt, "empty-new"), "back to the empty state");
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_window_reopens_the_way_it_was_left() {
+    let f = Fake::new("prefs", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Alpha");
+    create_project(&mut rt, "Beta");
+    pump_until(&mut rt, 5.0, "two projects", |rt| has(rt, "project:alpha") && has(rt, "project:beta"));
+    click(&mut rt, "project:alpha");
+    pump_until(&mut rt, 5.0, "alpha open", |rt| rt.state.current.as_deref() == Some("alpha"));
+    click(&mut rt, "overview-toggle");
+    // The layout is handed to the hub about a second later (not on every drag tick).
+    pump_until(&mut rt, 10.0, "state.json written", |_| std::fs::read_to_string(f.home.join("state.json")).is_ok_and(|s| s.contains("\"last_project\": \"alpha\"") && s.contains("\"inspector_open\": false")));
+    loom_app::bridge::shutdown(&mut rt.state);
+    drop(rt);
+
+    let mut rt = f.boot();
+    pump_until(&mut rt, 10.0, "alpha reopened with the Overview closed", |rt| rt.state.current.as_deref() == Some("alpha") && !rt.state.inspector.is_open());
+    assert!(has(&rt, "composer-input"));
+    loom_app::bridge::shutdown(&mut rt.state);
+}

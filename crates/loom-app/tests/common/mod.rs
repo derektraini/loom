@@ -47,6 +47,14 @@ pub fn has(rt: &Runtime<UiState>, key: &str) -> bool {
 }
 
 pub fn click(rt: &mut Runtime<UiState>, key: &str) {
+    // Let layout motion finish first: a click aimed at a moving element lands where it was.
+    for _ in 0..180 {
+        let settled = rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).is_none_or(|e| !e.moving && (e.rect[0] - e.target[0]).abs() < 0.5 && (e.rect[1] - e.target[1]).abs() < 0.5);
+        if settled {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+    }
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element with key {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);

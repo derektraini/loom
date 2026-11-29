@@ -103,6 +103,8 @@ pub enum Command {
     ToggleSchedule { slug: String, id: String },
     DeleteSchedule { slug: String, id: String },
     RunSchedule { slug: String, id: String },
+    /// Remember window layout and the open project for the next launch.
+    SaveUi(UiPrefs),
     Shutdown,
 }
 
@@ -110,6 +112,8 @@ pub enum Command {
 /// paths (conversation entries, transcript items, live text) are incremental.
 #[derive(Clone, Debug)]
 pub enum UiEvent {
+    /// Sent once at startup, before the project list.
+    UiPrefs(UiPrefs),
     Projects { active: Vec<Project>, archived: Vec<Project> },
     Providers(Vec<Probe>),
     Project(Project),
@@ -148,6 +152,7 @@ pub(crate) enum HubMsg {
     CoordDone { slug: String, epoch: u64, result: Result<TurnEnd, String> },
     Prepared { slug: String, tid: String, result: Result<(), String> },
     Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
+    Curated { slug: String, result: Result<TurnEnd, String> },
     SessionClosed { pgid: i32 },
     Tick,
 }
@@ -281,6 +286,9 @@ pub(crate) struct Proj {
     pub reports_due: Option<Instant>,
     pub meters: RateMeters,
     pub stuck: Option<String>,
+    /// A memory-tidying one-shot is running (at most one at a time).
+    pub curating: bool,
+    pub last_curated: i64,
 }
 
 pub(crate) struct Hub {
@@ -369,6 +377,7 @@ impl Hub {
                 HubMsg::CoordDone { slug, epoch, result } => self.on_coord_done(&slug, epoch, result),
                 HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
+                HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
                 HubMsg::SessionClosed { pgid } => self.unregister_child(pgid),
                 HubMsg::Tick => self.tick(),
             }
@@ -382,6 +391,9 @@ impl Hub {
         self.probes.sort_by(|a, b| a.provider.cmp(&b.provider));
         for p in self.store.list_projects() {
             self.load_project(&p.slug);
+        }
+        if let Ok(prefs) = store::read_json::<UiPrefs>(&self.store.home.join("state.json")) {
+            self.emit(UiEvent::UiPrefs(prefs));
         }
         self.emit_projects();
         self.emit(UiEvent::Providers(self.probes.clone()));
@@ -414,6 +426,8 @@ impl Hub {
             reports_due: None,
             meters: RateMeters::default(),
             stuck: None,
+            curating: false,
+            last_curated: 0,
         };
         self.projects.insert(slug.to_owned(), proj);
         self.recover_project(slug);
@@ -681,6 +695,9 @@ impl Hub {
             }),
             Command::DeleteSchedule { slug, id } => self.edit_schedules(&slug, |s| s.retain(|x| x.id != id)),
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
+            Command::SaveUi(prefs) => {
+                let _ = store::write_json(&self.store.home.join("state.json"), &prefs);
+            }
             Command::Shutdown => {}
         }
     }

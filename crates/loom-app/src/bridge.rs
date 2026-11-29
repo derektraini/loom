@@ -60,6 +60,7 @@ pub fn setup(s: &mut UiState, waker: rune::Waker) {
 
 /// `AppSpec::poll`: drain hub events, expire toasts. True only when something visible changed.
 pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
+    let before_clock = s.clock;
     s.clock = clock;
     let events: Vec<UiEvent> = s.inbox.lock().unwrap().drain(..).collect();
     let mut changed = false;
@@ -71,6 +72,26 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.toasts.len() != before;
     if let Some(next) = s.toasts.iter().map(|t| t.due).reduce(f64::min) {
         tx.wake_at(next);
+    }
+    // Remember layout and the open project, at most once a second and never mid-drag.
+    if !s.fixture && s.hub.is_some() && s.probed && clock - s.prefs_saved_at >= 1.0 && !s.sidebar.is_resizing() && !s.inspector.is_resizing() {
+        let prefs = s.prefs();
+        if s.saved_prefs.as_ref() != Some(&prefs) {
+            s.send(loom_core::hub::Command::SaveUi(prefs.clone()));
+            s.saved_prefs = Some(prefs);
+            s.prefs_saved_at = clock;
+        }
+    }
+    // While the hub has not reported in, look again shortly: after a while the empty state
+    // explains what startup may be waiting on.
+    if !s.probed && !s.fixture {
+        let was_patient = before_clock <= 8.0;
+        if clock > 8.0 && was_patient {
+            changed = true;
+        }
+        if clock <= 9.0 {
+            tx.wake_at(clock + 1.0);
+        }
     }
     changed
 }

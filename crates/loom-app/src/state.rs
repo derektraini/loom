@@ -153,6 +153,11 @@ pub struct UiState {
     pub sched_cron: TextEdit,
     pub sched_form: bool,
 
+    /// The project to reopen at launch (from `state.json`), until the project list arrives.
+    pub want_project: Option<String>,
+    /// What was last handed to the hub to remember, and when.
+    pub saved_prefs: Option<UiPrefs>,
+    pub prefs_saved_at: f64,
     /// Set by scenes: fixture state, no hub.
     pub fixture: bool,
     pub clock: f64,
@@ -201,6 +206,9 @@ impl UiState {
             sched_prompt: TextEdit::new(""),
             sched_cron: TextEdit::new("0 9 * * 1"),
             sched_form: false,
+            want_project: None,
+            saved_prefs: None,
+            prefs_saved_at: 0.0,
             fixture: false,
             clock: 0.0,
         }
@@ -250,6 +258,11 @@ impl UiState {
             Some(p) => Some(format!("{}: {}", want, if p.problems.is_empty() { "not found".to_owned() } else { p.problems.join("; ") })),
             None => Some(format!("{want}: not found")),
         }
+    }
+
+    /// The layout and project worth remembering for the next launch.
+    pub fn prefs(&self) -> UiPrefs {
+        UiPrefs { last_project: self.current.clone(), sidebar_width: self.sidebar.width(), sidebar_open: self.sidebar.is_open(), inspector_width: self.inspector.width(), inspector_open: self.inspector.is_open() }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -325,6 +338,19 @@ impl UiState {
     /// Apply one hub event. Returns whether anything visible changed.
     pub fn apply(&mut self, ev: UiEvent) -> bool {
         match ev {
+            UiEvent::UiPrefs(prefs) => {
+                // Restore the window's layout and remember which project to reopen.
+                if prefs.sidebar_width >= self.sidebar.min_width() {
+                    self.sidebar = PaneState::new(248.0).range(180.0, 420.0).with_width(prefs.sidebar_width);
+                }
+                if prefs.inspector_width >= self.inspector.min_width() {
+                    self.inspector = PaneState::new(380.0).range(300.0, 640.0).with_width(prefs.inspector_width);
+                }
+                self.sidebar.set_open(prefs.sidebar_open);
+                self.inspector.set_open(prefs.inspector_open);
+                self.want_project = prefs.last_project.clone();
+                self.saved_prefs = Some(prefs);
+            }
             UiEvent::Projects { active, archived } => {
                 self.projects = active;
                 self.archived = archived;
@@ -335,8 +361,9 @@ impl UiState {
                     self.current = None;
                 }
                 if self.current.is_none() {
-                    if let Some(first) = self.projects.first().map(|p| p.slug.clone()) {
-                        self.select_project(&first);
+                    let wanted = self.want_project.take().filter(|w| self.projects.iter().any(|p| &p.slug == w));
+                    if let Some(open) = wanted.or_else(|| self.projects.first().map(|p| p.slug.clone())) {
+                        self.select_project(&open);
                     }
                 }
             }

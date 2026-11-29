@@ -365,6 +365,21 @@ pub struct RateMeters {
     pub seen_at: i64,
 }
 
+/// What the window remembers between launches (`state.json`). Written by the hub, never by the UI thread.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UiPrefs {
+    #[serde(default)]
+    pub last_project: Option<String>,
+    #[serde(default)]
+    pub sidebar_width: f32,
+    #[serde(default = "yes")]
+    pub sidebar_open: bool,
+    #[serde(default)]
+    pub inspector_width: f32,
+    #[serde(default = "yes")]
+    pub inspector_open: bool,
+}
+
 /// App-level configuration (`config.json` in `LOOM_HOME`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {

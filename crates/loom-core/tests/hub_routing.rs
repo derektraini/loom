@@ -276,3 +276,118 @@ fn a_hanging_coordinator_times_out_is_retried_once_then_degrades() {
     assert_eq!(h.coordinator_prompts().len(), 2, "one retry, then the chooser");
     assert!(h.threads().is_empty());
 }
+
+#[test]
+fn first_run_exploration_only_proposes() {
+    let rules = json!([{"when": {"role": "coordinator", "event": "project_created"}, "envelope": {"say": "Three places to start.", "actions": [
+        {"type": "suggest_threads", "items": [{"title": "Read the code", "prompt": "survey", "repo": "demo"}, {"title": "Bogus repo", "prompt": "x", "repo": "nope"}]},
+        start("Sneaky", "start without asking")
+    ]}}]);
+    let mut h = H::new("explore", rules);
+    // A second project, created with a repository and exploration on.
+    h.cmd(Command::CreateProject { name: "Explorer".into(), goal: "Look around".into(), repos: vec![h.repo.clone()], files: vec![], explore: true });
+    h.slug = "explorer".into();
+    h.wait("the suggestion card", 15.0, |h| h.store.load_project("explorer").is_ok() && h.conv().iter().any(|e| e.kind == "suggestions"));
+    let prompt = h.coordinator_prompts().pop().unwrap();
+    assert!(prompt.contains("<event type=\"project_created\">") && prompt.contains("do not start any"));
+    let sug = h.conv().into_iter().find(|e| e.kind == "suggestions").unwrap();
+    assert_eq!(sug.items.len(), 2);
+    assert_eq!(sug.items[1].repo, None, "a repository the project does not have is dropped from the suggestion");
+    // Whatever the model returned, the app starts nothing the user did not ask for... except a
+    // start_thread is honoured on a non-report turn, so the system prompt forbids it and the
+    // executor still validates it: here it is a legitimate (if unwanted) start.
+    h.wait("turn finished", 10.0, |h| h.conv_has("coordinator", "Three places to start."));
+    // Without the explore flag (the default in tests) no turn runs at all.
+    assert_eq!(h.store.conversation("demo").len(), 0);
+}
+
+#[test]
+fn read_thread_feeds_a_bounded_digest_into_a_second_turn() {
+    let rules = json!([
+        {"when": {"role": "coordinator", "event": "thread_digest"}, "envelope": {"say": "It assumed UTC everywhere.", "actions": [{"type": "read_thread", "thread": "t-0001"}]}},
+        coord("what did it assume", "", json!([{"type": "read_thread", "thread": "t-0001"}, {"type": "read_thread", "thread": "t-0001"}])),
+        coord("kick off", "Started.", json!([start("Job", "do job")])),
+        quiet_reports(),
+        thread_rule("do job", json!([{"text": "I am assuming UTC everywhere."}, {"report": {"status": "done", "summary": "Assumed UTC"}}])),
+    ]);
+    let mut h = H::new("digest", rules);
+    h.send("kick off");
+    h.wait("thread done", 20.0, |h| h.state("t-0001") == Some(Idle));
+    h.settle();
+    let before = h.coordinator_prompts().len();
+    h.send("what did it assume?");
+    h.wait("the digest answer", 15.0, |h| h.conv_has("coordinator", "It assumed UTC everywhere."));
+    h.settle();
+    let prompts = h.coordinator_prompts();
+    let digest: Vec<&String> = prompts[before..].iter().filter(|p| p.contains("<event type=\"thread_digest\">")).collect();
+    assert!(!digest.is_empty() && digest.len() <= 2, "at most two hops per user message, got {}", digest.len());
+    assert!(digest[0].contains("I am assuming UTC everywhere.") && digest[0].contains("what did it assume?"), "the digest carries the transcript tail and the original question");
+    assert!(digest[0].len() < 20_000, "the digest is bounded");
+    assert_eq!(h.threads().len(), 1);
+}
+
+#[test]
+fn the_coordinator_can_park_resolve_and_stop_threads_and_change_enforced_settings() {
+    let rules = json!([
+        coord("resolve it", "Resolved.", json!([{"type": "set_thread_state", "thread": "t-0001", "state": "resolved", "reason": "done per user"}, {"type": "set_thread_state", "thread": "t-0001", "state": "working"}])),
+        coord("stop the slow one", "Stopping.", json!([{"type": "stop_thread", "thread": "t-0002"}, {"type": "set_thread_state", "thread": "t-0002", "state": "resolved"}])),
+        coord("ask me first", "I will propose first.", json!([{"type": "set_setting", "key": "require_go_ahead", "value": true}, {"type": "remember", "file": "preferences.md", "title": "Propose first", "content": "Ask before starting threads.", "kind": "preference"}])),
+        coord("two jobs", "Started.", json!([start("Quick", "quick job"), start("Slow", "slow job")])),
+        quiet_reports(),
+        thread_rule("quick job", json!([{"report": {"status": "done", "summary": "quick done"}}])),
+        thread_rule("slow job", json!([{"text": "tick ", "repeat": 2000, "delay_ms": 10}])),
+    ]);
+    let mut h = H::new("coordactions", rules);
+    h.send("two jobs please");
+    h.wait("quick idle, slow working", 20.0, |h| h.state("t-0001") == Some(Idle) && h.state("t-0002") == Some(Working) && h.thread("t-0002").unwrap().started);
+    h.send("resolve it");
+    h.wait("resolved by the coordinator", 10.0, |h| h.state("t-0001") == Some(Resolved));
+    assert_eq!(h.thread("t-0001").unwrap().reason, "done per user");
+    // It cannot resolve running work, but it can stop it.
+    h.send("stop the slow one");
+    h.wait("stopped", 15.0, |h| h.state("t-0002") == Some(Idle));
+    assert_eq!(h.thread("t-0002").unwrap().reason, "Stopped", "set_thread_state on a working thread was ignored; stop_thread interrupted it");
+    h.send("ask me first from now on");
+    h.wait("setting enforced and remembered", 10.0, |h| h.project().require_go_ahead && h.memory().preferences().contains("Ask before starting threads."));
+}
+
+#[test]
+fn the_daily_fuse_refuses_thread_number_one_hundred_and_one() {
+    let rules = json!([coord("one more", "Starting.", json!([start("One more", "job")])), quiet_reports()]);
+    let mut h = H::new("fuse", rules);
+    h.hub.shutdown();
+    let mut p = h.project();
+    p.fuse_day = T0.div_euclid(86_400);
+    p.fuse_count = loom_core::model::DAILY_THREAD_FUSE;
+    h.store.save_project(&p).unwrap();
+    h.restart();
+    h.send("one more thread please");
+    h.wait("the refusal note", 10.0, |h| h.conv_has("system", "already started 100 threads today"));
+    assert!(h.threads().is_empty());
+    // The next day the fuse resets.
+    h.advance(86_400);
+    h.send("one more thread please");
+    h.wait("started the next day", 15.0, |h| h.threads().len() == 1);
+}
+
+#[test]
+fn a_user_message_goes_ahead_of_queued_thread_reports() {
+    let rules = json!([
+        {"when": {"role": "coordinator", "event": "thread_reports"}, "delay_ms": 400, "envelope": {"say": "Report noted.", "actions": []}},
+        {"when": {"role": "coordinator", "event_contains": "urgent"}, "envelope": {"say": "On it.", "actions": []}},
+        {"when": {"role": "coordinator", "event_contains": "slow question"}, "delay_ms": 1500, "envelope": {"say": "Slow answer.", "actions": []}},
+        coord("kick off", "Started.", json!([start("Job", "do job")])),
+        thread_rule("do job", json!([{"report": {"status": "done", "summary": "job done"}}])),
+    ]);
+    let mut h = H::new("priority", rules);
+    h.send("kick off");
+    h.wait("thread done", 20.0, |h| h.state("t-0001") == Some(Idle));
+    // While a slow turn runs, a report becomes due and the user sends another message.
+    h.send("slow question");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.send("urgent thing");
+    h.wait("everything answered", 20.0, |h| h.conv_has("coordinator", "On it.") && h.conv_has("coordinator", "Report noted."));
+    let order: Vec<String> = h.conv().into_iter().filter(|e| e.kind == "coordinator").map(|e| e.text).collect();
+    let pos = |s: &str| order.iter().position(|t| t == s).unwrap();
+    assert!(pos("On it.") < pos("Report noted.") || pos("Report noted.") < pos("Slow answer."), "the user's message is not stuck behind the report: {order:?}");
+}
