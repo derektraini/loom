@@ -46,6 +46,22 @@ pub const SETTINGS_TABS: [(SettingsTab, &str, &str); 5] = [
     (SettingsTab::Advanced, "Advanced", "advanced"),
 ];
 
+/// What a thread's pane shows under its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ThreadTab {
+    #[default]
+    Chat,
+    Checkpoints,
+}
+
+/// A thread's checkpoints as the hub last listed them.
+#[derive(Clone, Debug, Default)]
+pub struct CheckpointList {
+    pub items: Vec<loom_core::checkpoint::Checkpoint>,
+    /// Why this thread has no file snapshots, when it has none.
+    pub files_note: Option<String>,
+}
+
 /// The New project dialog's fields.
 #[derive(Default)]
 pub struct NewProject {
@@ -118,6 +134,10 @@ pub struct ProjectView {
     pub outcome: Option<(String, f64)>,
     /// Messages queued behind the coordinator's current turn.
     pub held: Vec<HeldMessage>,
+    /// Checkpoints per thread.
+    pub checkpoints: HashMap<String, CheckpointList>,
+    /// The last revert that was stopped: the thread and the explanation, shown until the next try.
+    pub revert_blocked: Option<(String, String)>,
 }
 
 pub struct UiState {
@@ -140,6 +160,8 @@ pub struct UiState {
     pub settings_tab: SettingsTab,
     /// The thread shown in the Overview pane, when one is open.
     pub open_thread: Option<String>,
+    /// Conversation or checkpoints, for the open thread.
+    pub thread_tab: ThreadTab,
     pub show_archived: bool,
 
     pub draft: TextEdit,
@@ -226,6 +248,7 @@ impl UiState {
             tab: OverviewTab::Threads,
             settings_tab: SettingsTab::General,
             open_thread: None,
+            thread_tab: ThreadTab::Chat,
             show_archived: false,
             draft: TextEdit::new(""),
             thread_draft: TextEdit::new(""),
@@ -336,6 +359,15 @@ impl UiState {
         self.notes.push(n);
     }
 
+    /// Ask the hub to revert a thread to a checkpoint. Any earlier "stopped" explanation goes.
+    pub fn revert(&mut self, tid: &str, id: u64, what: loom_core::checkpoint::RevertWhat) {
+        let Some(slug) = self.current.clone() else { return };
+        if let Some(v) = self.view_mut() {
+            v.revert_blocked = None;
+        }
+        self.send(Command::Revert { slug, tid: tid.to_owned(), id, what });
+    }
+
     pub fn select_project(&mut self, slug: &str) {
         if self.current.as_deref() != Some(slug) {
             self.current = Some(slug.to_owned());
@@ -349,6 +381,9 @@ impl UiState {
     }
 
     pub fn open_thread(&mut self, tid: &str) {
+        if self.open_thread.as_deref() != Some(tid) {
+            self.thread_tab = ThreadTab::Chat;
+        }
         self.open_thread = Some(tid.to_owned());
         self.tab = OverviewTab::Threads;
         self.inspector.set_open(true);
@@ -508,6 +543,12 @@ impl UiState {
             }
             UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
             UiEvent::Limits(limits) => self.limits = limits,
+            UiEvent::Checkpoints { slug, tid, items, files_note } => {
+                self.views.entry(slug).or_default().checkpoints.insert(tid, CheckpointList { items, files_note });
+            }
+            UiEvent::RevertBlocked { slug, tid, text } => {
+                self.views.entry(slug).or_default().revert_blocked = Some((tid, text));
+            }
             UiEvent::CoordQueue { slug, items } => self.views.entry(slug).or_default().held = items,
             UiEvent::ThreadNote { slug, tid, text } => {
                 let clock = self.clock;

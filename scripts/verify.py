@@ -214,6 +214,16 @@ CHECKS = [
     ("P3.scene.composer-queue", P3, "T3", "Scene: both composers with queued messages and hint lines", "scene", "composer-queue"),
     ("P3.real.R13", P3, "T3", "REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply", "real", "r13"),
     ("P3.real.R14", P3, "T3", "REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it)", "real", "r14"),
+    ("P4.git", P4, "T4", "Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository", "test", "-p loom-core --lib checkpoint"),
+    ("P4.every-turn", P4, "T4", "Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree", "test", "-p loom-core --test hub_phase2 every_ended_turn_is_checkpointed"),
+    ("P4.revert", P4, "T4", "Revert files only / chat only / both; each revert is checkpointed first and undone from that row; a chat revert starts a fresh provider session briefed with the conversation so far, and undoing it resumes the original session; nothing outside the worktree and transcript is touched", "test", "-p loom-core --test hub_phase2 revert_files_chat_or_both"),
+    ("P4.conflict", P4, "T4", "A files revert stops with a plain explanation when the worktree changed outside the thread (no force, no checkpoint written, chat revert still available) and nothing is reverted under a running turn; a stopped turn is checkpointed too", "test", "-p loom-core --test hub_phase2 a_files_revert_stops"),
+    ("P4.no-worktree", P4, "T4", "A thread that works in the shared repository says in place that its files are not checkpointed; a files revert is refused with that reason", "test", "-p loom-core --test hub_phase2 a_thread_without_its_own_worktree"),
+    ("P4.merge-prune", P4, "T4", "Checkpoints are excluded from the in-app merge (no checkpoint commit on the base branch), kept across the merge and a pause, and pruned when the project is deleted; a research thread keeps its own in a private repository", "test", "-p loom-core --test hub_phase2 checkpoints_stay_out_of_the_merge"),
+    ("P4.ui-checkpoints", P4, "T4", "UI: the checkpoint list shows each turn (time, summary, files changed) with three revert actions; revert files and undo from the list; a conflict is explained in place and forces nothing; chat revert rewinds the conversation", "test", "-p loom-app --test ui_phase2 the_checkpoint_list_reverts"),
+    ("P4.scene.thread-checkpoints", P4, "T4", "Scene: checkpoint list with a stopped revert's explanation", "scene", "thread-checkpoints"),
+    ("P4.windowed", P4, "T4", "Windowed screenshot of the checkpoint list is in evidence/phase2/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase2/windowed/checkpoints.png"),
+    ("P4.real.R15", P4, "T4", "REAL: a real claude thread is checkpointed (hidden refs, untracked file in the snapshot); files revert and undo; a chat revert continues on a fresh real session", "real", "r15"),
     ("P1.real.R11", P1, "T1", "REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends", "real", "r11"),
 ]
 
@@ -224,7 +234,7 @@ SCENE_KEYS = {
     "conversation": ["composer-input", "composer-send", "conv-list", "entry:1", "entry:2", "thread-card:t-0001", "sidebar-new", "project:checkout-redesign", "overview-toggle"],
     "suggestions": ["suggest:3:start:1", "suggest:3:start-all", "proposal:4:apply", "proposal:4:dismiss"],
     "overview-groups": ["limits", "limits-5h", "limits-7d", "overview-tabs", "group:ready_for_review", "group:waiting_on_you", "group:working", "group:landing", "group:idle", "group:resolved", "thread:t-0001"],
-    "thread-open": ["thread-back", "thread-menu", "thread-composer-input", "thread-list", "item:1", "thread-review", "thread-state"],
+    "thread-open": ["thread-tabs", "thread-back", "thread-menu", "thread-composer-input", "thread-list", "item:1", "thread-review", "thread-state"],
     "permission": ["perm:req-1:allow", "perm:req-1:allow-session", "perm:req-1:deny", "thread-reason"],
     "context": ["context-add", "context-add-folder", "context-item:f-1", "context-item:f-3"],
     "scheduled": ["sched-new", "sched:s-001", "sched-toggle:s-001"],
@@ -242,6 +252,7 @@ SCENE_KEYS = {
     "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "cperm:req-1:allow", "cperm:req-1:deny"],
     "strip-parked": ["strip", "strip-field", "strip-chip:t-0002", "limits", "limits-5h", "limits-7d", "limits-5h-reset"],
     "composer-queue": ["composer-queue", "cqueue:1", "cqueue:1:remove", "cqueue:2", "composer-hint", "thread-queue", "tqueue:5", "tqueue:5:remove", "tqueue:5:send", "thread-composer-hint"],
+    "thread-checkpoints": ["thread-tabs", "checkpoints", "checkpoints-blocked", "checkpoint:4", "checkpoint:3", "checkpoint:3:files", "checkpoint:3:chat", "checkpoint:3:both"],
     "thread-parked": ["thread-park", "thread-continue", "thread-state", "strip-chip:t-0002"],
     "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
 }

@@ -259,6 +259,14 @@ pub struct ThreadMeta {
     /// Set while the thread is parked on a usage limit. Persisted, so a park survives a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_park: Option<LimitPark>,
+    /// The chat was reverted onto a fresh provider session: the next message must carry the
+    /// conversation so far, because the agent has no memory of it.
+    #[serde(default)]
+    pub reseed: bool,
+    /// The git tree the worktree is expected to hold: what the last checkpoint recorded, or what
+    /// the last revert restored. A different tree means something changed outside the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_tree: Option<String>,
 }
 
 /// A thread parked on its plan's usage limit. The turn that hit the limit is kept in the

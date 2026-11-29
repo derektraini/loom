@@ -464,6 +464,52 @@ fn r14(s: &mut S) -> Check {
     Ok(format!("pi {} accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it", pi.version.unwrap_or_default()))
 }
 
+/// P4: checkpoints and revert with a real `claude` thread in a real worktree.
+fn r15(s: &mut S) -> Check {
+    use loom_core::checkpoint::{Checkpoint, RevertWhat, list_refs};
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Hello file".into(), prompt: "Create a file named hello.txt containing exactly the text hello. Do not commit it. Then report.".into(), repo: Some("demo".into()) });
+    s.wait("the first turn", 240, |s| s.settled("t-0001"))?;
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    let dir = PathBuf::from(&t.cwd);
+    if !dir.join("hello.txt").exists() {
+        return Err(format!("BLOCKED the worker did not create hello.txt, so there is nothing to revert; {}", s.dump()));
+    }
+    let rows = |s: &S| -> Vec<Checkpoint> { loom_core::store::read_jsonl(&s.store.thread_dir("smoke", "t-0001").join("checkpoints.jsonl")) };
+    s.wait("the turn's checkpoint", 20, |s| rows(s).iter().any(|c| c.kind == "turn"))?;
+    let cps = rows(s);
+    let (start, turn) = (cps.iter().find(|c| c.kind == "start").ok_or("no start checkpoint")?.clone(), cps.iter().find(|c| c.kind == "turn").unwrap().clone());
+    let refs = list_refs(&s.repo, "refs/loom/checkpoints/smoke/t-0001/");
+    if refs.len() < 2 {
+        return Err(format!("expected a hidden ref per checkpoint, found {refs:?}"));
+    }
+    let tree = git(&s.repo, &["ls-tree", "-r", "--name-only", turn.oid.as_deref().unwrap_or("")]);
+    if !tree.lines().any(|l| l == "hello.txt") {
+        return Err(format!("the turn's snapshot does not hold the untracked hello.txt: {tree:?}"));
+    }
+    // Files only, to the start, and back.
+    s.hub.send(Command::Revert { slug: "smoke".into(), tid: "t-0001".into(), id: start.id, what: RevertWhat::Files });
+    s.wait("the files revert", 20, |_| !dir.join("hello.txt").exists())?;
+    let undo = rows(s).into_iter().rev().find(|c| c.kind == "before_revert").ok_or("the revert was not checkpointed first")?;
+    s.hub.send(Command::Revert { slug: "smoke".into(), tid: "t-0001".into(), id: undo.id, what: RevertWhat::Files });
+    s.wait("the undo", 20, |_| dir.join("hello.txt").exists())?;
+    // Chat to the start: the real CLI must accept a fresh session for the same thread.
+    let old_session = t.native_session_id.clone();
+    s.hub.send(Command::Revert { slug: "smoke".into(), tid: "t-0001".into(), id: start.id, what: RevertWhat::Chat });
+    s.wait("the chat revert", 20, |s| s.thread("t-0001").is_some_and(|x| x.native_session_id != old_session))?;
+    if s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "report") {
+        return Err("the transcript still holds the reverted turn".into());
+    }
+    let turns = s.thread("t-0001").unwrap().turns;
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not use any tools. Have you created any file in this conversation? Answer with the single word YES or NO.".into() });
+    s.wait("a turn on the fresh session", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
+    let after = s.thread("t-0001").unwrap();
+    if matches!(after.state, ThreadState::WaitingOnYou) {
+        return Err(format!("the fresh session failed: {}", after.reason));
+    }
+    let said: String = s.store.transcript("smoke", "t-0001").iter().filter(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    Ok(format!("{} hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered {:?} when asked whether it had created a file", refs.len(), clip(&said.replace('\n', " "), 40)))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -498,7 +544,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r12" => r12(&mut s),
         "r13" => r13(&mut s),
         "r14" => r14(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14)"),
+        "r15" => r15(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15)"),
     };
     s.hub.shutdown();
     match result {

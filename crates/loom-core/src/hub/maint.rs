@@ -57,6 +57,7 @@ impl Hub {
                 }
                 self.tr_push(slug, &tid, "system", "The worker process disappeared. Nothing was re-sent; send a message to continue.", |_| {});
                 self.set_state(slug, &tid, &Ev::Lost("The worker process disappeared".into()));
+                self.checkpoint(slug, &tid, "turn", "Interrupted: the worker process disappeared");
             }
             // Usage limits: continue at the reported reset, once, if the project allows it.
             let resume: Vec<String> = self.projects[slug]
@@ -178,6 +179,8 @@ impl Hub {
                     }
                     self.tr_push(slug, &tid, "system", "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped.", |_| {});
                     self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
+                    // Whatever the cut-off turn left in the worktree is part of the thread's history.
+                    self.checkpoint(slug, &tid, "turn", "Interrupted when Loom quit");
                 }
                 ThreadState::WaitingOnYou => {
                     // An open permission prompt died with its process.
@@ -344,6 +347,7 @@ impl Hub {
                 let why = if self.stopping { "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped." } else { "Stopped because the project was paused. Nothing will be re-sent on resume." };
                 self.tr_push(slug, &tid, "system", why, |_| {});
                 self.set_state(slug, &tid, &Ev::Lost(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));
+                self.checkpoint(slug, &tid, "turn", if self.stopping { "Interrupted when Loom quit" } else { "Stopped: the project was paused" });
             }
         }
         for j in joins {
@@ -417,6 +421,8 @@ impl Hub {
             None => std::fs::read_dir(dir.join("threads")).map(|rd| rd.flatten().filter_map(|e| store::read_json(&e.path().join("thread.json")).ok()).collect()).unwrap_or_default(),
         };
         let repos: Vec<Repo> = store::read_json::<Project>(&dir.join("project.json")).map(|p| p.repos).unwrap_or_default();
+        // Checkpoints are pruned with the project (the thread branches are kept, as before).
+        self.prune_checkpoints(slug, &repos);
         let mut manifest = Vec::new();
         for t in threads.iter().filter(|t| t.branch.is_some()) {
             let wt = PathBuf::from(&t.cwd);

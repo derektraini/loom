@@ -431,3 +431,254 @@ fn pi_threads_steer_natively_and_queue_the_same_way() {
     let queued = stdin.iter().find(|l| l["message"].as_str().is_some_and(|m| m.contains("queued for pi"))).expect("the queued message reached pi");
     assert!(queued["streamingBehavior"].is_null(), "{queued}");
 }
+
+// ---- P4: per-turn checkpoints and revert ------------------------------------------------------
+
+use loom_core::checkpoint::{Checkpoint, RevertWhat, list_refs};
+
+fn cps(h: &H, tid: &str) -> Vec<Checkpoint> {
+    loom_core::store::read_jsonl(&h.store.thread_dir("demo", tid).join("checkpoints.jsonl"))
+}
+
+fn revert(h: &H, tid: &str, id: u64, what: RevertWhat) {
+    h.cmd(Command::Revert { slug: "demo".into(), tid: tid.into(), id, what });
+}
+
+fn wt(h: &H, tid: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(h.thread(tid).unwrap().cwd)
+}
+
+fn file(dir: &std::path::Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(rel)).ok()
+}
+
+fn blocked(h: &H) -> Option<String> {
+    h.events.iter().rev().find_map(|e| if let UiEvent::RevertBlocked { text, .. } = e { Some(text.clone()) } else { None })
+}
+
+fn two_turn_rules() -> Value {
+    json!([
+        coord("build", "Started.", json!([start("Build it", "turn one")])),
+        quiet_reports(),
+        // Later turns first: a session briefed after a chat revert is sent the earlier
+        // conversation too, and the first matching rule wins.
+        thread_rule("turn four", json!([{"report": {"status": "done", "summary": "Did turn four"}}])),
+        thread_rule("turn three", json!([{"report": {"status": "done", "summary": "Did turn three"}}])),
+        thread_rule("turn two", json!([
+            {"fs": {"write": "a.txt", "content": "two\n"}}, {"fs": {"write": "sub/b.txt", "content": "b\n"}},
+            {"report": {"status": "done", "summary": "Did turn two"}}
+        ])),
+        thread_rule("turn one", json!([
+            {"fs": {"write": "a.txt", "content": "one\n"}}, {"git_commit": "one"},
+            {"fs": {"write": "untracked.txt", "content": "never committed\n"}},
+            {"report": {"status": "done", "summary": "Did turn one"}}
+        ])),
+    ])
+}
+
+/// A thread that has finished two turns, each with file changes.
+fn two_turns(tag: &str) -> H {
+    let mut h = H::new(tag, two_turn_rules());
+    h.send("build it");
+    h.wait("turn one", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state == ReadyForReview) && cps(h, "t-0001").len() == 2);
+    h.send_thread("t-0001", "turn two");
+    h.wait("turn two", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2 && t.state == ReadyForReview) && cps(h, "t-0001").len() == 3);
+    h
+}
+
+#[test]
+fn every_ended_turn_is_checkpointed_in_a_hidden_ref_with_untracked_files() {
+    let h = two_turns("p4-refs");
+    let rows = cps(&h, "t-0001");
+    assert_eq!(rows.iter().map(|c| (c.kind.as_str(), c.turn)).collect::<Vec<_>>(), [("start", 0), ("turn", 1), ("turn", 2)]);
+    // One hidden ref per checkpoint, named by project, thread and turn.
+    assert_eq!(list_refs(&h.repo, "refs/loom/checkpoints/"), ["refs/loom/checkpoints/demo/t-0001/0000", "refs/loom/checkpoints/demo/t-0001/0001", "refs/loom/checkpoints/demo/t-0001/0002"]);
+    assert_eq!(rows[1].refname.as_deref(), Some("refs/loom/checkpoints/demo/t-0001/0001"));
+    // The snapshot is the worktree's full state: committed, modified and untracked files.
+    let tree = |c: &Checkpoint| git(&h.repo, &["ls-tree", "-r", "--name-only", c.oid.as_deref().unwrap()]);
+    assert!(tree(&rows[1]).lines().any(|l| l == "untracked.txt") && tree(&rows[1]).lines().any(|l| l == "a.txt"));
+    assert!(tree(&rows[2]).lines().any(|l| l == "sub/b.txt"));
+    assert_eq!(git(&h.repo, &["show", &format!("{}:a.txt", rows[2].oid.as_deref().unwrap())]), "two");
+    assert!(!tree(&rows[0]).contains("a.txt"), "the start is the base");
+    // The turn's summary, its file count and its transcript position are recorded alongside.
+    assert_eq!((rows[1].summary.as_str(), rows[2].summary.as_str()), ("Did turn one", "Did turn two"));
+    assert_eq!((rows[0].files_changed, rows[1].files_changed, rows[2].files_changed), (0, 2, 2));
+    assert_eq!(rows[0].transcript_n, 0);
+    let last_n = h.transcript("t-0001").last().unwrap().n;
+    assert!(rows[1].transcript_n > 0 && rows[1].transcript_n < rows[2].transcript_n && rows[2].transcript_n <= last_n);
+    assert!(rows.iter().all(|c| c.native_session_id == h.thread("t-0001").unwrap().native_session_id));
+    // Hidden: no branch, nothing on the thread's branch, and the worktree was not disturbed.
+    assert!(!git(&h.repo, &["branch", "--all"]).contains("checkpoint"));
+    let branch = h.thread("t-0001").unwrap().branch.unwrap();
+    assert!(!git(&h.repo, &["log", "--format=%H", &branch]).contains(rows[2].oid.as_deref().unwrap()));
+    assert!(git(&wt(&h, "t-0001"), &["status", "--porcelain"]).contains("?? untracked.txt"), "the untracked file is still untracked");
+    // The UI is given the list, and files are available for this thread.
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Checkpoints { tid, items, files_note: None, .. } if tid == "t-0001" && items.len() == 3)));
+}
+
+#[test]
+fn revert_files_chat_or_both_and_every_revert_is_undoable() {
+    let mut h = two_turns("p4-revert");
+    let dir = wt(&h, "t-0001");
+    let session_a = h.thread("t-0001").unwrap().native_session_id;
+    let has_report = |h: &H, s: &str| h.transcript("t-0001").iter().any(|i| i.kind == "report" && i.text.contains(s));
+
+    // Files only, to turn 1: the files go back, the chat stays, and the revert was checkpointed first.
+    revert(&h, "t-0001", 2, RevertWhat::Files);
+    h.wait("files reverted", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").as_deref() == Some("one\n") && cps(h, "t-0001").len() == 4);
+    assert!(file(&dir, "sub/b.txt").is_none() && !dir.join("sub").exists(), "a file created since is gone");
+    assert_eq!(file(&dir, "untracked.txt").as_deref(), Some("never committed\n"), "an untracked file of that turn is kept");
+    assert!(has_report(&h, "Did turn two"), "the chat is untouched");
+    let before = cps(&h, "t-0001").pop().unwrap();
+    assert_eq!((before.kind.as_str(), before.summary.as_str()), ("before_revert", "Before reverting files to turn 1"));
+    h.wait("the revert noted in the thread", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.starts_with("Reverted files to turn 1.") && i.text.contains("To undo")));
+    // Undo it: revert to the checkpoint the revert took.
+    revert(&h, "t-0001", before.id, RevertWhat::Files);
+    h.wait("the revert undone", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").as_deref() == Some("two\n") && file(&wt(h, "t-0001"), "sub/b.txt").is_some());
+    assert!(blocked(&h).is_none(), "a revert never trips the outside-change check for the next one");
+
+    // Chat only, to turn 1: the transcript goes back, the files stay, the agent starts afresh.
+    let n = cps(&h, "t-0001").len();
+    revert(&h, "t-0001", 2, RevertWhat::Chat);
+    h.wait("chat reverted", 10.0, |h| !has_report(h, "Did turn two") && cps(h, "t-0001").len() == n + 1);
+    assert!(has_report(&h, "Did turn one"));
+    assert_eq!(file(&dir, "a.txt").as_deref(), Some("two\n"), "files untouched");
+    let t = h.thread("t-0001").unwrap();
+    assert!(t.native_session_id != session_a && !t.started && t.reseed, "a fresh provider session, to be briefed");
+    let chat_undo = cps(&h, "t-0001").pop().unwrap();
+    assert_eq!(chat_undo.summary, "Before reverting chat to turn 1");
+    // Its next message carries the conversation so far, and only that.
+    h.send_thread("t-0001", "turn three");
+    h.wait("turn three on the new session", 30.0, |h| has_report(h, "Did turn three"));
+    let call = h.thread_calls("t-0001").pop().unwrap();
+    assert_eq!(call["resume"], false);
+    let sent = call["stdin"].as_array().unwrap().iter().find(|l| l["type"] == "user").unwrap().to_string();
+    assert!(sent.contains("<conversation_so_far>") && sent.contains("Did turn one") && !sent.contains("Did turn two"), "{sent}");
+    assert!(!h.thread("t-0001").unwrap().reseed);
+    // Undo the chat revert: the whole conversation is back, on the original session.
+    revert(&h, "t-0001", chat_undo.id, RevertWhat::Chat);
+    h.wait("the chat revert undone", 10.0, |h| has_report(h, "Did turn two") && !has_report(h, "Did turn three"));
+    let t = h.thread("t-0001").unwrap();
+    assert!(t.native_session_id == session_a && t.started && !t.reseed, "the original session is that point in time");
+    h.send_thread("t-0001", "turn four");
+    h.wait("turn four", 30.0, |h| has_report(h, "Did turn four"));
+    let call = h.thread_calls("t-0001").pop().unwrap();
+    assert_eq!((call["resume"].as_bool(), call["session_id"].as_str()), (Some(true), Some(session_a.as_str())));
+    assert!(!call["stdin"].to_string().contains("<conversation_so_far>"));
+
+    // Both, to the start: base files, empty conversation.
+    revert(&h, "t-0001", 1, RevertWhat::Both);
+    h.wait("back to the start", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").is_none() && !has_report(h, "Did turn one"));
+    assert!(file(&dir, "untracked.txt").is_none() && file(&dir, "README.md").is_some());
+    let tr = h.transcript("t-0001");
+    assert!(tr.iter().all(|i| i.kind == "system"), "only the revert's own notes remain: {tr:?}");
+    assert_eq!(h.state("t-0001"), Some(Idle));
+    // Nothing outside the thread's worktree and transcript was touched.
+    assert_eq!(git(&h.repo, &["status", "--porcelain"]), "");
+    assert_eq!(file(&h.repo, "README.md").as_deref(), Some("hello\n"));
+}
+
+#[test]
+fn a_files_revert_stops_on_changes_made_outside_the_thread_and_while_it_works() {
+    let rules = json!([
+        coord("build", "Started.", json!([start("Build it", "turn one")])),
+        quiet_reports(),
+        thread_rule("turn one", json!([{"fs": {"write": "a.txt", "content": "one\n"}}, {"report": {"status": "done", "summary": "Did turn one"}}])),
+        thread_rule("long turn", json!([{"text": "tick ", "delay_ms": 50, "repeat": 200}])),
+    ]);
+    let mut h = H::new("p4-conflict", rules);
+    h.send("build it");
+    h.wait("turn one", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state == ReadyForReview) && cps(h, "t-0001").len() == 2);
+    let dir = wt(&h, "t-0001");
+    // Someone edits the worktree by hand after the thread's turn.
+    std::fs::write(dir.join("hand.txt"), "mine\n").unwrap();
+    std::fs::write(dir.join("a.txt"), "edited by hand\n").unwrap();
+    revert(&h, "t-0001", 1, RevertWhat::Both);
+    h.wait("the revert stopped", 10.0, |h| blocked(h).is_some());
+    let why = blocked(&h).unwrap();
+    assert!(why.starts_with("Nothing was reverted.") && why.contains("a.txt") && why.contains("hand.txt") && why.contains("outside the thread"), "{why}");
+    // Never a force: the hand edits are there, the chat too, and no checkpoint was written.
+    assert_eq!((file(&dir, "hand.txt").as_deref(), file(&dir, "a.txt").as_deref()), (Some("mine\n"), Some("edited by hand\n")));
+    assert_eq!(cps(&h, "t-0001").len(), 2);
+    assert!(h.transcript("t-0001").iter().any(|i| i.kind == "report"));
+    // The chat alone can still be reverted: that touches no file.
+    h.events.clear();
+    revert(&h, "t-0001", 1, RevertWhat::Chat);
+    h.wait("chat reverted", 10.0, |h| !h.transcript("t-0001").iter().any(|i| i.kind == "report"));
+    assert_eq!(file(&dir, "hand.txt").as_deref(), Some("mine\n"));
+    assert!(blocked(&h).is_none());
+
+    // And nothing is reverted under a running turn.
+    h.send_thread("t-0001", "long turn");
+    h.wait("working", 20.0, |h| working(h, "t-0001"));
+    revert(&h, "t-0001", 1, RevertWhat::Chat);
+    h.wait("refused while working", 10.0, |h| blocked(h).is_some_and(|b| b.contains("is working")));
+    h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Idle));
+    // The interrupted turn is checkpointed too, so its leftovers are the thread's own.
+    h.wait("the stop checkpointed", 10.0, |h| cps(h, "t-0001").last().is_some_and(|c| c.summary == "Stopped before it finished"));
+}
+
+#[test]
+fn a_thread_without_its_own_worktree_says_its_files_are_not_checkpointed() {
+    let rules = json!([
+        coord("build", "Started.", json!([start("In place", "turn one")])),
+        quiet_reports(),
+        thread_rule("turn one", json!([{"fs": {"write": "inplace.txt", "content": "x\n"}}, {"report": {"status": "done", "summary": "Did turn one"}}])),
+    ]);
+    let mut h = H::new("p4-noworktree", rules);
+    let mut repos = h.project().repos;
+    repos[0].use_worktree = false;
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: loom_core::hub::ProjectPatch { repos: Some(repos), ..Default::default() } });
+    h.wait("worktrees off", 5.0, |h| !h.project().repos[0].use_worktree);
+    h.send("build it");
+    h.wait("turn one", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1) && !cps(h, "t-0001").is_empty());
+    let note = h.events.iter().rev().find_map(|e| if let UiEvent::Checkpoints { files_note, .. } = e { files_note.clone() } else { None }).expect("a note in place of file snapshots");
+    assert!(note.contains("works directly in the `demo` repository") && note.contains("not checkpointed"), "{note}");
+    let rows = cps(&h, "t-0001");
+    assert!(rows.iter().all(|c| c.oid.is_none()) && list_refs(&h.repo, "refs/loom/checkpoints/").is_empty(), "no snapshot of a checkout the thread does not own");
+    let id = rows.last().unwrap().id;
+    revert(&h, "t-0001", id, RevertWhat::Files);
+    h.wait("refused with the reason", 10.0, |h| blocked(h).is_some_and(|b| b.starts_with("Nothing was reverted.") && b.contains("works directly in")));
+    assert_eq!(file(&h.repo, "inplace.txt").as_deref(), Some("x\n"));
+}
+
+#[test]
+fn checkpoints_stay_out_of_the_merge_survive_a_pause_and_are_pruned_with_the_project() {
+    let rules = json!([
+        coord("build", "Started.", json!([start("Build it", "turn one"), {"type": "start_thread", "title": "Notes", "prompt": "write notes", "kind": "research"}])),
+        quiet_reports(),
+        thread_rule("turn one", work_script("a.txt", "Did turn one")),
+        thread_rule("write notes", json!([{"fs": {"write": "notes.md", "content": "v1\n"}}, {"report": {"status": "done", "summary": "Wrote notes"}}])),
+        thread_rule("more notes", json!([{"fs": {"write": "notes.md", "content": "v2\n"}}, {"fs": {"write": "extra.md", "content": "x\n"}}, {"report": {"status": "done", "summary": "More notes"}}])),
+    ]);
+    let mut h = H::new("p4-merge", rules);
+    h.send("build it");
+    h.wait("both threads", 30.0, |h| h.state("t-0001") == Some(ReadyForReview) && h.thread("t-0002").is_some_and(|t| t.turns == 1));
+    // A research thread has no repository: its snapshots live in a private one beside it.
+    h.send_thread("t-0002", "more notes");
+    h.wait("more notes", 30.0, |h| h.thread("t-0002").is_some_and(|t| t.turns == 2) && cps(h, "t-0002").len() == 3);
+    let work = wt(&h, "t-0002");
+    assert!(h.store.thread_dir("demo", "t-0002").join("checkpoints.git/HEAD").exists() && !work.join(".git").exists());
+    revert(&h, "t-0002", 2, RevertWhat::Files);
+    h.wait("notes reverted", 10.0, |h| file(&wt(h, "t-0002"), "notes.md").as_deref() == Some("v1\n") && file(&wt(h, "t-0002"), "extra.md").is_none());
+
+    // Merge the code thread: the checkpoints are not part of what lands.
+    let oids: Vec<String> = cps(&h, "t-0001").iter().filter_map(|c| c.oid.clone()).collect();
+    assert_eq!(oids.len(), 2);
+    h.cmd(Command::Merge { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("merged", 15.0, |h| h.state("t-0001") == Some(Resolved));
+    let main_log = git(&h.repo, &["log", "--format=%H", "main"]);
+    assert!(oids.iter().all(|o| !main_log.contains(o.as_str())), "no checkpoint commit is on the base branch");
+    assert!(!git(&h.repo, &["log", "--format=%s", "main"]).contains("Loom checkpoint"));
+    assert_eq!(list_refs(&h.repo, "refs/loom/checkpoints/demo/t-0001/").len(), 2, "they are still there after the merge");
+    // Pause keeps them.
+    h.cmd(Command::Pause { slug: "demo".into() });
+    h.wait("paused", 5.0, |h| h.project().status == loom_core::model::ProjectStatus::Paused);
+    assert_eq!(list_refs(&h.repo, "refs/loom/checkpoints/").len(), 2);
+    // Delete removes them (and keeps the branch, as before).
+    h.cmd(Command::Delete { slug: "demo".into(), remove_worktrees: false });
+    h.wait("deleted", 10.0, |h| h.store.load_project("demo").is_err());
+    assert!(list_refs(&h.repo, "refs/loom/checkpoints/").is_empty(), "pruned with the project");
+    assert!(git(&h.repo, &["branch", "--list", "loom/demo/*"]).contains("t-0001"));
+}

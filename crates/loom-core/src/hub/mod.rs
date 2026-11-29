@@ -10,6 +10,7 @@
 //! - **Run fencing**: each spawned process has a run number; events from a stale run are dropped.
 //! - **Bounded fan-out**: report turns cannot start threads; a hard ceiling caps running workers.
 
+mod checkpoints;
 mod coord;
 mod maint;
 mod threads;
@@ -96,6 +97,10 @@ pub enum Command {
     RemoveQueued { slug: String, tid: Option<String>, id: u64 },
     /// Send a thread's queued message now instead of waiting for a turn to end.
     SendQueuedNow { slug: String, tid: String, id: u64 },
+    /// Re-emit a thread's checkpoint list.
+    LoadCheckpoints { slug: String, tid: String },
+    /// Revert a thread to a checkpoint: its files, its chat, or both. Checkpointed first.
+    Revert { slug: String, tid: String, id: u64, what: crate::checkpoint::RevertWhat },
     OpenThread { slug: String, tid: String },
     AnswerPermission { slug: String, tid: String, req: String, choice: PermChoice },
     StopThread { slug: String, tid: String },
@@ -174,6 +179,11 @@ pub enum UiEvent {
     Limits(Vec<RateMeters>),
     /// Messages queued behind the coordinator's current turn (replaces the list).
     CoordQueue { slug: String, items: Vec<HeldMessage> },
+    /// A thread's checkpoints, oldest first. `files_note` says why file snapshots are unavailable
+    /// for this thread, when they are.
+    Checkpoints { slug: String, tid: String, items: Vec<crate::checkpoint::Checkpoint>, files_note: Option<String> },
+    /// A revert was stopped before anything changed; `text` is the plain explanation.
+    RevertBlocked { slug: String, tid: String, text: String },
 }
 
 pub(crate) enum HubMsg {
@@ -754,6 +764,8 @@ impl Hub {
                     self.send_queued_now(&slug, &tid, id);
                 }
             }
+            Command::LoadCheckpoints { slug, tid } => self.emit_checkpoints(&slug, &tid),
+            Command::Revert { slug, tid, id, what } => self.revert(&slug, &tid, id, what),
             Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),
             Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
             Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),

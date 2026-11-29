@@ -1,7 +1,7 @@
 //! One thread, opened in the Overview pane: transcript, tool pills, permission cards, its own
 //! composer (which bypasses the coordinator), Stop, and the resolve / review menu.
 
-use crate::state::{Screen, UiState};
+use crate::state::{Screen, ThreadTab, UiState};
 use crate::theme;
 use loom_core::hub::{Command, PermChoice, SendMode};
 use loom_core::model::*;
@@ -174,14 +174,82 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     )
     .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
 
+    let cps = v.checkpoints.get(tid);
+    let n_cps = cps.map_or(0, |c| c.items.len());
+    let tabs = rune_kit::SegmentedControl::new(&["Conversation".to_owned(), if n_cps > 0 { format!("Checkpoints {n_cps}") } else { "Checkpoints".to_owned() }], Some(if s.thread_tab == ThreadTab::Chat { 0 } else { 1 }))
+        .label("Thread view")
+        .width(None)
+        .as_tabs()
+        .on_pick(|s: &mut UiState, i, _| s.thread_tab = if i == 0 { ThreadTab::Chat } else { ThreadTab::Checkpoints })
+        .build(k)
+        .key("thread-tabs");
+    let body = match s.thread_tab {
+        ThreadTab::Chat => k.scroll_bar(col().key("thread-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(list)),
+        ThreadTab::Checkpoints => checkpoints(s, k, tid, cps, working),
+    };
     col()
         .key("thread")
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(top)
-        .child(k.scroll_bar(col().key("thread-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(list)))
+        .child(col().w_full().px(12.0).py(8.0).child(tabs))
+        .child(body)
         .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(crate::compose::thread_hint(working, &t.provider, paused)).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
+}
+
+/// The checkpoint list: one row per ended turn (and per revert), newest first, each with the
+/// three reverts. A revert is checkpointed before it happens, so its own row is the undo.
+fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::CheckpointList>, working: bool) -> El {
+    use loom_core::checkpoint::RevertWhat;
+    let now = s.now();
+    let mut c = col().key("checkpoints").w_full().px(14.0).pb(12.0).gap(10.0);
+    c = c.child(theme::faint(k, "Every turn ends with a checkpoint of this thread's files and chat. A revert is checkpointed first, so it can be undone.").wrap());
+    if let Some(note) = list.and_then(|l| l.files_note.as_ref()) {
+        c = c.child(text(note.clone()).key("checkpoints-note").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap());
+    }
+    if let Some((_, why)) = s.view().and_then(|v| v.revert_blocked.as_ref()).filter(|(t, _)| t == tid) {
+        c = c.child(theme::motion::appear(theme::banner(k, k.c.warning.icon, why.clone(), None).key("checkpoints-blocked"), theme::motion::CARD));
+    }
+    let items = list.map(|l| l.items.as_slice()).unwrap_or(&[]);
+    if items.is_empty() {
+        return c.child(col().key("checkpoints-empty").w_full().py(24.0).center().gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(theme::muted(k, "No checkpoints yet. The first one is taken when the thread starts.")));
+    }
+    let files_ok = list.is_some_and(|l| l.files_note.is_none());
+    for cp in items.iter().rev() {
+        let title = match cp.kind.as_str() {
+            "start" => "Start".to_owned(),
+            "before_revert" => "Before a revert".to_owned(),
+            _ => format!("Turn {}", cp.turn),
+        };
+        let mut head = row().w_full().gap(8.0).center_y().child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base).nowrap()).child(theme::faint(k, format!("{} ago", theme::age(now, cp.ts))).nowrap()).child(spacer());
+        // The count belongs to a turn: what that turn changed since the checkpoint before it.
+        if cp.oid.is_some() && cp.kind == "turn" {
+            head = head.child(theme::pill(k, format!("{} file{} changed", cp.files_changed, if cp.files_changed == 1 { "" } else { "s" }), k.c.text_muted));
+        }
+        let btn = |label: &str, what: RevertWhat, suffix: &str, enabled: bool| {
+            let (th, id) = (tid.to_owned(), cp.id);
+            Button::new(label)
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(!enabled || working)
+                .help(format!("{label} to {}", title.to_lowercase()))
+                .on_press(move |s: &mut UiState| s.revert(&th, id, what))
+                .build(k)
+                .press_scale(theme::motion::PRESS_SCALE)
+                .key(format!("checkpoint:{}:{suffix}", cp.id))
+        };
+        let has_files = files_ok && cp.oid.is_some();
+        c = c.child(
+            theme::card(k)
+                .key(format!("checkpoint:{}", cp.id))
+                .role("group")
+                .label(format!("{title}: {}", cp.summary))
+                .child(col().w_full().px(12.0).pt(10.0).gap(4.0).child(head).child(text(cp.summary.clone()).font(k.ty.small).color(k.c.text_muted).wrap().max_lines(2)))
+                .child(row().w_full().px(12.0).pt(8.0).pb(10.0).gap(6.0).flex_wrap().child(btn("Revert files", RevertWhat::Files, "files", has_files)).child(btn("Revert chat", RevertWhat::Chat, "chat", true)).child(btn("Revert both", RevertWhat::Both, "both", has_files))),
+        );
+    }
+    k.scroll_bar(col().key("checkpoints-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(c))
 }
 
 /// The thread's queued messages: each waits for the turn in flight to end. They can be removed,

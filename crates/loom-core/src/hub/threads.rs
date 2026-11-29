@@ -54,7 +54,7 @@ impl Hub {
 
     // ---- transcript -------------------------------------------------------------------------
 
-    fn rt(&mut self, slug: &str, tid: &str) -> Option<&mut ThreadRt> {
+    pub(crate) fn rt(&mut self, slug: &str, tid: &str) -> Option<&mut ThreadRt> {
         let items = self.store.transcript(slug, tid);
         let p = self.projects.get_mut(slug)?;
         let rt = p.rt.entry(tid.to_owned()).or_default();
@@ -80,7 +80,7 @@ impl Hub {
     }
 
     /// Update the newest item matching `pick` and rewrite the transcript atomically.
-    fn tr_update(&mut self, slug: &str, tid: &str, pick: impl Fn(&TranscriptItem) -> bool, f: impl FnOnce(&mut TranscriptItem)) {
+    pub(crate) fn tr_update(&mut self, slug: &str, tid: &str, pick: impl Fn(&TranscriptItem) -> bool, f: impl FnOnce(&mut TranscriptItem)) {
         let path = self.store.transcript_path(slug, tid);
         let Some(rt) = self.rt(slug, tid) else { return };
         let Some(item) = rt.items.iter_mut().rev().find(|i| pick(i)) else { return };
@@ -96,6 +96,7 @@ impl Hub {
         self.emit(UiEvent::Transcript { slug: slug.to_owned(), tid: tid.to_owned(), items });
         let text = self.projects.get(slug).and_then(|p| p.live.get(tid)).map(|l| l.stream.clone()).unwrap_or_default();
         self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text });
+        self.emit_checkpoints(slug, tid);
     }
 
     // ---- creation ---------------------------------------------------------------------------
@@ -199,6 +200,8 @@ impl Hub {
             prepared: repo_meta.as_ref().is_some_and(|r| !r.use_worktree),
             limit_continued: false,
             limit_park: None,
+            reseed: false,
+            checkpoint_tree: None,
         };
         let _ = std::fs::create_dir_all(dir.join("outbox"));
         let _ = std::fs::create_dir_all(dir.join("reports"));
@@ -286,6 +289,10 @@ impl Hub {
                 }
                 let active = p.meta.status == ProjectStatus::Active;
                 self.save_thread(slug, tid);
+                // The thread's starting point: what "revert everything" goes back to.
+                if self.checkpoints(slug, tid).is_empty() {
+                    self.checkpoint(slug, tid, "start", "Start of the thread");
+                }
                 if still_wanted && active {
                     self.flush_outbox(slug, tid);
                 } else {
@@ -469,6 +476,16 @@ impl Hub {
                 if let Some(t) = self.thread_mut(slug, tid) {
                     t.memory_rev = rev;
                 }
+            }
+            // A session that starts after a chat revert has no memory: brief it with the
+            // conversation as it now stands.
+            if self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.reseed) {
+                let so_far = self.conversation_so_far(slug, tid);
+                body = format!("<conversation_so_far>\n{so_far}</conversation_so_far>\nThis thread was reverted to the point above and you are starting a fresh session: you remember nothing after it. Carry on from there.\n\n{body}");
+                if let Some(t) = self.thread_mut(slug, tid) {
+                    t.reseed = false;
+                }
+                self.save_thread(slug, tid);
             }
             // Durable before the write: if the app dies between here and the status update below,
             // recovery sees "sending" and treats the delivery as uncertain instead of re-sending.
@@ -860,6 +877,7 @@ impl Hub {
                 if was_in_turn {
                     // The engine synthesizes an error end before `Exited`; this is the backstop.
                     self.set_state(slug, tid, &Ev::Lost("The worker process exited unexpectedly".into()));
+                    self.checkpoint(slug, tid, "turn", "Interrupted: the worker process exited");
                 }
                 self.start_queued();
             }
@@ -909,6 +927,13 @@ impl Hub {
         }
         let already_continued = t.limit_continued;
         let completed = matches!(reason, EndReason::Completed);
+        let mut turn_summary = match &reason {
+            EndReason::Completed => String::new(),
+            EndReason::Interrupted => "Stopped before it finished".to_owned(),
+            EndReason::Error(e) => format!("Failed: {}", clip(e, 100)),
+            EndReason::MaxTurns => "Reached the turn limit".to_owned(),
+            EndReason::UsageLimit { .. } => "Stopped by the usage limit".to_owned(),
+        };
         let turn = t.turns;
         let meta = t.clone();
         match reason {
@@ -949,6 +974,7 @@ impl Hub {
                     t.git = git;
                     t.last_report = clip(&rep.summary, 600);
                 }
+                turn_summary = rep.summary.clone();
                 let mut shown = rep.summary.clone();
                 if let Some(q) = &rep.question {
                     shown.push_str(&format!("\n\n**Question:** {q}"));
@@ -1013,6 +1039,8 @@ impl Hub {
                 self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
             }
         }
+        // Every ended turn is checkpointed, before anything queued behind it can start.
+        self.checkpoint(slug, tid, "turn", &turn_summary);
         self.after_turn(slug, tid, completed);
         self.save_thread(slug, tid);
         self.emit_threads(slug);

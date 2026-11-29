@@ -148,5 +148,15 @@
  "P3.scene.composer-queue",
  "P3.steer",
  "P3.ui-coordinator",
- "P3.ui-thread"
+ "P3.ui-thread",
+ "P4.conflict",
+ "P4.every-turn",
+ "P4.git",
+ "P4.merge-prune",
+ "P4.no-worktree",
+ "P4.real.R15",
+ "P4.revert",
+ "P4.scene.thread-checkpoints",
+ "P4.ui-checkpoints",
+ "P4.windowed"
 ]

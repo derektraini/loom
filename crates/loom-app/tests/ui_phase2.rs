@@ -341,3 +341,79 @@ fn the_coordinator_composer_queues_while_busy_and_cmd_enter_interrupts() {
     assert!(!screen_text(&rt).contains("Slow answer."));
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+// ---- P4: per-turn checkpoints and revert -----------------------------------------------------
+
+fn click_text(rt: &mut rune::Runtime<loom_app::state::UiState>, label: &str) {
+    let e = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(label)).unwrap_or_else(|| panic!("no element with text {label:?}"));
+    let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn the_checkpoint_list_reverts_files_and_chat_and_explains_a_conflict() {
+    let rules = json!([
+        coord("build", "Started **Build it**.", json!([{"type": "start_thread", "title": "Build it", "prompt": "turn one", "repo": "demo", "kind": "code"}])),
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "turn two"}, "script": [{"fs": {"write": "a.txt", "content": "two\n"}}, {"fs": {"write": "b.txt", "content": "b\n"}}, {"report": {"status": "done", "summary": "Did turn two"}}]},
+        {"when": {"role": "thread", "contains": "turn one"}, "script": [{"fs": {"write": "a.txt", "content": "one\n"}}, {"git_commit": "one"}, {"report": {"status": "done", "summary": "Did turn one"}}]},
+    ]);
+    let f = Fake::new("p4-ui", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    send_message(&mut rt, "Please build it");
+    pump_until(&mut rt, 20.0, "turn one", |rt| rt.state.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state == ThreadState::ReadyForReview));
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 5.0, "the thread", |rt| has(rt, "thread-composer-input") && has(rt, "thread-tabs"));
+    type_in(&mut rt, "thread-composer-input", "turn two");
+    enter(&mut rt);
+    pump_until(&mut rt, 20.0, "turn two", |rt| rt.state.thread("t-0001").is_some_and(|t| t.turns == 2 && t.state == ThreadState::ReadyForReview));
+    let dir = std::path::PathBuf::from(rt.state.thread("t-0001").unwrap().cwd.clone());
+    let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).ok();
+
+    // The checkpoint list: one row per turn with its time, summary and files-changed count.
+    pump_until(&mut rt, 5.0, "three checkpoints listed", |rt| screen_text(rt).contains("Checkpoints 3"));
+    click_text(&mut rt, "Checkpoints 3");
+    pump_until(&mut rt, 5.0, "the list", |rt| has(rt, "checkpoint:3") && has(rt, "checkpoint:1"));
+    let row = text_under(&rt, "checkpoint:3");
+    assert!(row.contains("Turn 2") && row.contains("Did turn two") && row.contains("2 files changed") && row.contains("ago"), "{row}");
+    assert!(text_under(&rt, "checkpoint:1").contains("Start"));
+    for action in ["files", "chat", "both"] {
+        assert!(has(&rt, &format!("checkpoint:2:{action}")));
+    }
+
+    // Revert files only, to turn 1.
+    click(&mut rt, "checkpoint:2:files");
+    pump_until(&mut rt, 10.0, "files reverted", |_| read("a.txt").as_deref() == Some("one\n") && read("b.txt").is_none());
+    pump_until(&mut rt, 5.0, "the revert's own checkpoint", |rt| has(rt, "checkpoint:4") && text_under(rt, "checkpoint:4").contains("Before reverting files to turn 1"));
+    assert!(text_under(&rt, "checkpoint:4").contains("Before a revert"));
+    assert!(rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")), "the chat was not touched");
+    // Undo it from the list.
+    click(&mut rt, "checkpoint:4:files");
+    pump_until(&mut rt, 10.0, "the revert undone", |_| read("a.txt").as_deref() == Some("two\n") && read("b.txt").is_some());
+
+    // A change made outside the thread stops a files revert, with a plain explanation.
+    std::fs::write(dir.join("hand.txt"), "mine\n").unwrap();
+    reveal(&mut rt, "checkpoint:1");
+    click(&mut rt, "checkpoint:1:both");
+    pump_until(&mut rt, 10.0, "the explanation", |rt| has(rt, "checkpoints-blocked"));
+    let why = text_under(&rt, "checkpoints-blocked");
+    assert!(why.contains("Nothing was reverted.") && why.contains("hand.txt") && why.contains("outside the thread"), "{why}");
+    assert_eq!((read("hand.txt").as_deref(), read("a.txt").as_deref()), (Some("mine\n"), Some("two\n")), "never a force");
+    assert!(rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")));
+
+    // Chat only still works: it touches no file.
+    reveal(&mut rt, "checkpoint:2");
+    click(&mut rt, "checkpoint:2:chat");
+    pump_until(&mut rt, 10.0, "chat reverted", |rt| !rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")));
+    assert!(!has(&rt, "checkpoints-blocked"), "the explanation goes with the next revert");
+    assert_eq!(read("hand.txt").as_deref(), Some("mine\n"));
+    click_text(&mut rt, "Conversation");
+    pump_until(&mut rt, 5.0, "the conversation", |rt| has(rt, "thread-list"));
+    let shown = screen_text(&rt);
+    assert!(shown.contains("Did turn one") && shown.contains("Reverted chat to turn 1.") && shown.contains("fresh session"), "{shown}");
+    loom_app::bridge::shutdown(&mut rt.state);
+}

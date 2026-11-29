@@ -36,6 +36,8 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("thread-parked", thread_parked),
     // Both composers with queued messages and their state-aware hints.
     ("composer-queue", composer_queue),
+    // A thread's checkpoint list, with a revert that was stopped.
+    ("thread-checkpoints", thread_checkpoints),
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -104,6 +106,8 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
         prepared: true,
         limit_continued: false,
         limit_park: None,
+        reseed: false,
+        checkpoint_tree: None,
     }
 }
 
@@ -284,6 +288,44 @@ fn strip_parked(s: &mut UiState) {
 fn thread_parked(s: &mut UiState) {
     strip_parked(s);
     s.open_thread = Some("t-0002".into());
+}
+
+fn thread_checkpoints(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0001".into());
+    s.thread_tab = ThreadTab::Checkpoints;
+    let cp = |id: u64, turn: u32, kind: &str, summary: &str, files: u32, age: i64| loom_core::checkpoint::Checkpoint {
+        id,
+        ts: NOW - age,
+        turn,
+        kind: kind.into(),
+        summary: summary.into(),
+        files_changed: files,
+        transcript_n: id * 3,
+        oid: Some(format!("{id:040x}")),
+        refname: Some(format!("refs/loom/checkpoints/checkout-redesign/t-0001/{turn:04}")),
+        native_session_id: "00000000-0000-4000-8000-000000000000".into(),
+        session_turns: turn,
+        started: turn > 0,
+        cost_checkpoint_usd: 0.0,
+        state: ThreadState::ReadyForReview,
+        reason: String::new(),
+    };
+    let v = s.view_mut().unwrap();
+    v.checkpoints.insert(
+        "t-0001".into(),
+        CheckpointList {
+            items: vec![
+                cp(1, 0, "start", "Start of the thread", 0, 2_400),
+                cp(2, 1, "turn", "Reproduced the flaky run and pinned the test clock.", 2, 1_500),
+                cp(3, 2, "turn", "Pinned the test clock and fixed a half-cent rounding bug in cart/total.ts. 3 files changed, tests pass 50/50 runs.", 3, 240),
+                cp(4, 2, "before_revert", "Before reverting files to turn 1", 0, 60),
+            ],
+            files_note: None,
+        },
+    );
+    v.revert_blocked = Some(("t-0001".into(), loom_core::checkpoint::conflict_text(&["src/cart/total.ts".to_owned(), "notes.txt".to_owned()])));
+    settle_field(s);
 }
 
 fn composer_queue(s: &mut UiState) {

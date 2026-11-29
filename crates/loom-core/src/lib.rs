@@ -2,6 +2,7 @@
 //! No UI dependency; `loom-app` and `loomctl` both drive it.
 
 pub mod activity;
+pub mod checkpoint;
 pub mod coordinator;
 pub mod git;
 pub mod hub;
