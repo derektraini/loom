@@ -53,5 +53,12 @@
  "M5.real.R5",
  "M5.scene.settings-general",
  "M5.scene.settings-memory",
- "M5.ui-settings"
+ "M5.ui-settings",
+ "M6.git-unit",
+ "M6.library-flow",
+ "M6.library-unit",
+ "M6.merge",
+ "M6.scene.context",
+ "M6.scene.review",
+ "M6.ui-context"
 ]

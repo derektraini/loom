@@ -11,7 +11,7 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 | M3 Threads | DONE | [scorecard](evidence/m3/scorecard.md) · [scenes](evidence/m3/scenes/) | PASS 33 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M4 Overview | DONE | [scorecard](evidence/m4/scorecard.md) · [scenes](evidence/m4/scenes/) | PASS 48 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M5 Standing context | DONE | [scorecard](evidence/m5/scorecard.md) · [scenes](evidence/m5/scenes/) | PASS 55 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
-| M6 Library + review | pending | | |
+| M6 Library + review | DONE | [scorecard](evidence/m6/scorecard.md) · [scenes](evidence/m6/scenes/) | PASS 62 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M7 Usage + lifecycle | pending | | |
 | M8 pi | pending | | |
 | M9 Schedules + polish | pending | | |
