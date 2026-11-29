@@ -15,7 +15,13 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 | M7 Usage + lifecycle | DONE | [scorecard](evidence/m7/scorecard.md) · [scenes](evidence/m7/scenes/) | PASS 73 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M8 pi | DONE | [scorecard](evidence/m8/scorecard.md) · [scenes](evidence/m8/scenes/) | PASS 77 · FAIL 0 · BLOCKED 0 · DEFERRED 0. pi adapter (RPC threads, JSON-mode coordinator), fake pi mode, real pi smoke through the repo-local install. |
 | M9 Schedules + polish | DONE | [scorecard](evidence/m9/scorecard.md) · [scenes](evidence/m9/scenes/) | PASS 84 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Schedules, notifications policy + dot, visual review pass (see evidence/visual-review.json). |
-| M10 Wrap | DONE with gaps | [scorecard](evidence/m10/scorecard.md) · [scenes](evidence/m10/scenes/) | PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3 (M10.import-session: DEFERRED). Release bundle at /Volumes/Mini-External/Development/Builds/loom/Loom.app, REPORT.md, full real-CLI smoke in evidence/all (PASS 111, FAIL 0, BLOCKED 1, DEFERRED 3). |
+| M10 Wrap | DONE with gaps | [scorecard](evidence/m10/scorecard.md) · [scenes](evidence/m10/scenes/) | PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3 (M7.limit-real BLOCKED; M7.project-icon, M9.notify-delivery, M10.import-session DEFERRED). Release bundle at /Volumes/Mini-External/Development/Builds/loom/Loom.app, REPORT.md, full real-CLI smoke in evidence/all (PASS 111, FAIL 0, BLOCKED 1, DEFERRED 3). |
+
+Counts in each row are cumulative at the time that milestone was tagged; checks added later
+(the review fixes, extra tests) appear from M10 on. The final word is `evidence/all/` (full run
+with real-CLI checks: PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3) and [REPORT.md](REPORT.md).
+Not passing: `M7.limit-real` BLOCKED, `M7.project-icon` DEFERRED, `M9.notify-delivery` DEFERRED,
+`M10.import-session` DEFERRED, each with its cause in the scorecard.
 
 ## On first launch (things only Derek can do)
 
