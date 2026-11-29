@@ -9,5 +9,14 @@
  "M1.loomctl",
  "M1.real.R1",
  "M1.real.engine",
- "M1.resolve"
+ "M1.resolve",
+ "M2.answer-in-place",
+ "M2.core-unit",
+ "M2.envelope-fallback",
+ "M2.is-error",
+ "M2.real.R2",
+ "M2.scene.conversation",
+ "M2.scene.empty",
+ "M2.scene.new-project",
+ "M2.ui-chat"
 ]

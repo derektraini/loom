@@ -7,7 +7,7 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 |---|---|---|---|
 | M0 Scaffold + Rune proof | DONE | [scorecard](evidence/m0/scorecard.md) · [conversation light](evidence/m0/scenes/conversation-light.png) · [tree](evidence/m0/scenes/conversation.json) | Cold Rune build 1m41s on the private toolchain. 5/5 checks pass. |
 | M1 Engine | DONE | [scorecard](evidence/m1/scorecard.md) | PASS 11 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Real CLI: doctor, deltas, schema, permission, interrupt, resume. |
-| M2 Usable chat | pending | | |
+| M2 Usable chat | DONE | [scorecard](evidence/m2/scorecard.md) · [scenes](evidence/m2/scenes/) | PASS 20 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M3 Threads | pending | | |
 | M4 Overview | pending | | |
 | M5 Standing context | pending | | |
