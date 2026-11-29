@@ -1,0 +1,455 @@
+//! UI state: a mirror of what the hub reports, plus purely visual state (panes, drafts, dialogs).
+//! The UI thread never touches project files; every change goes to the hub as a `Command`.
+
+use loom_core::hub::{Command, HubHandle, UiEvent};
+use loom_core::model::*;
+use loom_engine::Probe;
+use rune::TextEdit;
+use rune_kit::diff::DiffState;
+use rune_kit::shell::PaneState;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub type Inbox = Arc<Mutex<VecDeque<UiEvent>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Main,
+    Settings,
+    Review,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OverviewTab {
+    #[default]
+    Threads,
+    Context,
+    Scheduled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Memory,
+    Environment,
+    Usage,
+    Advanced,
+}
+
+pub const SETTINGS_TABS: [(SettingsTab, &str, &str); 5] = [
+    (SettingsTab::General, "General", "general"),
+    (SettingsTab::Memory, "Memory", "memory"),
+    (SettingsTab::Environment, "Environment", "environment"),
+    (SettingsTab::Usage, "Usage", "usage"),
+    (SettingsTab::Advanced, "Advanced", "advanced"),
+];
+
+/// The New project dialog's fields.
+#[derive(Default)]
+pub struct NewProject {
+    pub open: bool,
+    pub name: TextEdit,
+    pub goal: TextEdit,
+    pub repos: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub explore: bool,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Confirm {
+    Delete { slug: String, name: String, worktrees: usize, remove_worktrees: bool },
+    Replace { slug: String, paths: Vec<PathBuf>, names: Vec<String> },
+}
+
+pub struct Toast {
+    pub id: u64,
+    pub text: String,
+    pub due: f64,
+}
+
+/// The loaded review of one thread.
+pub struct Review {
+    pub tid: String,
+    pub empty: bool,
+    pub blocker: Option<String>,
+    pub merge_cmd: String,
+}
+
+/// Everything the UI knows about one project.
+#[derive(Default)]
+pub struct ProjectView {
+    pub conv: Vec<ConvEntry>,
+    pub busy: bool,
+    pub stream: String,
+    pub stuck: Option<String>,
+    pub threads: Vec<ThreadMeta>,
+    pub transcripts: HashMap<String, Vec<TranscriptItem>>,
+    pub streams: HashMap<String, String>,
+    pub library: Vec<LibItem>,
+    pub memory_index: String,
+    pub memory_files: Vec<(String, String)>,
+    pub memory_history: usize,
+    pub instructions: String,
+    pub usage: Vec<UsageRow>,
+    pub meters: RateMeters,
+    pub schedules: Vec<Schedule>,
+    /// Something needs attention and the Overview was closed when it happened (the dot).
+    pub attention: bool,
+}
+
+pub struct UiState {
+    pub hub: Option<HubHandle>,
+    pub inbox: Inbox,
+    pub waker: Arc<Mutex<Option<rune::Waker>>>,
+
+    pub projects: Vec<Project>,
+    pub archived: Vec<Project>,
+    pub probes: Vec<Probe>,
+    /// True once the hub has reported its probes (so "CLI missing" is not shown at launch).
+    pub probed: bool,
+    pub current: Option<String>,
+    pub views: HashMap<String, ProjectView>,
+
+    pub sidebar: PaneState,
+    pub inspector: PaneState,
+    pub screen: Screen,
+    pub tab: OverviewTab,
+    pub settings_tab: SettingsTab,
+    /// The thread shown in the Overview pane, when one is open.
+    pub open_thread: Option<String>,
+    pub show_archived: bool,
+
+    pub draft: TextEdit,
+    pub thread_draft: TextEdit,
+    pub new_project: NewProject,
+    pub confirm: Option<Confirm>,
+    pub toasts: Vec<Toast>,
+    pub toast_seq: u64,
+    pub review: Option<Review>,
+    /// The diff shown on the Review page (always present so its handlers have a target).
+    pub diff: DiffState,
+    /// `LOOM_HOME`, for Open / Reveal of library files. Never read on the UI thread.
+    pub home: PathBuf,
+    /// Which pop-up (select, menu) is open, by key.
+    pub open_menu: Option<String>,
+    /// Which route-choice card is picking an existing thread.
+    pub route_pick: Option<u64>,
+
+    // Settings drafts: edited locally, sent on Save.
+    pub instr_edit: TextEdit,
+    pub instr_loaded_for: Option<String>,
+    pub name_edit: TextEdit,
+    pub goal_edit: TextEdit,
+    pub memory_file: Option<String>,
+    pub memory_edit: TextEdit,
+    pub memory_dirty: bool,
+    pub env_edit: TextEdit,
+    pub setup_edit: TextEdit,
+    pub sched_title: TextEdit,
+    pub sched_prompt: TextEdit,
+    pub sched_cron: TextEdit,
+    pub sched_form: bool,
+
+    /// Set by scenes: fixture state, no hub.
+    pub fixture: bool,
+    pub clock: f64,
+}
+
+impl UiState {
+    pub fn blank() -> UiState {
+        UiState {
+            hub: None,
+            inbox: Arc::new(Mutex::new(VecDeque::new())),
+            waker: Arc::new(Mutex::new(None)),
+            projects: Vec::new(),
+            archived: Vec::new(),
+            probes: Vec::new(),
+            probed: false,
+            current: None,
+            views: HashMap::new(),
+            sidebar: PaneState::new(248.0).range(180.0, 420.0),
+            inspector: PaneState::new(380.0).range(300.0, 640.0),
+            screen: Screen::Main,
+            tab: OverviewTab::Threads,
+            settings_tab: SettingsTab::General,
+            open_thread: None,
+            show_archived: false,
+            draft: TextEdit::new(""),
+            thread_draft: TextEdit::new(""),
+            new_project: NewProject { explore: true, ..NewProject::default() },
+            confirm: None,
+            toasts: Vec::new(),
+            toast_seq: 0,
+            review: None,
+            diff: DiffState::default(),
+            home: PathBuf::new(),
+            open_menu: None,
+            route_pick: None,
+            instr_edit: TextEdit::new(""),
+            instr_loaded_for: None,
+            name_edit: TextEdit::new(""),
+            goal_edit: TextEdit::new(""),
+            memory_file: None,
+            memory_edit: TextEdit::new(""),
+            memory_dirty: false,
+            env_edit: TextEdit::new(""),
+            setup_edit: TextEdit::new(""),
+            sched_title: TextEdit::new(""),
+            sched_prompt: TextEdit::new(""),
+            sched_cron: TextEdit::new("0 9 * * 1"),
+            sched_form: false,
+            fixture: false,
+            clock: 0.0,
+        }
+    }
+
+    /// Unix seconds "now": fixed in fixture scenes so captures are reproducible.
+    pub fn now(&self) -> i64 {
+        if self.fixture { crate::scenes::NOW } else { loom_core::now() }
+    }
+
+    pub fn send(&self, cmd: Command) {
+        if let Some(h) = &self.hub {
+            h.send(cmd);
+        }
+    }
+
+    pub fn project(&self) -> Option<&Project> {
+        let slug = self.current.as_deref()?;
+        self.projects.iter().find(|p| p.slug == slug)
+    }
+
+    pub fn view(&self) -> Option<&ProjectView> {
+        self.views.get(self.current.as_deref()?)
+    }
+
+    pub fn view_mut(&mut self) -> Option<&mut ProjectView> {
+        let slug = self.current.clone()?;
+        self.views.get_mut(&slug)
+    }
+
+    pub fn thread(&self, tid: &str) -> Option<&ThreadMeta> {
+        self.view()?.threads.iter().find(|t| t.id == tid)
+    }
+
+    pub fn claude(&self) -> Option<&Probe> {
+        self.probes.iter().find(|p| p.provider == "claude")
+    }
+
+    /// A problem with the CLI the current project depends on, once probing has finished.
+    pub fn cli_problem(&self) -> Option<String> {
+        if !self.probed {
+            return None;
+        }
+        let want = self.project().map(|p| p.coordinator.provider.clone()).unwrap_or_else(|| "claude".into());
+        match self.probes.iter().find(|p| p.provider == want) {
+            Some(p) if p.usable() => None,
+            Some(p) => Some(format!("{}: {}", want, if p.problems.is_empty() { "not found".to_owned() } else { p.problems.join("; ") })),
+            None => Some(format!("{want}: not found")),
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast_seq += 1;
+        self.toasts.push(Toast { id: self.toast_seq, text: text.into(), due: self.clock + 5.0 });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn select_project(&mut self, slug: &str) {
+        if self.current.as_deref() != Some(slug) {
+            self.current = Some(slug.to_owned());
+            self.open_thread = None;
+            self.review = None;
+            self.screen = Screen::Main;
+            self.instr_loaded_for = None;
+            self.memory_file = None;
+        }
+        self.send(Command::OpenProject { slug: slug.to_owned() });
+    }
+
+    pub fn open_thread(&mut self, tid: &str) {
+        self.open_thread = Some(tid.to_owned());
+        self.tab = OverviewTab::Threads;
+        self.inspector.set_open(true);
+        self.thread_draft.clear();
+        if let Some(slug) = self.current.clone() {
+            self.send(Command::OpenThread { slug, tid: tid.to_owned() });
+        }
+        if let Some(v) = self.view_mut() {
+            v.attention = false;
+        }
+    }
+
+    /// Send the conversation composer's draft to the coordinator.
+    pub fn submit(&mut self) {
+        let text = self.draft.text.trim().to_owned();
+        let Some(slug) = self.current.clone() else { return };
+        if text.is_empty() {
+            return;
+        }
+        self.draft.clear();
+        self.send(Command::SendUser { slug, text });
+    }
+
+    /// Send the thread composer's draft straight to the open thread (never through the coordinator).
+    pub fn submit_thread(&mut self) {
+        let text = self.thread_draft.text.trim().to_owned();
+        let (Some(slug), Some(tid)) = (self.current.clone(), self.open_thread.clone()) else { return };
+        if text.is_empty() {
+            return;
+        }
+        self.thread_draft.clear();
+        self.send(Command::SendThread { slug, tid, text });
+    }
+
+    /// Load the settings drafts from the current project (once per visit).
+    pub fn load_settings_drafts(&mut self) {
+        let Some(p) = self.project().cloned() else { return };
+        if self.instr_loaded_for.as_deref() == Some(p.slug.as_str()) {
+            return;
+        }
+        let instructions = self.view().map(|v| v.instructions.clone()).unwrap_or_default();
+        self.instr_edit = TextEdit::new(instructions);
+        self.name_edit = TextEdit::new(p.name.clone());
+        self.goal_edit = TextEdit::new(p.goal.clone());
+        self.env_edit = TextEdit::new(p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"));
+        self.setup_edit = TextEdit::new(p.repos.first().map(|r| r.setup_cmd.clone()).unwrap_or_default());
+        self.instr_loaded_for = Some(p.slug);
+    }
+
+    /// Apply one hub event. Returns whether anything visible changed.
+    pub fn apply(&mut self, ev: UiEvent) -> bool {
+        match ev {
+            UiEvent::Projects { active, archived } => {
+                self.projects = active;
+                self.archived = archived;
+                for p in &self.projects {
+                    self.views.entry(p.slug.clone()).or_default();
+                }
+                if self.current.as_ref().is_some_and(|c| !self.projects.iter().any(|p| &p.slug == c)) {
+                    self.current = None;
+                }
+                if self.current.is_none() {
+                    if let Some(first) = self.projects.first().map(|p| p.slug.clone()) {
+                        self.select_project(&first);
+                    }
+                }
+            }
+            UiEvent::Providers(p) => {
+                self.probes = p;
+                self.probed = true;
+            }
+            UiEvent::Project(p) => {
+                self.views.entry(p.slug.clone()).or_default();
+                match self.projects.iter_mut().find(|x| x.slug == p.slug) {
+                    Some(x) => *x = p,
+                    None => self.projects.insert(0, p),
+                }
+            }
+            UiEvent::ProjectOpened { slug } => {
+                if self.current.as_deref() != Some(slug.as_str()) {
+                    self.current = Some(slug);
+                    self.open_thread = None;
+                    self.screen = Screen::Main;
+                    self.instr_loaded_for = None;
+                }
+            }
+            UiEvent::ProjectGone { slug } => {
+                self.views.remove(&slug);
+                if self.current.as_deref() == Some(slug.as_str()) {
+                    self.current = None;
+                    self.screen = Screen::Main;
+                    self.open_thread = None;
+                }
+            }
+            UiEvent::Conversation { slug, entries } => self.views.entry(slug).or_default().conv = entries,
+            UiEvent::ConvEntry { slug, entry } => {
+                let v = self.views.entry(slug).or_default();
+                match v.conv.iter_mut().find(|e| e.n == entry.n) {
+                    Some(e) => *e = entry,
+                    None => v.conv.push(entry),
+                }
+            }
+            UiEvent::CoordState { slug, busy, stream, stuck } => {
+                let v = self.views.entry(slug).or_default();
+                v.busy = busy;
+                v.stream = stream;
+                v.stuck = stuck;
+            }
+            UiEvent::Threads { slug, threads } => self.views.entry(slug).or_default().threads = threads,
+            UiEvent::Transcript { slug, tid, items } => {
+                self.views.entry(slug).or_default().transcripts.insert(tid, items);
+            }
+            UiEvent::TranscriptItem { slug, tid, item } => {
+                let items = self.views.entry(slug).or_default().transcripts.entry(tid).or_default();
+                match items.iter_mut().find(|i| i.n == item.n) {
+                    Some(i) => *i = item,
+                    None => items.push(item),
+                }
+            }
+            UiEvent::ThreadStream { slug, tid, text } => {
+                self.views.entry(slug).or_default().streams.insert(tid, text);
+            }
+            UiEvent::Library { slug, items, clashes } => {
+                self.views.entry(slug.clone()).or_default().library = items;
+                if !clashes.is_empty() {
+                    // Name clashes are never overwritten silently: ask.
+                    if let Some(Confirm::Replace { names, .. }) = &mut self.confirm {
+                        *names = clashes;
+                    } else {
+                        self.toast(format!("{} file(s) already exist in the library and were not replaced.", clashes.len()));
+                    }
+                } else if matches!(self.confirm, Some(Confirm::Replace { .. })) {
+                    self.confirm = None;
+                }
+            }
+            UiEvent::Memory { slug, index, files, history } => {
+                let v = self.views.entry(slug).or_default();
+                v.memory_index = index;
+                v.memory_files = files;
+                v.memory_history = history;
+                // Keep an open, unedited memory file in step with the hub.
+                if let (Some(open), false) = (self.memory_file.clone(), self.memory_dirty) {
+                    if let Some(text) = self.view().and_then(|v| v.memory_files.iter().find(|(f, _)| *f == open)).map(|(_, t)| t.clone()) {
+                        if text != self.memory_edit.text {
+                            self.memory_edit = TextEdit::new(text);
+                        }
+                    }
+                }
+            }
+            UiEvent::Instructions { slug, text } => {
+                self.views.entry(slug.clone()).or_default().instructions = text.clone();
+                if self.current.as_deref() == Some(slug.as_str()) && self.instr_loaded_for.is_some() {
+                    self.instr_edit = TextEdit::new(text);
+                }
+            }
+            UiEvent::Usage { slug, rows, meters } => {
+                let v = self.views.entry(slug).or_default();
+                v.usage = rows;
+                v.meters = meters;
+            }
+            UiEvent::Schedules { slug, items } => self.views.entry(slug).or_default().schedules = items,
+            UiEvent::Review { slug, tid, diff, blocker, merge_cmd } => {
+                if self.current.as_deref() == Some(slug.as_str()) {
+                    let files = rune_kit::diff::parse(&diff);
+                    self.review = Some(Review { tid, empty: files.is_empty(), blocker, merge_cmd });
+                    self.diff = DiffState::new(files);
+                }
+            }
+            UiEvent::Toast(text) => self.toast(text),
+            UiEvent::Notify { slug, kind, title, body } => crate::bridge::notify(self, &slug, kind, &title, &body),
+            UiEvent::Attention { slug } => {
+                let closed = !self.inspector.is_open() || self.current.as_deref() != Some(slug.as_str());
+                if closed {
+                    self.views.entry(slug).or_default().attention = true;
+                }
+            }
+        }
+        true
+    }
+}

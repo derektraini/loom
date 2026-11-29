@@ -1,0 +1,331 @@
+//! Fixture scenes for headless captures (`loom --scene NAME --snap out.png --tree out.json`).
+//! No hub, no processes, no disk: each scene builds `UiState` directly.
+
+use crate::state::*;
+use loom_core::model::*;
+use loom_engine::Probe;
+use rune::TextEdit;
+use rune_kit::diff::DiffState;
+
+pub const SCENES: &[(&str, fn(&mut UiState))] = &[
+    ("empty", empty),
+    ("new-project", new_project),
+    ("conversation", conversation),
+    ("suggestions", suggestions),
+    ("overview-groups", overview_groups),
+    ("thread-open", thread_open),
+    ("permission", permission),
+    ("context", context),
+    ("scheduled", scheduled),
+    ("review", review),
+    ("settings-general", settings_general),
+    ("settings-memory", settings_memory),
+    ("settings-usage", settings_usage),
+    ("settings-advanced", settings_advanced),
+    ("paused", paused),
+    ("cli-missing", cli_missing),
+    ("route-choice", route_choice),
+];
+
+pub const NOW: i64 = 1_796_000_000;
+
+fn probe_ok() -> Probe {
+    Probe { provider: "claude".into(), path: Some("/Users/you/.local/bin/claude".into()), source: "login-shell".into(), version: Some("2.1.326 (Claude Code)".into()), signed_in: Some(true), problems: vec![] }
+}
+
+fn project() -> Project {
+    Project {
+        id: "p-demo".into(),
+        slug: "checkout-redesign".into(),
+        name: "Checkout redesign".into(),
+        icon: String::new(),
+        goal: "Ship the new checkout flow without regressing conversion.".into(),
+        status: ProjectStatus::Active,
+        created: NOW - 86_400,
+        coordinator: AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "low".into() },
+        threads: AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "medium".into() },
+        permission_mode: "auto".into(),
+        max_parallel_threads: 2,
+        require_go_ahead: false,
+        auto_continue_on_limit: true,
+        memory_enabled: true,
+        notifications: NotifyMode::Default,
+        repos: vec![Repo { name: "storefront".into(), path: "/Users/you/Developer/storefront".into(), base: "main".into(), use_worktree: true, setup_cmd: "npm ci".into() }],
+        env: [("TZ".to_owned(), "UTC".to_owned())].into_iter().collect(),
+        next_thread: 7,
+        fuse_day: 0,
+        fuse_count: 0,
+    }
+}
+
+fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str, age: i64, ahead: u32) -> ThreadMeta {
+    let slug = slugify(title, 28);
+    ThreadMeta {
+        id: id.into(),
+        title: title.into(),
+        state,
+        reason: reason.into(),
+        provider: "claude".into(),
+        native_session_id: "00000000-0000-4000-8000-000000000000".into(),
+        model: "opus".into(),
+        effort: "medium".into(),
+        kind: "code".into(),
+        repo: Some("storefront".into()),
+        base: Some("main".into()),
+        base_oid: Some("a1b2c3d".into()),
+        branch: Some(format!("loom/checkout-redesign/{id}-{slug}")),
+        cwd: format!("/Users/you/Developer/Worktrees/loom/checkout-redesign/storefront/{id}-{slug}"),
+        origin: "coordinator".into(),
+        created: NOW - age - 600,
+        updated: NOW - age,
+        resolved_at: None,
+        turns: 2,
+        started: true,
+        memory_rev: String::new(),
+        context_hash: String::new(),
+        git: GitFacts { ahead, dirty: false, landed: false },
+        last_report: report.into(),
+        cost_checkpoint_usd: 0.0,
+        limit_resets_at: None,
+        run_seq: 1,
+        pending_prompt: false,
+    }
+}
+
+fn conv(n: u64, kind: &str, text: &str) -> ConvEntry {
+    ConvEntry { n, ts: NOW - 3600 + n as i64 * 60, kind: kind.into(), text: text.into(), thread: None, items: vec![], turn: None, status: String::new() }
+}
+
+fn item(n: u64, kind: &str, text: &str) -> TranscriptItem {
+    TranscriptItem { n, ts: NOW - 600 + n as i64 * 10, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new() }
+}
+
+fn tool(n: u64, name: &str, detail: &str, status: &str) -> TranscriptItem {
+    TranscriptItem { tool: name.into(), id: format!("tu-{n}"), status: status.into(), detail: detail.into(), ..item(n, "tool", "") }
+}
+
+/// The shared demo project: a conversation, six threads across every group, a library, memory.
+fn base(s: &mut UiState) {
+    s.fixture = true;
+    s.probed = true;
+    s.probes = vec![probe_ok(), Probe { provider: "pi".into(), problems: vec!["not installed".into()], ..Probe::default() }];
+    let p = project();
+    let slug = p.slug.clone();
+    let mut other = project();
+    other.slug = "billing-audit".into();
+    other.name = "Billing audit".into();
+    other.goal = String::new();
+    other.repos.clear();
+    s.projects = vec![p, other];
+    s.current = Some(slug.clone());
+
+    let mut v = ProjectView::default();
+    let mut card1 = conv(3, "thread_card", "Fix flaky checkout total test");
+    card1.thread = Some("t-0001".into());
+    let mut card2 = conv(4, "thread_card", "Add Apple Pay button to cart");
+    card2.thread = Some("t-0002".into());
+    v.conv = vec![
+        conv(1, "user", "The checkout total test fails about one run in five, and we still need the Apple Pay button in the cart. Can you get both going?"),
+        conv(2, "coordinator", "I've split this into two threads:\n\n- **Fix flaky checkout total test** is looking at the rounding path in `cart/total.ts`.\n- **Add Apple Pay button to cart** is starting from the design in `library/files/cart-spec.md`.\n\nI'll tell you when either needs you."),
+        card1,
+        card2,
+        conv(5, "user", "What did we decide about the release date?"),
+        conv(6, "coordinator", "Friday. It moved from Wednesday so the payments review can finish first (saved in project memory under *Release moved to Friday*)."),
+        conv(7, "system", "Saved to memory: Checkout tests need TZ=UTC"),
+    ];
+    v.threads = vec![
+        thread("t-0001", "Fix flaky checkout total test", ThreadState::ReadyForReview, "", "Pinned the test clock and fixed a half-cent rounding bug in cart/total.ts. 3 files changed, tests pass 50/50 runs.", 240, 2),
+        thread("t-0002", "Add Apple Pay button to cart", ThreadState::Working, "", "", 20, 0),
+        thread("t-0003", "Audit payment error copy", ThreadState::WaitingOnYou, "Which locale list should I use: the 12 launch locales or all 31?", "Collected every payment error string; need to know which locales to check.", 900, 0),
+        thread("t-0004", "Migrate cart to new price API", ThreadState::Queued, "Waiting for a free worker slot", "", 30, 0),
+        thread("t-0005", "Summarize last quarter's checkout incidents", ThreadState::Idle, "", "Wrote incidents-q3.md to the library: 4 incidents, 2 caused by currency rounding.", 7_200, 0),
+        thread("t-0006", "Bump stripe-js to 9.2", ThreadState::Resolved, "Merged", "Bumped stripe-js and updated the two call sites that used the removed confirm overload.", 90_000, 1),
+    ];
+    v.threads[4].kind = "research".into();
+    v.threads[4].repo = None;
+    v.threads[4].branch = None;
+    v.library = vec![
+        LibItem { id: "f-1".into(), path: "files/cart-spec.md".into(), origin: "user".into(), thread: None, size: 18_432, sha256: "0".repeat(64), added: NOW - 80_000 },
+        LibItem { id: "f-2".into(), path: "files/research/conversion-2026.csv".into(), origin: "user".into(), thread: None, size: 482_113, sha256: "1".repeat(64), added: NOW - 79_000 },
+        LibItem { id: "f-3".into(), path: "artifacts/t-0005/incidents-q3.md".into(), origin: "thread".into(), thread: Some("t-0005".into()), size: 6_204, sha256: "2".repeat(64), added: NOW - 7_000 },
+        LibItem { id: "f-4".into(), path: "artifacts/t-0003/error-strings.json".into(), origin: "thread".into(), thread: Some("t-0003".into()), size: 22_870, sha256: "3".repeat(64), added: NOW - 900 },
+    ];
+    v.memory_index = "# Project memory\n\n- [Release moved to Friday](decisions.md#release-moved-to-friday) — release day is Friday\n- [Checkout tests need TZ=UTC](pitfalls.md#checkout-tests-need-tz-utc) — cart total tests assume UTC\n- [Shorter updates](preferences.md#shorter-updates) — keep status updates to two sentences\n".into();
+    v.memory_files = vec![
+        ("decisions.md".into(), "# Decisions\n\n## Release moved to Friday\n<!-- loom: kind=decision; hook=release day is Friday -->\n\nThe release moved from Wednesday to Friday so the payments review can finish first.\n".into()),
+        ("pitfalls.md".into(), "# Pitfalls\n\n## Checkout tests need TZ=UTC\n<!-- loom: kind=pitfall; hook=cart total tests assume UTC -->\n\nRun the cart total tests with TZ=UTC or the midnight rollover case fails.\n".into()),
+        ("preferences.md".into(), "# Preferences\n\n## Shorter updates\n<!-- loom: kind=preference; hook=keep status updates to two sentences -->\n\nKeep status updates to two sentences.\n".into()),
+    ];
+    v.memory_history = 2;
+    v.instructions = "Use pnpm, not npm. Every change needs a test. Never touch the legacy `checkout-v1/` folder.".into();
+    v.usage = vec![
+        UsageRow { ts: NOW - 3000, scope: "coordinator".into(), thread: None, provider: "claude".into(), model: "opus".into(), input: 4_210, output: 380, cache_read: 21_400, cache_write: 3_100, cost_usd: Some(0.0412) },
+        UsageRow { ts: NOW - 2000, scope: "thread".into(), thread: Some("t-0001".into()), provider: "claude".into(), model: "opus".into(), input: 18_300, output: 6_120, cache_read: 412_000, cache_write: 38_000, cost_usd: Some(0.8731) },
+        UsageRow { ts: NOW - 1000, scope: "thread".into(), thread: Some("t-0003".into()), provider: "claude".into(), model: "opus".into(), input: 9_800, output: 2_240, cache_read: 133_000, cache_write: 12_500, cost_usd: Some(0.3122) },
+    ];
+    v.meters = RateMeters { status: "allowed".into(), resets_at: Some(NOW + 7_200), five_hour: Some(0.37), seven_day: Some(0.12), seen_at: NOW };
+    v.schedules = vec![Schedule { id: "s-001".into(), title: "Weekly dependency report".into(), prompt: "List outdated dependencies in storefront and say which are safe to bump.".into(), cron: "0 9 * * 1".into(), enabled: true, last_run: Some(NOW - 400_000), next_run: Some(NOW + 200_000) }];
+    v.transcripts.insert(
+        "t-0001".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "The checkout total test (`cart/total.test.ts`) fails about one run in five. Find the cause and fix it. Keep the fix small and add a regression test.") },
+            item(2, "assistant", "I'll reproduce the failure first, then look at how the total is rounded."),
+            tool(3, "Bash", "pnpm vitest run cart/total.test.ts --repeat 20", "ok"),
+            tool(4, "Read", "/src/cart/total.ts", "ok"),
+            item(5, "assistant", "The failure only happens when the run crosses midnight UTC: the test builds a cart with `new Date()` and the tax table is keyed by day. There is also a real bug: half-cent amounts round down in `applyTax`."),
+            tool(6, "Edit", "/src/cart/total.ts", "ok"),
+            tool(7, "Bash", "pnpm vitest run cart --repeat 50", "ok"),
+            TranscriptItem { status: "done".into(), ..item(8, "report", "Pinned the test clock and fixed a half-cent rounding bug in `cart/total.ts`. 3 files changed.\n\nVerified: pnpm vitest run cart --repeat 50 → 50 passed") },
+        ],
+    );
+    v.transcripts.insert(
+        "t-0003".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "Audit the payment error copy for tone and accuracy.") },
+            tool(2, "Grep", "payment.*error", "ok"),
+            TranscriptItem { status: "needs_input".into(), ..item(3, "report", "Collected every payment error string.\n\n**Question:** Which locale list should I use: the 12 launch locales or all 31?") },
+        ],
+    );
+    s.views.insert(slug, v);
+    s.views.insert("billing-audit".into(), ProjectView::default());
+}
+
+fn empty(s: &mut UiState) {
+    s.fixture = true;
+    s.probed = true;
+    s.probes = vec![probe_ok()];
+}
+
+fn new_project(s: &mut UiState) {
+    empty(s);
+    s.new_project.open = true;
+    s.new_project.name = TextEdit::new("Checkout redesign");
+    s.new_project.goal = TextEdit::new("Ship the new checkout flow without regressing conversion.");
+    s.new_project.repos = vec!["/Users/you/Developer/storefront".into()];
+    s.new_project.files = vec!["/Users/you/Documents/cart-spec.md".into()];
+}
+
+fn conversation(s: &mut UiState) {
+    base(s);
+    s.inspector.set_open(false);
+}
+
+fn suggestions(s: &mut UiState) {
+    base(s);
+    s.inspector.set_open(false);
+    let v = s.view_mut().unwrap();
+    v.conv.truncate(2);
+    v.conv[0].text = "Take a look at the storefront repo and tell me where to start.".into();
+    v.conv[1].text = "I looked at the repository layout and the open TODOs. Here are three places to start; nothing runs until you start it.".into();
+    let mut sug = conv(3, "suggestions", "");
+    sug.status = "open".into();
+    sug.items = vec![
+        Suggestion { title: "Fix flaky checkout total test".into(), prompt: "cart/total.test.ts fails intermittently. Find the cause, fix it and add a regression test.".into(), repo: Some("storefront".into()), kind: None, started: Some("t-0001".into()) },
+        Suggestion { title: "Add Apple Pay button to cart".into(), prompt: "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.".into(), repo: Some("storefront".into()), kind: None, started: None },
+        Suggestion { title: "Summarize last quarter's checkout incidents".into(), prompt: "Read the incident notes in the library and write a one-page summary of causes.".into(), repo: None, kind: Some("research".into()), started: None },
+    ];
+    let mut prop = conv(4, "proposal", "Use pnpm, not npm.\nEvery change needs a test.\nNever touch the legacy `checkout-v1/` folder.\nKeep status updates to two sentences.");
+    prop.status = "open".into();
+    v.conv.push(sug);
+    v.conv.push(prop);
+}
+
+fn overview_groups(s: &mut UiState) {
+    base(s);
+    let v = s.view_mut().unwrap();
+    v.threads.push(thread("t-0007", "Roll out price API flag", ThreadState::Landing, "", "Flag default flipped in staging config.", 60, 1));
+}
+
+fn thread_open(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0001".into());
+}
+
+fn permission(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0002".into());
+    let v = s.view_mut().unwrap();
+    v.threads[1].state = ThreadState::WaitingOnYou;
+    v.threads[1].reason = "Needs permission: Bash".into();
+    v.transcripts.insert(
+        "t-0002".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.") },
+            item(2, "assistant", "I'll add the button component and wire it into the cart footer. First I need the Apple Pay JS types."),
+            tool(3, "Read", "/Users/you/Library/Application Support/Loom/projects/checkout-redesign/library/files/cart-spec.md", "ok"),
+            TranscriptItem { tool: "Bash".into(), id: "req-1".into(), status: "open".into(), detail: "Install the Apple Pay JS type definitions\npnpm add -D @types/applepayjs".into(), ..item(4, "permission", "") },
+        ],
+    );
+}
+
+fn context(s: &mut UiState) {
+    base(s);
+    s.tab = OverviewTab::Context;
+}
+
+fn scheduled(s: &mut UiState) {
+    base(s);
+    s.tab = OverviewTab::Scheduled;
+}
+
+const DIFF: &str = "diff --git a/src/cart/total.ts b/src/cart/total.ts\nindex 3f1a2bc..9d4e5f1 100644\n--- a/src/cart/total.ts\n+++ b/src/cart/total.ts\n@@ -12,9 +12,10 @@ export function applyTax(subtotal: number, rate: number): number {\n   if (rate === 0) return subtotal;\n   const tax = subtotal * rate;\n-  // Truncates half cents: 10.005 became 10.00\n-  return subtotal + Math.floor(tax * 100) / 100;\n+  // Round half cents up, in integer cents, so 10.005 becomes 10.01\n+  const cents = Math.round((tax + Number.EPSILON) * 100);\n+  return subtotal + cents / 100;\n }\n \n export function cartTotal(items: Item[], rate: number): number {\ndiff --git a/src/cart/total.test.ts b/src/cart/total.test.ts\nindex 77aa001..c0ffee2 100644\n--- a/src/cart/total.test.ts\n+++ b/src/cart/total.test.ts\n@@ -1,8 +1,14 @@\n import { applyTax, cartTotal } from './total';\n+import { vi } from 'vitest';\n \n describe('cart total', () => {\n+  beforeEach(() => {\n+    vi.useFakeTimers();\n+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));\n+  });\n+\n   it('adds tax', () => {\n-    expect(applyTax(100, 0.2)).toBe(120);\n+    expect(applyTax(10.05, 0.1)).toBe(11.06);\n   });\n });\n";
+
+fn review(s: &mut UiState) {
+    base(s);
+    s.screen = Screen::Review;
+    s.review = Some(Review { tid: "t-0001".into(), empty: false, blocker: None, merge_cmd: "git -C '/Users/you/Developer/storefront' checkout main && git -C '/Users/you/Developer/storefront' merge --no-ff loom/checkout-redesign/t-0001-fix-flaky-checkout-total-test".into() });
+    s.diff = DiffState::new(rune_kit::diff::parse(DIFF));
+}
+
+fn settings(s: &mut UiState, tab: SettingsTab) {
+    base(s);
+    s.load_settings_drafts();
+    s.screen = Screen::Settings;
+    s.settings_tab = tab;
+}
+
+fn settings_general(s: &mut UiState) {
+    settings(s, SettingsTab::General);
+}
+
+fn settings_memory(s: &mut UiState) {
+    settings(s, SettingsTab::Memory);
+    let body = s.view().unwrap().memory_files[0].1.clone();
+    s.memory_file = Some("decisions.md".into());
+    s.memory_edit = TextEdit::new(body);
+}
+
+fn settings_usage(s: &mut UiState) {
+    settings(s, SettingsTab::Usage);
+}
+
+fn settings_advanced(s: &mut UiState) {
+    settings(s, SettingsTab::Advanced);
+}
+
+fn paused(s: &mut UiState) {
+    base(s);
+    s.projects[0].status = ProjectStatus::Paused;
+    let v = s.view_mut().unwrap();
+    v.threads[1].state = ThreadState::Idle;
+    v.threads[1].reason = "Paused".into();
+}
+
+fn cli_missing(s: &mut UiState) {
+    base(s);
+    s.inspector.set_open(false);
+    s.probes = vec![Probe { provider: "claude".into(), problems: vec!["not found on PATH, in your login shell, or in the usual install folders".into()], ..Probe::default() }];
+}
+
+fn route_choice(s: &mut UiState) {
+    base(s);
+    s.inspector.set_open(false);
+    let v = s.view_mut().unwrap();
+    v.stuck = Some("Claude's replies aren't getting through (the reply was not a valid envelope).".into());
+    let mut rc = conv(8, "route_choice", "Also make the Apple Pay button respect the dark theme.");
+    rc.status = "open".into();
+    v.conv.push(conv(8, "user", "Also make the Apple Pay button respect the dark theme."));
+    rc.n = 9;
+    v.conv.push(rc);
+    s.route_pick = Some(9);
+}

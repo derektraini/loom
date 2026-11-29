@@ -1,0 +1,483 @@
+//! On-disk and in-memory shapes. Everything here is plain serde data: the store writes it as JSON
+//! or JSONL, the hub owns it, and the UI receives clones.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The brief's hard ceiling on concurrently running worker threads (per app, not per project).
+pub const HARD_MAX_PARALLEL: usize = 2;
+/// Project instructions limit, matching the Projects beta.
+pub const INSTRUCTIONS_LIMIT: usize = 16_000;
+/// Local safety fuse: thread starts per calendar day per project.
+pub const DAILY_THREAD_FUSE: u32 = 100;
+/// A coordinator envelope may carry at most this many actions (amendment A1).
+pub const MAX_ACTIONS_PER_TURN: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentChoice {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectStatus {
+    #[default]
+    Active,
+    Paused,
+    Archived,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyMode {
+    #[default]
+    Default,
+    EveryTurn,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Repo {
+    pub name: String,
+    pub path: String,
+    /// Base branch new thread branches fork from. Empty = detect the repo's current branch.
+    #[serde(default)]
+    pub base: String,
+    #[serde(default = "yes")]
+    pub use_worktree: bool,
+    #[serde(default)]
+    pub setup_cmd: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub status: ProjectStatus,
+    pub created: i64,
+    pub coordinator: AgentChoice,
+    pub threads: AgentChoice,
+    #[serde(default = "default_permission_mode")]
+    pub permission_mode: String,
+    #[serde(default = "default_parallel")]
+    pub max_parallel_threads: usize,
+    #[serde(default)]
+    pub require_go_ahead: bool,
+    #[serde(default = "yes")]
+    pub auto_continue_on_limit: bool,
+    #[serde(default = "yes")]
+    pub memory_enabled: bool,
+    #[serde(default)]
+    pub notifications: NotifyMode,
+    #[serde(default)]
+    pub repos: Vec<Repo>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "one")]
+    pub next_thread: u32,
+    /// Thread starts on `fuse_day` (days since epoch), for the daily fuse.
+    #[serde(default)]
+    pub fuse_day: i64,
+    #[serde(default)]
+    pub fuse_count: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+fn default_parallel() -> usize {
+    HARD_MAX_PARALLEL
+}
+fn default_permission_mode() -> String {
+    "auto".into()
+}
+
+impl Project {
+    pub fn repo(&self, name: &str) -> Option<&Repo> {
+        self.repos.iter().find(|r| r.name == name)
+    }
+    /// The enforced cap: the setting clamped to the app's hard ceiling.
+    pub fn parallel_cap(&self) -> usize {
+        self.max_parallel_threads.clamp(1, HARD_MAX_PARALLEL)
+    }
+}
+
+/// The six Overview groups plus `Queued` (shown inside Working with a badge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadState {
+    Queued,
+    Working,
+    WaitingOnYou,
+    ReadyForReview,
+    Landing,
+    Idle,
+    Resolved,
+}
+
+impl ThreadState {
+    /// The Overview group key this state is listed under.
+    pub fn group(self) -> &'static str {
+        match self {
+            ThreadState::Queued | ThreadState::Working => "working",
+            ThreadState::WaitingOnYou => "waiting_on_you",
+            ThreadState::ReadyForReview => "ready_for_review",
+            ThreadState::Landing => "landing",
+            ThreadState::Idle => "idle",
+            ThreadState::Resolved => "resolved",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ThreadState::Queued => "Queued",
+            ThreadState::Working => "Working",
+            ThreadState::WaitingOnYou => "Waiting on you",
+            ThreadState::ReadyForReview => "Ready for review",
+            ThreadState::Landing => "Landing",
+            ThreadState::Idle => "Idle",
+            ThreadState::Resolved => "Resolved",
+        }
+    }
+    pub fn parse(s: &str) -> Option<ThreadState> {
+        Some(match s {
+            "queued" => ThreadState::Queued,
+            "working" => ThreadState::Working,
+            "waiting_on_you" => ThreadState::WaitingOnYou,
+            "ready_for_review" => ThreadState::ReadyForReview,
+            "landing" => ThreadState::Landing,
+            "idle" => ThreadState::Idle,
+            "resolved" => ThreadState::Resolved,
+            _ => return None,
+        })
+    }
+}
+
+/// Overview groups in display order.
+pub const GROUPS: [(&str, &str); 6] = [
+    ("ready_for_review", "Ready for review"),
+    ("waiting_on_you", "Waiting on you"),
+    ("working", "Working"),
+    ("landing", "Landing"),
+    ("idle", "Idle"),
+    ("resolved", "Resolved"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitFacts {
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub dirty: bool,
+    /// The thread's branch is reachable from the base branch (landed outside the app or by merge).
+    #[serde(default)]
+    pub landed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMeta {
+    pub id: String,
+    pub title: String,
+    pub state: ThreadState,
+    #[serde(default)]
+    pub reason: String,
+    pub provider: String,
+    pub native_session_id: String,
+    pub model: String,
+    pub effort: String,
+    /// `code` (has a repo worktree) or `research` (private work folder).
+    pub kind: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Commit the branch was forked from, pinned at creation (no fetch, never re-resolved).
+    #[serde(default)]
+    pub base_oid: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Working directory: the worktree for code threads, `threads/<tid>/work` otherwise.
+    pub cwd: String,
+    /// `coordinator`, `user`, `schedule` or `suggestion`.
+    pub origin: String,
+    pub created: i64,
+    pub updated: i64,
+    #[serde(default)]
+    pub resolved_at: Option<i64>,
+    /// Completed turns.
+    #[serde(default)]
+    pub turns: u32,
+    /// The provider session exists (first spawn succeeded): later spawns use `--resume`.
+    #[serde(default)]
+    pub started: bool,
+    /// Hash of the memory index this thread last saw, for `<memory_update>` injection.
+    #[serde(default)]
+    pub memory_rev: String,
+    /// Hash of the full context snapshot in `brief.md` ("what did this thread know?").
+    #[serde(default)]
+    pub context_hash: String,
+    #[serde(default)]
+    pub git: GitFacts,
+    /// Last report summary, bounded, for the coordinator's thread table and the Overview row.
+    #[serde(default)]
+    pub last_report: String,
+    /// Last cumulative cost the provider reported for `native_session_id` (amendment A2).
+    #[serde(default)]
+    pub cost_checkpoint_usd: f64,
+    /// When a usage limit stopped the thread: unix seconds the provider said it resets.
+    #[serde(default)]
+    pub limit_resets_at: Option<i64>,
+    /// Monotonic spawn counter used to fence events from stale processes (amendment A1).
+    #[serde(default)]
+    pub run_seq: u64,
+    /// The first prompt has not been delivered yet (thread is queued or being prepared).
+    #[serde(default)]
+    pub pending_prompt: bool,
+}
+
+/// One row of `conversation.jsonl`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConvEntry {
+    pub n: u64,
+    pub ts: i64,
+    /// `user`, `coordinator`, `thread_card`, `suggestions`, `proposal`, `system`, `route_choice`.
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Suggestion>,
+    /// Coordinator turn number that produced this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    /// For cards with a lifecycle: `open`, `applied`, `dismissed`, `started`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub title: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Set once started: the thread id it became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+}
+
+/// One row of a thread's `transcript.jsonl`: the UI's source of truth for a thread view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptItem {
+    pub n: u64,
+    pub ts: i64,
+    /// `user`, `assistant`, `thinking`, `tool`, `permission`, `system`, `report`.
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    /// Tool name, for `tool` and `permission`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    /// Tool-use id or permission request id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// `running`, `ok`, `error` (tool); `open`, `allowed`, `allowed_session`, `denied` (permission);
+    /// `pending`, `sent`, `uncertain` (user message delivery, amendment A1).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    /// Compact rendering of the tool input (a command, a path).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LibItem {
+    pub id: String,
+    /// Path relative to the project's `library/` folder.
+    pub path: String,
+    /// `user` or `thread`.
+    pub origin: String,
+    #[serde(default)]
+    pub thread: Option<String>,
+    pub size: u64,
+    pub sha256: String,
+    pub added: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub ts: i64,
+    /// `coordinator` or `thread`.
+    pub scope: String,
+    #[serde(default)]
+    pub thread: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// This turn's cost (a checkpoint delta, never a raw cumulative). `None` if unreported.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    /// Five-field cron (`m h dom mon dow`), local time.
+    pub cron: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_run: Option<i64>,
+    #[serde(default)]
+    pub next_run: Option<i64>,
+}
+
+/// Live plan-limit meters from the provider's `rate_limit_event`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RateMeters {
+    pub status: String,
+    pub resets_at: Option<i64>,
+    pub five_hour: Option<f32>,
+    pub seven_day: Option<f32>,
+    pub seen_at: i64,
+}
+
+/// App-level configuration (`config.json` in `LOOM_HOME`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub claude_bin: Option<String>,
+    #[serde(default)]
+    pub pi_bin: Option<String>,
+    #[serde(default)]
+    pub worktree_root: Option<String>,
+    #[serde(default = "yes")]
+    pub keep_awake: bool,
+    #[serde(default = "default_coordinator")]
+    pub default_coordinator: AgentChoice,
+    #[serde(default = "default_threads")]
+    pub default_threads: AgentChoice,
+    /// Seconds a thread's process may sit idle before its stdin is closed.
+    #[serde(default = "default_grace")]
+    pub idle_grace_secs: u64,
+    /// Coordinator turn timeout.
+    #[serde(default = "default_coord_timeout")]
+    pub coordinator_timeout_secs: u64,
+    /// Optional per-call budget passed to the CLI (`--max-budget-usd`); used by smoke tests.
+    #[serde(default)]
+    pub max_budget_usd: Option<f64>,
+}
+
+fn default_coordinator() -> AgentChoice {
+    AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "low".into() }
+}
+fn default_threads() -> AgentChoice {
+    AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "medium".into() }
+}
+fn default_grace() -> u64 {
+    120
+}
+fn default_coord_timeout() -> u64 {
+    120
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            claude_bin: None,
+            pi_bin: None,
+            worktree_root: None,
+            keep_awake: true,
+            default_coordinator: default_coordinator(),
+            default_threads: default_threads(),
+            idle_grace_secs: default_grace(),
+            coordinator_timeout_secs: default_coord_timeout(),
+            max_budget_usd: None,
+        }
+    }
+}
+
+/// Short, filesystem-safe slug.
+pub fn slugify(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() { "untitled".into() } else { out }
+}
+
+/// Truncate on a char boundary, appending an ellipsis when cut.
+pub fn clip(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_are_safe_and_bounded() {
+        assert_eq!(slugify("Fix flaky login test!", 40), "fix-flaky-login-test");
+        assert_eq!(slugify("  ../../etc/passwd ", 40), "etc-passwd");
+        assert_eq!(slugify("日本語", 40), "untitled");
+        assert!(slugify(&"a b ".repeat(50), 12).len() <= 12);
+    }
+
+    #[test]
+    fn clip_respects_char_boundaries() {
+        assert_eq!(clip("héllo wörld", 6), "héllo…");
+        assert_eq!(clip("short", 10), "short");
+    }
+
+    #[test]
+    fn parallel_cap_never_exceeds_the_hard_ceiling() {
+        let mut p: Project = serde_json::from_value(serde_json::json!({
+            "id":"x","slug":"x","name":"x","created":0,
+            "coordinator":{"provider":"claude","model":"opus","effort":"low"},
+            "threads":{"provider":"claude","model":"opus","effort":"medium"}
+        }))
+        .unwrap();
+        assert_eq!(p.parallel_cap(), HARD_MAX_PARALLEL);
+        p.max_parallel_threads = 9;
+        assert_eq!(p.parallel_cap(), HARD_MAX_PARALLEL);
+        p.max_parallel_threads = 0;
+        assert_eq!(p.parallel_cap(), 1);
+    }
+}

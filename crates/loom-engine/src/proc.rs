@@ -1,0 +1,519 @@
+//! Child process plumbing shared by every adapter.
+//!
+//! * Every child leads its own session and process group (`setsid` in `pre_exec`), so
+//!   `pgid == pid` and one signal reaches the CLI plus everything it started.
+//! * stdin/stdout/stderr are piped; one reader thread per pipe ([`pump`]).
+//! * [`Proc::terminate`]: SIGTERM the group, wait up to 2 s, SIGKILL.
+//! * Dropping the last handle to a live [`Proc`] terminates its group, so nothing outlives the
+//!   engine on a normal exit.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::event::AgentEvent;
+use crate::jsonl::{self, Record};
+
+/// Grace between SIGTERM and SIGKILL.
+pub const TERM_GRACE: Duration = Duration::from_secs(2);
+/// Lines of stderr kept for failure banners.
+pub const STDERR_TAIL_LINES: usize = 40;
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Debug, Default)]
+pub struct SpawnSpec {
+    pub bin: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    /// Added on top of the inherited environment (which is passed through untouched).
+    pub env: Vec<(String, String)>,
+    /// `PATH` for the child; `None` uses [`crate::resolve::child_path_env`].
+    pub path_env: Option<String>,
+}
+
+pub struct Spawned {
+    pub proc: Arc<Proc>,
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    pub stderr: ChildStderr,
+}
+
+/// A spawned child that leads its own process group.
+pub struct Proc {
+    pgid: i32,
+    child: Mutex<Child>,
+    exit: Mutex<Option<Option<i32>>>,
+    /// Set once the leader is reaped and its group was seen empty (or cleared out). After that the
+    /// pgid may be recycled by the OS, so it is never signalled again.
+    cleared: AtomicBool,
+}
+
+pub fn spawn(spec: &SpawnSpec) -> anyhow::Result<Spawned> {
+    let mut cmd = Command::new(&spec.bin);
+    cmd.args(&spec.args);
+    if let Some(cwd) = &spec.cwd {
+        if !cwd.as_os_str().is_empty() {
+            cmd.current_dir(cwd);
+        }
+    }
+    let path = match &spec.path_env {
+        Some(p) => p.clone(),
+        None => crate::resolve::child_path_env(),
+    };
+    if !path.is_empty() {
+        cmd.env("PATH", path);
+    }
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: setsid is async-signal-safe and touches no memory shared with the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                // Already a group leader (cannot happen right after fork); fall back to a new group.
+                libc::setpgid(0, 0);
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start {}: {e}", spec.bin.display()))?;
+    let stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let pgid = child.id() as i32;
+    Ok(Spawned { proc: Arc::new(Proc { pgid, child: Mutex::new(child), exit: Mutex::new(None), cleared: AtomicBool::new(false) }), stdin, stdout, stderr })
+}
+
+impl Proc {
+    /// Process-group id (== pid of the group leader).
+    pub fn pgid(&self) -> i32 {
+        self.pgid
+    }
+
+    /// `Some(code)` once the leader has exited (`code` is `None` when it died from a signal).
+    pub fn try_exit(&self) -> Option<Option<i32>> {
+        let mut exit = self.exit.lock().unwrap();
+        if exit.is_none() {
+            let mut child = self.child.lock().unwrap();
+            match child.try_wait() {
+                Ok(Some(status)) => *exit = Some(status.code()),
+                Ok(None) => {}
+                Err(_) => *exit = Some(None),
+            }
+        }
+        *exit
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.try_exit().is_none()
+    }
+
+    pub fn wait_timeout(&self, timeout: Duration) -> Option<Option<i32>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(code) = self.try_exit() {
+                return Some(code);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    pub fn wait(&self) -> Option<i32> {
+        loop {
+            if let Some(code) = self.try_exit() {
+                return code;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    pub fn signal(&self, sig: i32) {
+        if !self.cleared.load(Ordering::SeqCst) {
+            signal_group(self.pgid, sig);
+        }
+    }
+
+    /// After the leader is gone: stragglers in its group (background jobs holding our pipes open)
+    /// get SIGTERM, then SIGKILL after the grace period. Idempotent; a no-op while the leader lives.
+    pub fn clear_group(&self) {
+        if self.is_alive() || self.cleared.load(Ordering::SeqCst) {
+            return;
+        }
+        reap_group(self.pgid);
+        self.cleared.store(true, Ordering::SeqCst);
+    }
+
+    /// SIGTERM the group, wait up to [`TERM_GRACE`], then SIGKILL. Blocks until the leader is reaped.
+    pub fn terminate(&self) {
+        if self.is_alive() {
+            self.signal(libc::SIGTERM);
+            if self.wait_timeout(TERM_GRACE).is_none() {
+                self.signal(libc::SIGKILL);
+                self.wait_timeout(Duration::from_secs(5));
+            }
+        }
+        self.clear_group();
+    }
+
+    /// Like [`Proc::terminate`], but returns immediately; escalation runs on a helper thread.
+    pub fn terminate_async(self: &Arc<Self>) {
+        self.signal(libc::SIGTERM);
+        let me = self.clone();
+        std::thread::spawn(move || me.terminate());
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// Send `sig` to every process in the group. Errors (group already gone) are ignored.
+pub fn signal_group(pgid: i32, sig: i32) {
+    if pgid > 1 {
+        // SAFETY: plain syscall; a negative pid addresses the process group.
+        unsafe {
+            libc::kill(-pgid, sig);
+        }
+    }
+}
+
+/// Does any process in the group still exist? (A not-yet-reaped zombie leader counts.)
+pub fn is_alive(pgid: i32) -> bool {
+    if pgid <= 1 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks for existence/permission.
+    let r = unsafe { libc::kill(-pgid, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Free-standing terminate for a group whose [`Proc`] handle is not at hand (e.g. a pgid recorded
+/// on disk by a previous run): SIGTERM, wait up to 2 s for the group to vanish, SIGKILL.
+/// The caller must be sure the pgid still belongs to its child: pids are recycled.
+pub fn terminate(pgid: i32) {
+    if !is_alive(pgid) {
+        return;
+    }
+    signal_group(pgid, libc::SIGTERM);
+    let deadline = Instant::now() + TERM_GRACE;
+    while Instant::now() < deadline {
+        if !is_alive(pgid) {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    signal_group(pgid, libc::SIGKILL);
+}
+
+/// SIGTERM whatever is left in the group, SIGKILL after the grace period. Returns immediately
+/// when the group is empty.
+fn reap_group(pgid: i32) {
+    if !is_alive(pgid) {
+        return;
+    }
+    signal_group(pgid, libc::SIGTERM);
+    let deadline = Instant::now() + TERM_GRACE;
+    while Instant::now() < deadline {
+        if !is_alive(pgid) {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    signal_group(pgid, libc::SIGKILL);
+}
+
+/// Bounded tail of a child's stderr.
+#[derive(Clone, Default)]
+pub struct StderrTail(Arc<Mutex<VecDeque<String>>>);
+
+impl StderrTail {
+    pub fn push(&self, line: &str) {
+        let mut q = self.0.lock().unwrap();
+        if q.len() >= STDERR_TAIL_LINES {
+            q.pop_front();
+        }
+        let mut line = line.to_string();
+        if line.len() > 2000 {
+            let mut cut = 2000;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+        }
+        q.push_back(line);
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn last(&self) -> Option<String> {
+        self.0.lock().unwrap().back().cloned()
+    }
+}
+
+/// Protocol half of an adapter: turns stdout records into events. Runs on the stdout reader thread.
+pub trait LineHandler: Send + 'static {
+    fn line(&mut self, line: &str) -> Vec<AgentEvent>;
+    /// A record was dropped for exceeding [`jsonl::MAX_RECORD_BYTES`].
+    fn oversized(&mut self, bytes: usize) -> Vec<AgentEvent> {
+        vec![AgentEvent::Raw { line: format!("[loom] dropped an oversized record ({bytes} bytes)") }]
+    }
+    /// stdout hit EOF and the process is gone. Return anything to emit before the final `Exited`.
+    fn eof(&mut self, code: Option<i32>, stderr_tail: &[String]) -> Vec<AgentEvent>;
+}
+
+/// Start the reader threads for one child. Every event goes to `sink`; the last one is always
+/// exactly one `Exited { code }`. The returned handle finishes after `Exited` was delivered.
+pub fn pump(
+    proc: Arc<Proc>,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    mut handler: Box<dyn LineHandler>,
+    sink: Box<dyn FnMut(AgentEvent) + Send + 'static>,
+) -> JoinHandle<()> {
+    let sink = Arc::new(Mutex::new(sink));
+    let closed = Arc::new(AtomicBool::new(false));
+    let tail = StderrTail::default();
+
+    let (err_done_tx, err_done_rx) = mpsc::channel::<()>();
+    {
+        let sink = sink.clone();
+        let closed = closed.clone();
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            let _ = jsonl::read_records(stderr, &mut |rec| {
+                if let Record::Line(line) = rec {
+                    tail.push(&line);
+                    let mut sink = sink.lock().unwrap();
+                    if !closed.load(Ordering::SeqCst) {
+                        sink(AgentEvent::Stderr { line });
+                    }
+                }
+            });
+            let _ = err_done_tx.send(());
+        });
+    }
+
+    // When the leader exits but something it started keeps our pipes open, stdout never reaches
+    // EOF. Once the leader is gone, give the pipes a moment and then clear out the group.
+    {
+        let proc = proc.clone();
+        std::thread::spawn(move || {
+            proc.wait();
+            std::thread::sleep(Duration::from_millis(300));
+            proc.clear_group();
+        });
+    }
+
+    std::thread::spawn(move || {
+        let emit = |events: Vec<AgentEvent>| {
+            if events.is_empty() {
+                return;
+            }
+            let mut sink = sink.lock().unwrap();
+            for ev in events {
+                sink(ev);
+            }
+        };
+        let _ = read_stdout(stdout, &mut |rec| match rec {
+            Record::Line(line) => emit(handler.line(&line)),
+            Record::Oversized { bytes } => emit(handler.oversized(bytes)),
+        });
+        let code = proc.wait();
+        // Let stderr drain so its lines precede `Exited`; never wait on it forever.
+        let _ = err_done_rx.recv_timeout(Duration::from_secs(3));
+        let mut last = handler.eof(code, &tail.lines());
+        last.push(AgentEvent::Exited { code });
+        let mut sink = sink.lock().unwrap();
+        for ev in last {
+            sink(ev);
+        }
+        closed.store(true, Ordering::SeqCst);
+    })
+}
+
+fn read_stdout(stdout: impl Read, out: &mut dyn FnMut(Record)) -> std::io::Result<()> {
+    jsonl::read_records(stdout, out)
+}
+
+/// Run a short helper command (`--version`, `auth status`) and capture its stdout.
+/// Returns `(exit_code, stdout)`; the child is killed when `timeout` passes.
+pub fn run_capture(bin: &std::path::Path, args: &[&str], timeout: Duration) -> anyhow::Result<(Option<i32>, String)> {
+    let spec = SpawnSpec { bin: bin.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+    let Spawned { proc, stdin, mut stdout, mut stderr } = spawn(&spec)?;
+    drop(stdin);
+    let out = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = stdout.read_to_end(&mut s);
+        s
+    });
+    std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        let _ = stderr.read_to_end(&mut sink);
+    });
+    let code = match proc.wait_timeout(timeout) {
+        Some(code) => code,
+        None => {
+            proc.terminate();
+            anyhow::bail!("{} {} timed out after {:?}", bin.display(), args.join(" "), timeout);
+        }
+    };
+    proc.clear_group();
+    let bytes = out.join().unwrap_or_default();
+    Ok((code, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Echo {
+        seen: Vec<String>,
+    }
+    impl LineHandler for Echo {
+        fn line(&mut self, line: &str) -> Vec<AgentEvent> {
+            self.seen.push(line.to_string());
+            vec![AgentEvent::Raw { line: line.to_string() }]
+        }
+        fn eof(&mut self, code: Option<i32>, tail: &[String]) -> Vec<AgentEvent> {
+            vec![AgentEvent::Raw { line: format!("eof code={code:?} seen={} tail={}", self.seen.len(), tail.len()) }]
+        }
+    }
+
+    fn sh(script: &str) -> SpawnSpec {
+        SpawnSpec {
+            bin: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script.into()],
+            path_env: Some("/usr/bin:/bin".into()),
+            ..Default::default()
+        }
+    }
+
+    fn collect(script: &str) -> (Vec<AgentEvent>, Arc<Proc>) {
+        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh(script)).unwrap();
+        drop(stdin);
+        let (tx, rx) = mpsc::channel();
+        let h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        h.join().unwrap();
+        (rx.try_iter().collect(), proc)
+    }
+
+    #[test]
+    fn child_leads_its_own_group_and_exit_code_is_reported_last() {
+        let (events, proc) = collect("echo one; echo oops >&2; echo two; exit 7");
+        assert_eq!(events.last(), Some(&AgentEvent::Exited { code: Some(7) }));
+        assert_eq!(events.iter().filter(|e| matches!(e, AgentEvent::Exited { .. })).count(), 1);
+        assert!(events.contains(&AgentEvent::Raw { line: "one".into() }));
+        assert!(events.contains(&AgentEvent::Stderr { line: "oops".into() }));
+        assert!(events.contains(&AgentEvent::Raw { line: "eof code=Some(7) seen=2 tail=1".into() }));
+        assert!(!proc.is_alive());
+        assert_ne!(proc.pgid(), unsafe { libc::getpgrp() });
+    }
+
+    #[test]
+    fn setsid_makes_pid_equal_pgid() {
+        let (events, proc) = collect("ps -o pgid= -p $$");
+        let reported = events.iter().find_map(|e| match e {
+            AgentEvent::Raw { line } => line.trim().parse::<i32>().ok(),
+            _ => None,
+        });
+        assert_eq!(reported, Some(proc.pgid()));
+    }
+
+    #[test]
+    fn terminate_kills_a_child_that_ignores_sigterm_and_its_grandchild() {
+        let Spawned { proc, stdin, stdout, stderr } =
+            spawn(&sh("trap '' TERM; (trap '' TERM; sleep 600) & echo ready; sleep 600")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), AgentEvent::Raw { line: "ready".into() });
+        assert!(proc.is_alive());
+        assert!(is_alive(proc.pgid()));
+        let t0 = Instant::now();
+        proc.terminate();
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(1900), "SIGTERM grace was honoured ({took:?})");
+        assert!(took < Duration::from_secs(8), "{took:?}");
+        assert!(!proc.is_alive());
+        h.join().unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.last(), Some(&AgentEvent::Exited { code: None }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_alive(proc.pgid()) && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        assert!(!is_alive(proc.pgid()), "no process of the group survives");
+        drop(stdin);
+    }
+
+    #[test]
+    fn sigterm_alone_ends_a_cooperative_child_quickly() {
+        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("echo ready; sleep 600")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let t0 = Instant::now();
+        proc.terminate();
+        assert!(t0.elapsed() < Duration::from_millis(1500));
+        drop(stdin);
+    }
+
+    #[test]
+    fn leader_exit_with_a_background_job_holding_stdout_still_ends_the_run() {
+        let t0 = Instant::now();
+        let (events, proc) = collect("sleep 600 & echo hi; exit 0");
+        assert_eq!(events.last(), Some(&AgentEvent::Exited { code: Some(0) }));
+        assert!(t0.elapsed() < Duration::from_secs(6), "{:?}", t0.elapsed());
+        assert!(!is_alive(proc.pgid()));
+    }
+
+    #[test]
+    fn dropping_the_last_handle_terminates_the_group() {
+        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("sleep 600")).unwrap();
+        let pgid = proc.pgid();
+        assert!(is_alive(pgid));
+        drop((stdin, stdout, stderr));
+        drop(proc);
+        assert!(!is_alive(pgid));
+    }
+
+    #[test]
+    fn run_capture_returns_stdout_and_times_out() {
+        let (code, out) = run_capture(std::path::Path::new("/bin/echo"), &["hello"], Duration::from_secs(5)).unwrap();
+        assert_eq!((code, out.trim()), (Some(0), "hello"));
+        let t0 = Instant::now();
+        assert!(run_capture(std::path::Path::new("/bin/sleep"), &["30"], Duration::from_millis(200)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn stderr_tail_is_bounded() {
+        let tail = StderrTail::default();
+        for i in 0..(STDERR_TAIL_LINES + 10) {
+            tail.push(&format!("line {i}"));
+        }
+        let lines = tail.lines();
+        assert_eq!(lines.len(), STDERR_TAIL_LINES);
+        assert_eq!(lines[0], "line 10");
+        assert_eq!(tail.last().unwrap(), format!("line {}", STDERR_TAIL_LINES + 9));
+    }
+}

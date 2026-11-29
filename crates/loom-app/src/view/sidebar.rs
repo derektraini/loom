@@ -1,0 +1,70 @@
+//! Sidebar: the project list, New project, archived projects, and the CLI status footer.
+
+use crate::state::UiState;
+use crate::theme;
+use loom_core::hub::Command;
+use loom_core::model::{ProjectStatus, ThreadState, clip};
+use rune::El;
+use rune_kit::Kit;
+use rune_kit::shell::{RowStatus, Sidebar, SidebarRow, SidebarSection};
+
+pub fn sidebar(s: &UiState, k: &Kit) -> El {
+    let mut sb = Sidebar::new().label("Projects").row_gap(2.0).header(
+        SidebarRow::new("New project")
+            .icon(&theme::PLUS)
+            .detail("⌘N")
+            .height(32.0)
+            .on_select(|s: &mut UiState, tx| {
+                s.new_project.open = true;
+                tx.focus_when_shown("np-name", false);
+            })
+            .build(k)
+            .key("sidebar-new"),
+    );
+    for p in &s.projects {
+        let slug = p.slug.clone();
+        let v = s.views.get(&p.slug);
+        let working = v.is_some_and(|v| v.busy || v.threads.iter().any(|t| t.state == ThreadState::Working));
+        let waiting = v.is_some_and(|v| v.threads.iter().any(|t| t.state == ThreadState::WaitingOnYou));
+        let subtitle = match p.status {
+            ProjectStatus::Paused => "Paused".to_owned(),
+            _ if !p.goal.is_empty() => clip(&p.goal, 48),
+            _ => match v.map(|v| v.threads.iter().filter(|t| t.state != ThreadState::Resolved).count()).unwrap_or(0) {
+                0 => "No open threads".to_owned(),
+                1 => "1 open thread".to_owned(),
+                n => format!("{n} open threads"),
+            },
+        };
+        let mut row = SidebarRow::new(p.name.clone()).height(44.0).subtitle(subtitle).selected(s.current.as_deref() == Some(p.slug.as_str())).on_select(move |s: &mut UiState, _| s.select_project(&slug));
+        if waiting {
+            row = row.status(RowStatus::Attention);
+        } else if working {
+            row = row.status(RowStatus::Busy);
+        } else if v.is_some_and(|v| v.attention) {
+            row = row.status(RowStatus::Unread);
+        }
+        sb = sb.child(row.build(k).key(format!("project:{}", p.slug)));
+    }
+    if !s.archived.is_empty() {
+        let rows = s.archived.iter().map(|p| {
+            let slug = p.slug.clone();
+            SidebarRow::new(p.name.clone()).height(30.0).detail("Unarchive").on_select(move |s: &mut UiState, _| s.send(Command::Unarchive { slug: slug.clone() })).build(k).key(format!("archived:{}", p.slug))
+        });
+        sb = sb.section(SidebarSection::new("Archived").key("sidebar-archived").count(s.archived.len()).collapsed(!s.show_archived).on_toggle(|s: &mut UiState, _| s.show_archived = !s.show_archived).rows(rows));
+    }
+    // Footer: which CLI Loom found, and whether it is signed in. Click to recheck.
+    let (label, detail, bad) = match s.claude() {
+        _ if !s.probed => ("Checking claude…".to_owned(), String::new(), false),
+        Some(p) if p.usable() => (format!("claude {}", p.version.clone().unwrap_or_default().split_whitespace().next().unwrap_or("")), "signed in".to_owned(), false),
+        Some(p) => ("claude".to_owned(), p.problems.first().cloned().unwrap_or_else(|| "unavailable".into()), true),
+        None => ("claude".to_owned(), "not found".to_owned(), true),
+    };
+    let mut footer = SidebarRow::new(label).detail(detail).height(30.0).on_select(|s: &mut UiState, _| {
+        s.send(Command::Recheck);
+        s.toast("Rechecking the CLIs…");
+    });
+    if bad {
+        footer = footer.status(RowStatus::Attention);
+    }
+    sb.footer(footer.build(k).key("sidebar-providers")).build(k)
+}

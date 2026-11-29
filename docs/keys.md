@@ -1,0 +1,23 @@
+# Element keys
+
+Stable keys are a contract between the views, the driven tests (`crates/loom-app/tests`) and
+`scripts/verify.py` (`SCENE_KEYS`). They are flat and unique on screen (`composer-input`, not a
+`composer/input` path): Rune resolves a key containing `/` as a path suffix, so flat keys keep
+`rt.find`, `Tx::focus` and script taps unambiguous. This is the one deliberate change from the
+key list in `docs/design/PLAN-loom-fable.md` §2.7.
+
+| Area | Keys |
+|---|---|
+| Sidebar | `sidebar-new`, `project:<slug>`, `archived:<slug>`, `sidebar-archived`, `sidebar-providers` |
+| Conversation | `conv`, `conv-list`, `entry:<n>`, `conv-stream`, `thread-card:<tid>`, `suggest:<n>:start:<i>`, `suggest:<n>:start-all`, `proposal:<n>:apply`, `proposal:<n>:dismiss`, `route:<n>:answer`, `route:<n>:new`, `route:<n>:existing`, `route:<n>:thread:<tid>` |
+| Composer | `composer`, `composer-input`, `composer-send`, `composer-stop` |
+| Banners | `banner-paused`, `banner-resume`, `banner-restart`, `banner-restart-btn`, `banner-cli-missing`, `banner-recheck` |
+| Toolbar | `overview-toggle`, `overview-dot`, `settings-open` |
+| Overview | `overview-tabs`, `group:<state>`, `thread:<tid>`, `overview-empty` |
+| Thread | `thread-back`, `thread-menu`, `thread-menu-resolve`, `thread-menu-reopen`, `thread-menu-review`, `thread-menu-reveal`, `thread-stop`, `thread-review`, `thread-state`, `thread-reason`, `thread-continue`, `thread-list`, `item:<n>`, `thread-stream`, `perm:<req>:allow`, `perm:<req>:allow-session`, `perm:<req>:deny`, `thread-composer-input`, `thread-composer-send` |
+| Context | `context-add`, `context-add-folder`, `context-item:<id>`, `context-open:<id>`, `context-reveal:<id>`, `context-remove:<id>` |
+| Scheduled | `sched-new`, `sched-form`, `sched-title`, `sched-prompt`, `sched-cron`, `sched-add`, `sched:<id>`, `sched-run:<id>`, `sched-toggle:<id>`, `sched-delete:<id>` |
+| Review | `review-back`, `review-refresh`, `review-fix`, `review-copy`, `review-merge`, `review-summary`, `review-blocker`, `review-conflict`, `review-diff`, `review-empty` |
+| New project | `np-name`, `np-goal`, `np-add-repo`, `np-add-files`, `np-add-folder`, `np-explore`, `np-disclosure`, `np-cancel`, `np-create` |
+| Settings | `settings-back`, `settings-tabs`, `settings-name`, `settings-goal`, `settings-meta-save`, `settings-coord-model`, `settings-coord-effort`, `settings-thread-provider`, `settings-thread-model`, `settings-thread-effort`, `settings-permission-mode`, `settings-max-parallel`, `settings-go-ahead`, `settings-auto-continue`, `settings-notifications`, `settings-instructions-input`, `settings-instructions-count`, `settings-instructions-save`, `settings-instructions-discard`, `settings-memory-enabled`, `settings-memory-undo`, `settings-memory-file:<name>`, `settings-memory-input`, `settings-memory-save`, `settings-memory-delete`, `settings-repo-add`, `settings-setup`, `settings-env`, `settings-env-save`, `settings-usage-row:<tid\|coordinator\|total>`, `settings-usage-5h`, `settings-usage-7d`, `settings-pause`, `settings-restart`, `settings-archive`, `settings-delete`, `settings-recheck` |
+| Dialogs | `confirm-cancel`, `confirm-delete`, `confirm-replace`, `confirm-worktrees`, `toast:<id>` |

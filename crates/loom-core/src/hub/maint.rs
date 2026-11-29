@@ -1,0 +1,506 @@
+//! Timers, crash recovery, process bookkeeping, project lifecycle, review/merge and schedules.
+
+use super::*;
+use crate::coordinator::prompt::Event;
+use crate::git::MergeOutcome;
+use crate::schedule::Cron;
+use crate::thread_fsm::Ev;
+
+const WEEK: i64 = 7 * 86_400;
+
+/// One live child process group, recorded so a crashed app's orphans can be reaped at next launch.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ChildRow {
+    pgid: i32,
+    slug: String,
+    tid: String,
+    hub_pid: u32,
+    started: i64,
+}
+
+impl Hub {
+    pub(crate) fn tick(&mut self) {
+        let now = self.now();
+        let slugs: Vec<String> = self.projects.keys().cloned().collect();
+        for slug in &slugs {
+            // Flush coalesced live text.
+            self.flush_coord_stream(slug);
+            let tids: Vec<String> = self.projects[slug].live.iter().filter(|(_, l)| l.stream_dirty).map(|(t, _)| t.clone()).collect();
+            for tid in tids {
+                self.flush_thread_stream(slug, &tid);
+            }
+            // Batched thread reports.
+            let due = self.projects[slug].reports_due.is_some_and(|d| Instant::now() >= d);
+            if due {
+                self.flush_reports(slug);
+            }
+            // Idle grace: a thread's process is closed after sitting idle; the next message resumes it.
+            let grace = Duration::from_secs(self.cfg.idle_grace_secs);
+            let idle: Vec<String> = self.projects[slug].live.iter().filter(|(_, l)| !l.in_turn && !l.preparing && l.idle_since.is_some_and(|t| t.elapsed() >= grace)).map(|(t, _)| t.clone()).collect();
+            for tid in idle {
+                self.close_session(slug, &tid);
+            }
+            // Liveness: a process that vanished without an exit event is treated as lost.
+            let dead: Vec<String> = self.projects.get_mut(slug).map(|p| p.live.iter_mut().filter_map(|(t, l)| (l.in_turn && l.last_emit.elapsed() > Duration::from_secs(10) && l.session.as_mut().is_some_and(|s| !s.is_alive())).then(|| t.clone())).collect()).unwrap_or_default();
+            for tid in dead {
+                if let Some(l) = self.projects.get_mut(slug).and_then(|p| p.live.remove(&tid)) {
+                    self.unregister_child(l.pgid);
+                }
+                self.tr_push(slug, &tid, "system", "The worker process disappeared. Nothing was re-sent; send a message to continue.", |_| {});
+                self.set_state(slug, &tid, &Ev::Lost("The worker process disappeared".into()));
+            }
+            // Usage limits: continue at the reported reset, once, if the project allows it.
+            let resume: Vec<String> = self.projects[slug]
+                .threads
+                .values()
+                .filter(|t| t.state == ThreadState::WaitingOnYou && t.limit_resets_at.is_some_and(|r| now >= r))
+                .map(|t| t.id.clone())
+                .collect();
+            let (auto, active) = (self.projects[slug].meta.auto_continue_on_limit, self.projects[slug].meta.status == ProjectStatus::Active);
+            for tid in resume {
+                if auto && active {
+                    self.continue_after_limit(slug, &tid);
+                }
+            }
+            self.run_schedules(slug, now);
+        }
+        // Hourly: resolve threads idle for a week.
+        if now - self.last_sweep >= 3600 {
+            self.last_sweep = now;
+            for slug in &slugs {
+                self.sweep_idle(slug, now);
+            }
+        }
+        self.start_queued();
+    }
+
+    pub(crate) fn continue_after_limit(&mut self, slug: &str, tid: &str) {
+        if let Some(t) = self.thread_mut(slug, tid) {
+            t.limit_resets_at = None;
+        }
+        self.save_thread(slug, tid);
+        self.send_to_thread(slug, tid, "The usage limit has reset. Continue where you left off.");
+    }
+
+    fn sweep_idle(&mut self, slug: &str, now: i64) {
+        let stale: Vec<String> = self.projects.get(slug).map(|p| p.threads.values().filter(|t| t.state == ThreadState::Idle && now - t.updated >= WEEK).map(|t| t.id.clone()).collect()).unwrap_or_default();
+        for tid in stale {
+            self.set_state(slug, &tid, &Ev::Resolve("Resolved after 7 days idle".into()));
+        }
+    }
+
+    // ---- crash recovery ---------------------------------------------------------------------
+
+    /// Reconcile what a crash (or quit) left behind. Nothing uncertain is ever replayed.
+    pub(crate) fn recover_project(&mut self, slug: &str) {
+        let Some(p) = self.projects.get(slug) else { return };
+        let tids: Vec<(String, ThreadState, bool)> = p.threads.values().map(|t| (t.id.clone(), t.state, t.pending_prompt)).collect();
+        for (tid, state, pending_prompt) in tids {
+            let items = self.store.transcript(slug, &tid);
+            let pending: Vec<(u64, String)> = items.iter().filter(|i| i.kind == "user" && i.status == "pending").map(|i| (i.n, i.text.clone())).collect();
+            match state {
+                // A queued thread whose prompt never left the app is certain-not-dispatched: it may start.
+                ThreadState::Queued if pending_prompt || !pending.is_empty() => {
+                    if let Some(p) = self.projects.get_mut(slug) {
+                        let rt = p.rt.entry(tid.clone()).or_default();
+                        rt.items = items;
+                        rt.loaded = true;
+                        rt.outbox = pending.into();
+                    }
+                }
+                ThreadState::Working | ThreadState::Landing | ThreadState::Queued => {
+                    // A turn was in flight. Its outcome is unknown, so it is not resumed or re-sent.
+                    let path = self.store.transcript_path(slug, &tid);
+                    let mut items = items;
+                    let mut touched = false;
+                    for i in items.iter_mut().filter(|i| i.kind == "user" && i.status == "pending") {
+                        i.status = "uncertain".into();
+                        touched = true;
+                    }
+                    for i in items.iter_mut().filter(|i| (i.kind == "tool" && i.status == "running") || (i.kind == "permission" && i.status == "open")) {
+                        i.status = "interrupted".into();
+                        touched = true;
+                    }
+                    if touched {
+                        let _ = store::write_jsonl(&path, &items);
+                    }
+                    self.tr_push(slug, &tid, "system", "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped.", |_| {});
+                    self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
+                }
+                ThreadState::WaitingOnYou => {
+                    // An open permission prompt died with its process.
+                    if items.iter().any(|i| i.kind == "permission" && i.status == "open") {
+                        let path = self.store.transcript_path(slug, &tid);
+                        let mut items = items;
+                        for i in items.iter_mut().filter(|i| i.kind == "permission" && i.status == "open") {
+                            i.status = "interrupted".into();
+                        }
+                        let _ = store::write_jsonl(&path, &items);
+                        self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A coordinator turn that never finished: say so, do not re-run it.
+        let turns = self.store.project_dir(slug).join("coordinator/turns");
+        let mut interrupted = false;
+        if let Ok(rd) = std::fs::read_dir(&turns) {
+            for e in rd.flatten() {
+                if let Ok(mut v) = store::read_json::<serde_json::Value>(&e.path()) {
+                    if v["state"] == "running" {
+                        v["state"] = "interrupted".into();
+                        let _ = store::write_json(&e.path(), &v);
+                        interrupted = true;
+                    }
+                }
+            }
+        }
+        // An action recorded as intended but never confirmed: uncertain, reported, never retried.
+        let ledger = self.store.project_dir(slug).join("dispatch.jsonl");
+        let rows: Vec<serde_json::Value> = store::read_jsonl(&ledger);
+        let uncertain: Vec<String> = rows
+            .iter()
+            .filter(|r| r["state"] == "intent")
+            .filter(|r| !rows.iter().any(|d| d["key"] == r["key"] && d["state"] != "intent"))
+            .map(|r| format!("{} ({})", r["action"].as_str().unwrap_or("?"), r["key"].as_str().unwrap_or("?")))
+            .collect();
+        for u in &uncertain {
+            let key = u.rsplit('(').next().unwrap_or("").trim_end_matches(')').to_owned();
+            let _ = store::append_jsonl(&ledger, &serde_json::json!({"key": key, "action": "", "state": "uncertain", "detail": "interrupted before confirmation", "ts": self.now()}));
+        }
+        if interrupted || !uncertain.is_empty() {
+            let mut text = String::from("Loom quit while the coordinator was working on your last message. It was not re-sent; send it again if you still need it.");
+            if !uncertain.is_empty() {
+                text.push_str(&format!(" These actions may or may not have run and were not retried: {}.", uncertain.join(", ")));
+            }
+            self.note(slug, text);
+        }
+    }
+
+    // ---- child process bookkeeping ----------------------------------------------------------
+
+    fn children_path(&self) -> PathBuf {
+        self.store.run_dir().join("children.json")
+    }
+
+    pub(crate) fn register_child(&self, pgid: i32, slug: &str, tid: &str) {
+        let mut rows: Vec<ChildRow> = store::read_json(&self.children_path()).unwrap_or_default();
+        rows.retain(|r| r.pgid != pgid);
+        rows.push(ChildRow { pgid, slug: slug.to_owned(), tid: tid.to_owned(), hub_pid: std::process::id(), started: self.now() });
+        let _ = store::write_json(&self.children_path(), &rows);
+    }
+
+    pub(crate) fn unregister_child(&self, pgid: i32) {
+        let mut rows: Vec<ChildRow> = store::read_json(&self.children_path()).unwrap_or_default();
+        let before = rows.len();
+        rows.retain(|r| r.pgid != pgid);
+        if rows.len() != before {
+            let _ = store::write_json(&self.children_path(), &rows);
+        }
+    }
+
+    /// Liveness check at launch: worker process groups left by a hub that is no longer running
+    /// are terminated, so a stale worker can never keep editing after its app is gone.
+    pub(crate) fn reap_stale_children(&self) {
+        let rows: Vec<ChildRow> = store::read_json(&self.children_path()).unwrap_or_default();
+        let mut kept = Vec::new();
+        for r in rows {
+            // SAFETY: signal 0 only checks that the pid exists; it sends nothing.
+            let hub_alive = r.hub_pid != std::process::id() && unsafe { libc::kill(r.hub_pid as i32, 0) } == 0;
+            if hub_alive {
+                // Another running Loom owns it.
+                kept.push(r);
+            } else if r.pgid > 1 && loom_engine::proc::is_alive(r.pgid) {
+                loom_engine::proc::terminate(r.pgid);
+            }
+        }
+        let _ = store::write_json(&self.children_path(), &kept);
+    }
+
+    /// Hold a `caffeinate -i` assertion while any thread is working (setting, default on).
+    pub(crate) fn update_keep_awake(&mut self) {
+        let working = self.cfg.keep_awake && !self.stopping && self.projects.values().any(|p| p.live.values().any(|l| l.in_turn || l.preparing));
+        match (working, self.caffeinate.is_some()) {
+            (true, false) => {
+                self.caffeinate = std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+            }
+            (false, true) => {
+                if let Some(mut c) = self.caffeinate.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn stop_everything(&mut self) {
+        self.stopping = true;
+        let slugs: Vec<String> = self.projects.keys().cloned().collect();
+        for slug in slugs {
+            self.halt_project(&slug);
+        }
+        self.update_keep_awake();
+    }
+
+    /// Stop the coordinator turn and close every worker process of a project, synchronously.
+    fn halt_project(&mut self, slug: &str) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        if let Some(run) = p.coord.take() {
+            if let Some(c) = run.cancel {
+                c.cancel();
+            }
+        }
+        p.epoch += 1;
+        p.queue.clear();
+        p.pending_reports.clear();
+        p.reports_due = None;
+        let lives: Vec<(String, Live)> = p.live.drain().collect();
+        let mut joins = Vec::new();
+        for (tid, mut live) in lives {
+            let pgid = live.pgid;
+            if let Some(mut s) = live.session.take() {
+                if live.in_turn {
+                    let _ = s.interrupt();
+                }
+                joins.push(std::thread::spawn(move || s.close()));
+            }
+            self.unregister_child(pgid);
+            if live.in_turn || live.preparing {
+                if !self.stopping {
+                    self.tr_push(slug, &tid, "system", "Stopped because the project was paused.", |_| {});
+                }
+                self.set_state(slug, &tid, &Ev::Lost(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));
+            }
+        }
+        for j in joins {
+            let _ = j.join();
+        }
+    }
+
+    // ---- project lifecycle ------------------------------------------------------------------
+
+    pub(crate) fn pause(&mut self, slug: &str) {
+        self.halt_project(slug);
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        p.meta.status = ProjectStatus::Paused;
+        let meta = p.meta.clone();
+        self.save_project(slug);
+        self.emit(UiEvent::Project(meta));
+        self.emit_projects();
+        self.emit_coord(slug);
+        self.update_keep_awake();
+    }
+
+    pub(crate) fn resume(&mut self, slug: &str) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        // Resume accepts messages again; it does not replay anything that was interrupted.
+        p.meta.status = ProjectStatus::Active;
+        let meta = p.meta.clone();
+        self.save_project(slug);
+        self.emit(UiEvent::Project(meta));
+        self.emit_projects();
+        self.start_queued();
+    }
+
+    pub(crate) fn archive(&mut self, slug: &str) {
+        self.halt_project(slug);
+        let Some(mut p) = self.projects.remove(slug) else { return };
+        p.meta.status = ProjectStatus::Archived;
+        let _ = self.store.save_project(&p.meta);
+        let dest = self.store.archive_dir().join(slug);
+        let _ = std::fs::create_dir_all(self.store.archive_dir());
+        if let Err(e) = std::fs::rename(self.store.project_dir(slug), &dest) {
+            self.toast(format!("Could not archive: {e}"));
+            self.projects.insert(slug.to_owned(), p);
+            return;
+        }
+        self.emit(UiEvent::ProjectGone { slug: slug.to_owned() });
+        self.emit_projects();
+    }
+
+    pub(crate) fn unarchive(&mut self, slug: &str) {
+        let src = self.store.archive_dir().join(slug);
+        if let Err(e) = std::fs::rename(&src, self.store.project_dir(slug)) {
+            self.toast(format!("Could not unarchive: {e}"));
+            return;
+        }
+        if let Ok(mut meta) = self.store.load_project(slug) {
+            meta.status = ProjectStatus::Active;
+            let _ = self.store.save_project(&meta);
+        }
+        self.load_project(slug);
+        self.emit_projects();
+    }
+
+    /// Delete the project's own records. Branches are always kept. Worktrees are removed only on
+    /// request and only when clean; dirty ones are left in place and listed in a recovery manifest.
+    pub(crate) fn delete(&mut self, slug: &str, remove_worktrees: bool) {
+        self.halt_project(slug);
+        let archived = !self.projects.contains_key(slug);
+        let dir = if archived { self.store.archive_dir().join(slug) } else { self.store.project_dir(slug) };
+        let threads: Vec<ThreadMeta> = match self.projects.remove(slug) {
+            Some(p) => p.threads.into_values().collect(),
+            None => std::fs::read_dir(dir.join("threads")).map(|rd| rd.flatten().filter_map(|e| store::read_json(&e.path().join("thread.json")).ok()).collect()).unwrap_or_default(),
+        };
+        let repos: Vec<Repo> = store::read_json::<Project>(&dir.join("project.json")).map(|p| p.repos).unwrap_or_default();
+        let mut manifest = Vec::new();
+        for t in threads.iter().filter(|t| t.branch.is_some()) {
+            let wt = PathBuf::from(&t.cwd);
+            if !wt.exists() {
+                continue;
+            }
+            let repo = t.repo.as_deref().and_then(|r| repos.iter().find(|x| x.name == r));
+            let dirty = crate::git::git(&wt, &["status", "--porcelain"]).map(|o| !o.stdout.trim().is_empty()).unwrap_or(true);
+            let mut kept = true;
+            if remove_worktrees && !dirty {
+                if let Some(r) = repo {
+                    // Never forced: git refuses if the worktree has changes.
+                    kept = !crate::git::git(std::path::Path::new(&r.path), &["worktree", "remove", &t.cwd]).map(|o| o.ok).unwrap_or(false);
+                }
+            }
+            manifest.push(serde_json::json!({"thread": t.id, "title": t.title, "branch": t.branch, "worktree": t.cwd, "worktree_kept": kept, "dirty": dirty, "repo": repo.map(|r| r.path.clone())}));
+        }
+        if !manifest.is_empty() {
+            // The recovery manifest lives outside the project so it survives the delete.
+            let path = self.store.home.join("deleted").join(format!("{slug}-{}.json", self.now()));
+            let _ = store::write_json(&path, &serde_json::json!({"project": slug, "note": "Branches were kept. Worktrees marked worktree_kept=true are still on disk.", "threads": manifest}));
+            self.toast(format!("Project deleted. Branches were kept; details in {}", path.display()));
+        }
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            self.toast(format!("Could not delete project files: {e}"));
+        }
+        self.emit(UiEvent::ProjectGone { slug: slug.to_owned() });
+        self.emit_projects();
+    }
+
+    // ---- review and merge -------------------------------------------------------------------
+
+    pub(crate) fn load_review(&mut self, slug: &str, tid: &str) {
+        let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() else { return };
+        let facts = self.git_facts(slug, &t);
+        if let Some(tm) = self.thread_mut(slug, tid) {
+            tm.git = facts.clone();
+        }
+        // Landing by observation: merged outside the app counts.
+        if facts.landed && matches!(t.state, ThreadState::ReadyForReview | ThreadState::Idle | ThreadState::Landing) {
+            self.set_state(slug, tid, &Ev::Landed);
+        } else {
+            self.save_thread(slug, tid);
+            self.emit_threads(slug);
+        }
+        let repo = t.repo.as_deref().and_then(|r| self.projects.get(slug).and_then(|p| p.meta.repo(r))).cloned();
+        let (diff, blocker, merge_cmd) = match (&repo, &t.base_oid, &t.branch, &t.base) {
+            (Some(r), Some(oid), Some(branch), Some(base)) => {
+                let rp = std::path::Path::new(&r.path);
+                (crate::git::diff(std::path::Path::new(&t.cwd), oid).unwrap_or_else(|e| format!("Could not compute the diff: {e}")), crate::git::merge_blocker(rp, base).or_else(|| facts.dirty.then(|| "The thread has uncommitted changes; ask it to commit first.".to_owned())), crate::git::merge_command(rp, base, branch))
+            }
+            _ => (String::new(), Some("This thread has no branch to review.".to_owned()), String::new()),
+        };
+        self.emit(UiEvent::Review { slug: slug.to_owned(), tid: tid.to_owned(), diff, blocker, merge_cmd });
+    }
+
+    /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.
+    pub(crate) fn merge(&mut self, slug: &str, tid: &str) {
+        let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() else { return };
+        let Some(repo) = t.repo.as_deref().and_then(|r| self.projects.get(slug).and_then(|p| p.meta.repo(r))).cloned() else { return };
+        let (Some(branch), Some(base)) = (t.branch.clone(), t.base.clone()) else { return };
+        if self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn) {
+            self.toast("The thread is still working. Stop it or wait before merging.");
+            return;
+        }
+        if self.git_facts(slug, &t).dirty {
+            self.toast("The thread has uncommitted changes; ask it to commit first.");
+            return;
+        }
+        self.set_state(slug, tid, &Ev::MergeStarted);
+        let tx = self.tx.clone();
+        let (s, th) = (slug.to_owned(), tid.to_owned());
+        std::thread::spawn(move || {
+            let result = crate::git::merge(std::path::Path::new(&repo.path), &base, &branch).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(HubMsg::Merged { slug: s, tid: th, result });
+        });
+    }
+
+    pub(crate) fn on_merged(&mut self, slug: &str, tid: &str, result: Result<MergeOutcome, String>) {
+        match result {
+            Ok(MergeOutcome::Merged) => {
+                self.tr_push(slug, tid, "system", "Merged into the base branch locally. Nothing was pushed.", |_| {});
+                self.set_state(slug, tid, &Ev::MergeDone);
+            }
+            Ok(MergeOutcome::Conflict(paths)) => {
+                let list = paths.join(", ");
+                self.tr_push(slug, tid, "system", format!("The merge hit conflicts in {list} and was aborted. The base branch is unchanged."), |_| {});
+                self.set_state(slug, tid, &Ev::MergeConflict(clip(&list, 160)));
+            }
+            Err(e) => {
+                self.toast(format!("Merge not started: {e}"));
+                // Back to review; nothing changed.
+                self.set_state(slug, tid, &Ev::TurnCompleted { status: crate::report::ReportStatus::Done, question: None, has_changes: true });
+            }
+        }
+        self.load_review(slug, tid);
+    }
+
+    // ---- schedules --------------------------------------------------------------------------
+
+    pub(crate) fn add_schedule(&mut self, slug: &str, title: &str, prompt: &str, cron: &str) {
+        let now = self.now();
+        let parsed = match Cron::parse(cron) {
+            Ok(c) => c,
+            Err(e) => {
+                self.note(slug, format!("A schedule was not added: {e}"));
+                return;
+            }
+        };
+        if title.trim().is_empty() || prompt.trim().is_empty() {
+            self.note(slug, "A schedule was not added: it needs a title and a prompt.");
+            return;
+        }
+        let mut all = self.store.schedules(slug);
+        let id = format!("s-{:03}", all.iter().filter_map(|s| s.id.strip_prefix("s-").and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(0) + 1);
+        all.push(Schedule { id, title: title.trim().to_owned(), prompt: prompt.trim().to_owned(), cron: cron.trim().to_owned(), enabled: true, last_run: None, next_run: parsed.next_after(now) });
+        let _ = self.store.save_schedules(slug, &all);
+        self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: all });
+    }
+
+    pub(crate) fn edit_schedules(&mut self, slug: &str, f: impl FnOnce(&mut Vec<Schedule>)) {
+        let now = self.now();
+        let mut all = self.store.schedules(slug);
+        f(&mut all);
+        for s in all.iter_mut().filter(|s| s.enabled && s.next_run.is_none_or(|n| n <= now)) {
+            s.next_run = Cron::parse(&s.cron).ok().and_then(|c| c.next_after(now));
+        }
+        let _ = self.store.save_schedules(slug, &all);
+        self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: all });
+    }
+
+    fn run_schedules(&mut self, slug: &str, now: i64) {
+        // Schedules are skipped entirely while a project is paused.
+        if self.projects.get(slug).is_none_or(|p| p.meta.status != ProjectStatus::Active) {
+            return;
+        }
+        let all = self.store.schedules(slug);
+        let due: Vec<String> = all.iter().filter(|s| s.enabled && s.next_run.is_some_and(|n| n <= now)).map(|s| s.id.clone()).collect();
+        for id in due {
+            self.fire_schedule(slug, &id);
+        }
+    }
+
+    /// One tick = one routed event, however many windows were missed (never a backlog).
+    pub(crate) fn fire_schedule(&mut self, slug: &str, id: &str) {
+        let now = self.now();
+        let mut all = self.store.schedules(slug);
+        let Some(s) = all.iter_mut().find(|s| s.id == id) else { return };
+        s.last_run = Some(now);
+        s.next_run = Cron::parse(&s.cron).ok().and_then(|c| c.next_after(now));
+        let (title, prompt) = (s.title.clone(), s.prompt.clone());
+        let _ = self.store.save_schedules(slug, &all);
+        self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: all });
+        if self.projects.get(slug).is_some_and(|p| p.meta.status == ProjectStatus::Active) {
+            self.note(slug, format!("Scheduled task \"{title}\" fired."));
+            self.enqueue(slug, Event::ScheduleFired { title, prompt }, Some(format!("s-{id}-{now}")), 0, 0);
+        }
+    }
+}

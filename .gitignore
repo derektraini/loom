@@ -1,0 +1,4 @@
+/target
+.tools/
+*.log
+.DS_Store

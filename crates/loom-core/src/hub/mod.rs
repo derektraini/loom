@@ -1,0 +1,759 @@
+//! The hub: one thread that owns all project state. Commands come from the UI (or `loomctl`),
+//! agent events come from reader threads, and a ticker drives timers. It is the only writer of
+//! project files, so memory, thread state and the conversation never race.
+//!
+//! Safety contracts enforced here (amendment A1):
+//! - **Persist first**: a message is on disk before anything is dispatched for it.
+//! - **Idempotent dispatch**: every coordinator action has a `(event id, hop, index)` key in
+//!   `dispatch.jsonl`; a key seen before is never executed again.
+//! - **No automatic replay**: work whose delivery is uncertain after a crash is marked, not re-sent.
+//! - **Run fencing**: each spawned process has a run number; events from a stale run are dropped.
+//! - **Bounded fan-out**: report turns cannot start threads; a hard ceiling caps running workers.
+
+mod coord;
+mod maint;
+mod threads;
+
+use crate::coordinator::prompt::Event;
+use crate::library::Library;
+use crate::memory::Memory;
+use crate::model::*;
+use crate::store::{self, Store};
+use loom_engine::{AgentEvent, Cancel, Decision, Probe, Provider, Session, TurnEnd};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How the user resolves the manual routing chooser (shown when the coordinator's envelope fails).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    AnswerHere,
+    NewThread,
+    Existing(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PermChoice {
+    AllowOnce,
+    AllowSession,
+    Deny,
+}
+
+/// Editable project settings; `None` leaves a field unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub goal: Option<String>,
+    pub coordinator: Option<AgentChoice>,
+    pub threads: Option<AgentChoice>,
+    pub permission_mode: Option<String>,
+    pub max_parallel_threads: Option<usize>,
+    pub require_go_ahead: Option<bool>,
+    pub auto_continue_on_limit: Option<bool>,
+    pub memory_enabled: Option<bool>,
+    pub notifications: Option<NotifyMode>,
+    pub repos: Option<Vec<Repo>>,
+    pub env: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Re-emit the project list and provider probes.
+    Refresh,
+    /// Re-probe the CLIs (the "Recheck" button).
+    Recheck,
+    CreateProject { name: String, goal: String, repos: Vec<PathBuf>, files: Vec<PathBuf>, explore: bool },
+    OpenProject { slug: String },
+    SendUser { slug: String, text: String },
+    RouteChoice { slug: String, entry: u64, choice: Route },
+    StopCoordinator { slug: String },
+    RestartCoordinator { slug: String },
+    /// Start a thread directly, without the coordinator (manual chooser, suggestions, schedules).
+    StartThread { slug: String, title: String, prompt: String, repo: Option<String> },
+    SendThread { slug: String, tid: String, text: String },
+    OpenThread { slug: String, tid: String },
+    AnswerPermission { slug: String, tid: String, req: String, choice: PermChoice },
+    StopThread { slug: String, tid: String },
+    ResolveThread { slug: String, tid: String },
+    ReopenThread { slug: String, tid: String },
+    SetThreadModel { slug: String, tid: String, model: String, effort: String },
+    /// `index: None` starts every not-yet-started item.
+    StartSuggestion { slug: String, entry: u64, index: Option<usize> },
+    ApplyProposal { slug: String, entry: u64, apply: bool },
+    SaveInstructions { slug: String, text: String },
+    UpdateProject { slug: String, patch: ProjectPatch },
+    SaveMemoryFile { slug: String, file: String, text: String },
+    DeleteMemoryFile { slug: String, file: String },
+    UndoMemory { slug: String },
+    AddLibrary { slug: String, paths: Vec<PathBuf>, replace: bool },
+    RemoveLibrary { slug: String, id: String },
+    LoadReview { slug: String, tid: String },
+    Merge { slug: String, tid: String },
+    AskRebase { slug: String, tid: String },
+    ContinueAfterLimit { slug: String, tid: String },
+    Pause { slug: String },
+    Resume { slug: String },
+    Archive { slug: String },
+    Unarchive { slug: String },
+    Delete { slug: String, remove_worktrees: bool },
+    AddSchedule { slug: String, title: String, prompt: String, cron: String },
+    ToggleSchedule { slug: String, id: String },
+    DeleteSchedule { slug: String, id: String },
+    RunSchedule { slug: String, id: String },
+    Shutdown,
+}
+
+/// What the hub tells the UI. Coarse on purpose: lists are small and replaced whole; only the hot
+/// paths (conversation entries, transcript items, live text) are incremental.
+#[derive(Clone, Debug)]
+pub enum UiEvent {
+    Projects { active: Vec<Project>, archived: Vec<Project> },
+    Providers(Vec<Probe>),
+    Project(Project),
+    /// A project was created or opened: the UI should show it.
+    ProjectOpened { slug: String },
+    ProjectGone { slug: String },
+    Conversation { slug: String, entries: Vec<ConvEntry> },
+    /// Append, or replace the entry with the same `n`.
+    ConvEntry { slug: String, entry: ConvEntry },
+    /// `stream` is the coordinator's reply so far; `stuck` is set when its replies are not getting through.
+    CoordState { slug: String, busy: bool, stream: String, stuck: Option<String> },
+    Threads { slug: String, threads: Vec<ThreadMeta> },
+    Transcript { slug: String, tid: String, items: Vec<TranscriptItem> },
+    /// Append, or replace the item with the same `n`.
+    TranscriptItem { slug: String, tid: String, item: TranscriptItem },
+    /// Live assistant text for the turn in flight (`""` clears it).
+    ThreadStream { slug: String, tid: String, text: String },
+    Library { slug: String, items: Vec<LibItem>, clashes: Vec<String> },
+    Memory { slug: String, index: String, files: Vec<(String, String)>, history: usize },
+    Instructions { slug: String, text: String },
+    Usage { slug: String, rows: Vec<UsageRow>, meters: RateMeters },
+    Schedules { slug: String, items: Vec<Schedule> },
+    Review { slug: String, tid: String, diff: String, blocker: Option<String>, merge_cmd: String },
+    Toast(String),
+    /// A desktop-notification candidate; the app decides by project setting and focus.
+    Notify { slug: String, kind: &'static str, title: String, body: String },
+    /// Something needs attention while the Overview may be closed (the dot).
+    Attention { slug: String },
+}
+
+pub(crate) enum HubMsg {
+    Cmd(Command),
+    Agent { slug: String, tid: String, run: u64, ev: AgentEvent },
+    Coord { slug: String, epoch: u64, ev: AgentEvent },
+    CoordSpawned { slug: String, epoch: u64, cancel: Arc<dyn Cancel> },
+    CoordDone { slug: String, epoch: u64, result: Result<TurnEnd, String> },
+    Prepared { slug: String, tid: String, result: Result<(), String> },
+    Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
+    SessionClosed { pgid: i32 },
+    Tick,
+}
+
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub type Sink = Box<dyn Fn(UiEvent) + Send>;
+
+pub struct HubOptions {
+    pub home: PathBuf,
+    pub sink: Sink,
+    /// Unix-seconds clock; tests inject a fake one.
+    pub clock: Option<Clock>,
+    /// Providers to use instead of resolving the real CLIs (tests).
+    pub providers: Option<Vec<Arc<dyn Provider>>>,
+    /// Ticker period. 100 ms in the app.
+    pub tick: Duration,
+}
+
+impl HubOptions {
+    pub fn new(home: impl Into<PathBuf>, sink: Sink) -> HubOptions {
+        HubOptions { home: home.into(), sink, clock: None, providers: None, tick: Duration::from_millis(100) }
+    }
+}
+
+#[derive(Clone)]
+pub struct HubHandle {
+    tx: Sender<HubMsg>,
+    join: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
+
+impl HubHandle {
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(HubMsg::Cmd(cmd));
+    }
+    /// Stop every child process and wait for the hub thread to finish.
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(HubMsg::Cmd(Command::Shutdown));
+        if let Some(j) = self.join.lock().unwrap().take() {
+            let _ = j.join();
+        }
+    }
+}
+
+pub fn spawn(opts: HubOptions) -> HubHandle {
+    let (tx, rx) = mpsc::channel::<HubMsg>();
+    let tick_tx = tx.clone();
+    let period = opts.tick;
+    std::thread::Builder::new()
+        .name("loom-tick".into())
+        .spawn(move || {
+            while tick_tx.send(HubMsg::Tick).is_ok() {
+                std::thread::sleep(period);
+            }
+        })
+        .expect("spawn ticker");
+    let hub_tx = tx.clone();
+    let join = std::thread::Builder::new()
+        .name("loom-hub".into())
+        .spawn(move || {
+            let mut hub = Hub::new(opts, hub_tx);
+            hub.startup();
+            hub.run(rx);
+        })
+        .expect("spawn hub");
+    HubHandle { tx, join: Arc::new(Mutex::new(Some(join))) }
+}
+
+/// A running (or being-prepared) worker process for one thread.
+pub(crate) struct Live {
+    pub session: Option<Box<dyn Session>>,
+    pub run: u64,
+    pub pgid: i32,
+    pub in_turn: bool,
+    pub idle_since: Option<Instant>,
+    /// Assistant text of the message being streamed.
+    pub stream: String,
+    pub stream_dirty: bool,
+    pub last_emit: Instant,
+    /// Session rules offered with open permission requests, by request id.
+    pub rules: HashMap<String, Option<serde_json::Value>>,
+    pub stderr_tail: VecDeque<String>,
+    /// The worktree is still being created; messages wait in `ThreadRt::outbox`.
+    pub preparing: bool,
+}
+
+/// Per-thread runtime state that is not persisted in `thread.json`.
+#[derive(Default)]
+pub(crate) struct ThreadRt {
+    pub items: Vec<TranscriptItem>,
+    pub loaded: bool,
+    /// Messages accepted (and persisted as `pending`) but not yet delivered: `(transcript n, text)`.
+    pub outbox: VecDeque<(u64, String)>,
+}
+
+pub(crate) struct QueuedEvent {
+    pub seq: u64,
+    pub event: Event,
+    /// Stable id for idempotency keys: the user message id, or `r-<seq>` for app-generated events.
+    pub id: String,
+    pub hop: u8,
+    pub attempt: u8,
+}
+
+pub(crate) struct CoordRun {
+    pub epoch: u64,
+    pub turn: u64,
+    pub q: QueuedEvent,
+    pub cancel: Option<Arc<dyn Cancel>>,
+    pub partial: String,
+    pub text: String,
+    pub last_emit: Instant,
+    pub dirty: bool,
+    pub prompt: String,
+    pub provider: String,
+    pub model: String,
+}
+
+pub(crate) struct Proj {
+    pub meta: Project,
+    pub conv: Vec<ConvEntry>,
+    pub threads: BTreeMap<String, ThreadMeta>,
+    pub rt: HashMap<String, ThreadRt>,
+    pub live: HashMap<String, Live>,
+    pub queue: Vec<QueuedEvent>,
+    pub coord: Option<CoordRun>,
+    pub epoch: u64,
+    pub seq: u64,
+    pub turn_seq: u64,
+    /// Reports waiting to be batched into one `thread_reports` turn, and when the batch is due (ms).
+    pub pending_reports: Vec<String>,
+    pub reports_due: Option<Instant>,
+    pub meters: RateMeters,
+    pub stuck: Option<String>,
+}
+
+pub(crate) struct Hub {
+    pub store: Store,
+    pub cfg: Config,
+    pub tx: Sender<HubMsg>,
+    pub sink: Sink,
+    pub clock: Clock,
+    pub providers: HashMap<String, Arc<dyn Provider>>,
+    pub probes: Vec<Probe>,
+    pub projects: HashMap<String, Proj>,
+    pub caffeinate: Option<std::process::Child>,
+    pub last_sweep: i64,
+    pub stopping: bool,
+}
+
+impl Hub {
+    fn new(opts: HubOptions, tx: Sender<HubMsg>) -> Hub {
+        let store = Store::new(opts.home);
+        let _ = std::fs::create_dir_all(store.projects_dir());
+        let cfg = store.load_config();
+        let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
+        match opts.providers {
+            Some(list) => {
+                for p in list {
+                    providers.insert(p.id().to_owned(), p);
+                }
+            }
+            None => {
+                for id in ["claude", "pi"] {
+                    let configured = match id {
+                        "claude" => cfg.claude_bin.as_deref(),
+                        _ => cfg.pi_bin.as_deref(),
+                    };
+                    let bin = configured.filter(|b| !b.is_empty()).map(std::path::Path::new);
+                    let p: Arc<dyn Provider> = match id {
+                        "claude" => Arc::new(loom_engine::claude::Claude::resolve_with_config(bin)),
+                        _ => Arc::new(loom_engine::pi::Pi::resolve_with_config(bin)),
+                    };
+                    providers.insert(id.to_owned(), p);
+                }
+            }
+        }
+        Hub {
+            store,
+            cfg,
+            tx,
+            sink: opts.sink,
+            clock: opts.clock.unwrap_or_else(|| Arc::new(crate::now)),
+            providers,
+            probes: Vec::new(),
+            projects: HashMap::new(),
+            caffeinate: None,
+            last_sweep: 0,
+            stopping: false,
+        }
+    }
+
+    pub(crate) fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    pub(crate) fn emit(&self, ev: UiEvent) {
+        (self.sink)(ev);
+    }
+
+    pub(crate) fn toast(&self, msg: impl Into<String>) {
+        self.emit(UiEvent::Toast(msg.into()));
+    }
+
+    fn run(&mut self, rx: Receiver<HubMsg>) {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                HubMsg::Cmd(Command::Shutdown) => break,
+                HubMsg::Cmd(cmd) => self.command(cmd),
+                HubMsg::Agent { slug, tid, run, ev } => self.on_agent(&slug, &tid, run, ev),
+                HubMsg::Coord { slug, epoch, ev } => self.on_coord_event(&slug, epoch, ev),
+                HubMsg::CoordSpawned { slug, epoch, cancel } => {
+                    if let Some(run) = self.projects.get_mut(&slug).and_then(|p| p.coord.as_mut()).filter(|r| r.epoch == epoch) {
+                        run.cancel = Some(cancel);
+                    } else {
+                        // The turn was restarted before its process existed: stop the orphan.
+                        cancel.cancel();
+                    }
+                }
+                HubMsg::CoordDone { slug, epoch, result } => self.on_coord_done(&slug, epoch, result),
+                HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
+                HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
+                HubMsg::SessionClosed { pgid } => self.unregister_child(pgid),
+                HubMsg::Tick => self.tick(),
+            }
+        }
+        self.stop_everything();
+    }
+
+    fn startup(&mut self) {
+        self.reap_stale_children();
+        self.probes = self.providers.values().map(|p| p.probe()).collect();
+        self.probes.sort_by(|a, b| a.provider.cmp(&b.provider));
+        for p in self.store.list_projects() {
+            self.load_project(&p.slug);
+        }
+        self.emit_projects();
+        self.emit(UiEvent::Providers(self.probes.clone()));
+    }
+
+    pub(crate) fn emit_projects(&self) {
+        let mut active: Vec<Project> = self.projects.values().map(|p| p.meta.clone()).collect();
+        active.sort_by(|a, b| b.created.cmp(&a.created).then(a.slug.cmp(&b.slug)));
+        self.emit(UiEvent::Projects { active, archived: self.store.list_archived() });
+    }
+
+    /// Load a project from disk into memory and reconcile anything a crash left uncertain.
+    fn load_project(&mut self, slug: &str) {
+        let Ok(meta) = self.store.load_project(slug) else { return };
+        let conv = self.store.conversation(slug);
+        let threads: BTreeMap<String, ThreadMeta> = self.store.list_threads(slug).into_iter().map(|t| (t.id.clone(), t)).collect();
+        let turn_seq = std::fs::read_dir(self.store.project_dir(slug).join("coordinator/turns")).map(|r| r.count() as u64).unwrap_or(0);
+        let proj = Proj {
+            meta,
+            conv,
+            threads,
+            rt: HashMap::new(),
+            live: HashMap::new(),
+            queue: Vec::new(),
+            coord: None,
+            epoch: 0,
+            seq: 0,
+            turn_seq,
+            pending_reports: Vec::new(),
+            reports_due: None,
+            meters: RateMeters::default(),
+            stuck: None,
+        };
+        self.projects.insert(slug.to_owned(), proj);
+        self.recover_project(slug);
+    }
+
+    pub(crate) fn save_project(&self, slug: &str) {
+        if let Some(p) = self.projects.get(slug) {
+            if let Err(e) = self.store.save_project(&p.meta) {
+                self.toast(format!("Could not save project: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn memory(&self, slug: &str) -> Memory {
+        Memory::new(self.store.memory_dir(slug))
+    }
+    pub(crate) fn library(&self, slug: &str) -> Library {
+        Library::new(self.store.library_dir(slug))
+    }
+
+    /// Append a conversation entry: disk first, then memory, then the UI.
+    pub(crate) fn conv_push(&mut self, slug: &str, kind: &str, text: impl Into<String>, f: impl FnOnce(&mut ConvEntry)) -> u64 {
+        let now = self.now();
+        let Some(p) = self.projects.get_mut(slug) else { return 0 };
+        let n = p.conv.last().map(|e| e.n + 1).unwrap_or(1);
+        let mut entry = ConvEntry { n, ts: now, kind: kind.to_owned(), text: text.into(), thread: None, items: Vec::new(), turn: None, status: String::new() };
+        f(&mut entry);
+        if let Err(e) = store::append_jsonl(&self.store.conversation_path(slug), &entry) {
+            self.emit(UiEvent::Toast(format!("Could not save the conversation: {e}")));
+        }
+        let p = self.projects.get_mut(slug).unwrap();
+        p.conv.push(entry.clone());
+        self.emit(UiEvent::ConvEntry { slug: slug.to_owned(), entry });
+        n
+    }
+
+    pub(crate) fn note(&mut self, slug: &str, text: impl Into<String>) {
+        self.conv_push(slug, "system", text, |_| {});
+    }
+
+    /// Change an existing conversation entry (a card's status) and rewrite the file atomically.
+    pub(crate) fn conv_update(&mut self, slug: &str, n: u64, f: impl FnOnce(&mut ConvEntry)) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        let Some(e) = p.conv.iter_mut().find(|e| e.n == n) else { return };
+        f(e);
+        let entry = e.clone();
+        let _ = store::write_jsonl(&self.store.conversation_path(slug), &p.conv);
+        self.emit(UiEvent::ConvEntry { slug: slug.to_owned(), entry });
+    }
+
+    pub(crate) fn emit_threads(&self, slug: &str) {
+        if let Some(p) = self.projects.get(slug) {
+            self.emit(UiEvent::Threads { slug: slug.to_owned(), threads: p.threads.values().cloned().collect() });
+        }
+    }
+
+    pub(crate) fn emit_memory(&self, slug: &str) {
+        let m = self.memory(slug);
+        let files = m.files().into_iter().map(|f| (f.clone(), m.read(&f))).collect();
+        self.emit(UiEvent::Memory { slug: slug.to_owned(), index: m.index(), files, history: m.history_len() });
+    }
+
+    pub(crate) fn emit_library(&self, slug: &str, clashes: Vec<String>) {
+        self.emit(UiEvent::Library { slug: slug.to_owned(), items: self.library(slug).items(), clashes });
+    }
+
+    pub(crate) fn emit_usage(&self, slug: &str) {
+        let meters = self.projects.get(slug).map(|p| p.meters.clone()).unwrap_or_default();
+        self.emit(UiEvent::Usage { slug: slug.to_owned(), rows: self.store.usage(slug), meters });
+    }
+
+    pub(crate) fn emit_coord(&self, slug: &str) {
+        if let Some(p) = self.projects.get(slug) {
+            let (busy, stream) = match &p.coord {
+                Some(r) => (true, crate::coordinator::envelope::partial_say(&r.partial).unwrap_or_default()),
+                None => (!p.queue.is_empty(), String::new()),
+            };
+            self.emit(UiEvent::CoordState { slug: slug.to_owned(), busy, stream, stuck: p.stuck.clone() });
+        }
+    }
+
+    fn open_project(&mut self, slug: &str) {
+        let Some(p) = self.projects.get(slug) else {
+            self.toast(format!("Project {slug} not found"));
+            return;
+        };
+        self.emit(UiEvent::Project(p.meta.clone()));
+        self.emit(UiEvent::Conversation { slug: slug.to_owned(), entries: p.conv.clone() });
+        self.emit_threads(slug);
+        self.emit_coord(slug);
+        self.emit(UiEvent::Instructions { slug: slug.to_owned(), text: self.store.instructions(slug) });
+        self.emit_memory(slug);
+        self.emit_library(slug, Vec::new());
+        self.emit_usage(slug);
+        self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: self.store.schedules(slug) });
+        self.emit(UiEvent::ProjectOpened { slug: slug.to_owned() });
+    }
+
+    fn create_project(&mut self, name: String, goal: String, repos: Vec<PathBuf>, files: Vec<PathBuf>, explore: bool) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            self.toast("A project needs a name");
+            return;
+        }
+        let slug = self.store.free_slug(&name);
+        let now = self.now();
+        let mut repo_list = Vec::new();
+        for path in repos {
+            match crate::git::toplevel(&path) {
+                Ok(top) => {
+                    let base = crate::git::current_branch(&top).unwrap_or_default();
+                    let mut rname = slugify(&top.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()), 30);
+                    while repo_list.iter().any(|r: &Repo| r.name == rname) {
+                        rname.push_str("-2");
+                    }
+                    repo_list.push(Repo { name: rname, path: top.to_string_lossy().into_owned(), base, use_worktree: true, setup_cmd: String::new() });
+                }
+                Err(e) => self.toast(format!("{} was not added: {e}", path.display())),
+            }
+        }
+        let meta = Project {
+            id: uuid::Uuid::new_v4().to_string(),
+            slug: slug.clone(),
+            name,
+            icon: String::new(),
+            goal: goal.trim().to_owned(),
+            status: ProjectStatus::Active,
+            created: now,
+            coordinator: self.cfg.default_coordinator.clone(),
+            threads: self.cfg.default_threads.clone(),
+            permission_mode: "auto".into(),
+            max_parallel_threads: HARD_MAX_PARALLEL,
+            require_go_ahead: false,
+            auto_continue_on_limit: true,
+            memory_enabled: true,
+            notifications: NotifyMode::Default,
+            repos: repo_list,
+            env: BTreeMap::new(),
+            next_thread: 1,
+            fuse_day: 0,
+            fuse_count: 0,
+        };
+        let setup = || -> anyhow::Result<()> {
+            self.store.save_project(&meta)?;
+            self.store.save_instructions(&slug, "")?;
+            self.memory(&slug).ensure()?;
+            self.library(&slug).ensure()?;
+            Ok(())
+        };
+        if let Err(e) = setup() {
+            self.toast(format!("Could not create the project: {e}"));
+            return;
+        }
+        let has_repo = !meta.repos.is_empty();
+        self.load_project(&slug);
+        if !files.is_empty() {
+            match self.library(&slug).add_paths(&files, true, now) {
+                Ok(out) if !out.skipped.is_empty() => self.toast(format!("Skipped {} item(s) while adding context", out.skipped.len())),
+                Ok(_) => {}
+                Err(e) => self.toast(format!("Could not add context: {e}")),
+            }
+        }
+        self.emit_projects();
+        self.open_project(&slug);
+        // First-turn exploration is propose-only and opt-in (plan R17): never a surprise spend.
+        if explore && has_repo {
+            self.enqueue(&slug, Event::ProjectCreated, None, 0, 0);
+        }
+    }
+
+    fn command(&mut self, cmd: Command) {
+        match cmd {
+            Command::Refresh => {
+                self.emit_projects();
+                self.emit(UiEvent::Providers(self.probes.clone()));
+            }
+            Command::Recheck => {
+                self.probes = self.providers.values().map(|p| p.probe()).collect();
+                self.probes.sort_by(|a, b| a.provider.cmp(&b.provider));
+                self.emit(UiEvent::Providers(self.probes.clone()));
+            }
+            Command::CreateProject { name, goal, repos, files, explore } => self.create_project(name, goal, repos, files, explore),
+            Command::OpenProject { slug } => self.open_project(&slug),
+            Command::SendUser { slug, text } => self.send_user(&slug, text),
+            Command::RouteChoice { slug, entry, choice } => self.route_choice(&slug, entry, choice),
+            Command::StopCoordinator { slug } => self.stop_coordinator(&slug, "Stopped."),
+            Command::RestartCoordinator { slug } => self.restart_coordinator(&slug),
+            Command::StartThread { slug, title, prompt, repo } => {
+                if self.accepting(&slug) {
+                    self.start_thread(&slug, &title, &prompt, repo.as_deref(), None, None, None, None, None, "user");
+                }
+            }
+            Command::SendThread { slug, tid, text } => {
+                if self.accepting(&slug) {
+                    self.send_to_thread(&slug, &tid, &text);
+                }
+            }
+            Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),
+            Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
+            Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),
+            Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked resolved".into())),
+            Command::ReopenThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Reopen),
+            Command::SetThreadModel { slug, tid, model, effort } => self.set_thread_model(&slug, &tid, model, effort),
+            Command::StartSuggestion { slug, entry, index } => self.start_suggestion(&slug, entry, index),
+            Command::ApplyProposal { slug, entry, apply } => self.apply_proposal(&slug, entry, apply),
+            Command::SaveInstructions { slug, text } => match self.store.save_instructions(&slug, &text) {
+                Ok(()) => self.emit(UiEvent::Instructions { slug, text }),
+                Err(e) => self.toast(e.to_string()),
+            },
+            Command::UpdateProject { slug, patch } => self.update_project(&slug, patch),
+            Command::SaveMemoryFile { slug, file, text } => {
+                let now = self.now();
+                if let Err(e) = self.memory(&slug).write_file(&file, &text, now) {
+                    self.toast(format!("Could not save memory: {e}"));
+                }
+                self.emit_memory(&slug);
+            }
+            Command::DeleteMemoryFile { slug, file } => {
+                let now = self.now();
+                let _ = self.memory(&slug).delete_file(&file, now);
+                self.emit_memory(&slug);
+            }
+            Command::UndoMemory { slug } => {
+                match self.memory(&slug).undo() {
+                    Ok(Some(f)) => self.toast(format!("Restored {f}")),
+                    Ok(None) => self.toast("Nothing to undo"),
+                    Err(e) => self.toast(format!("Undo failed: {e}")),
+                }
+                self.emit_memory(&slug);
+            }
+            Command::AddLibrary { slug, paths, replace } => {
+                let now = self.now();
+                match self.library(&slug).add_paths(&paths, replace, now) {
+                    Ok(out) => {
+                        if !out.skipped.is_empty() {
+                            self.toast(format!("Skipped {} item(s): {}", out.skipped.len(), clip(&out.skipped.join(", "), 160)));
+                        }
+                        self.emit_library(&slug, out.clashes);
+                    }
+                    Err(e) => self.toast(format!("Could not add context: {e}")),
+                }
+            }
+            Command::RemoveLibrary { slug, id } => {
+                let _ = self.library(&slug).remove(&id);
+                self.emit_library(&slug, Vec::new());
+            }
+            Command::LoadReview { slug, tid } => self.load_review(&slug, &tid),
+            Command::Merge { slug, tid } => self.merge(&slug, &tid),
+            Command::AskRebase { slug, tid } => {
+                let base = self.projects.get(&slug).and_then(|p| p.threads.get(&tid)).and_then(|t| t.base.clone()).unwrap_or_else(|| "the base branch".into());
+                let msg = format!("Merging your branch into `{base}` hit conflicts. Rebase your branch onto the current local `{base}` (do not fetch or push), resolve the conflicts, run the checks again, and report.");
+                self.send_to_thread(&slug, &tid, &msg);
+            }
+            Command::ContinueAfterLimit { slug, tid } => self.continue_after_limit(&slug, &tid),
+            Command::Pause { slug } => self.pause(&slug),
+            Command::Resume { slug } => self.resume(&slug),
+            Command::Archive { slug } => self.archive(&slug),
+            Command::Unarchive { slug } => self.unarchive(&slug),
+            Command::Delete { slug, remove_worktrees } => self.delete(&slug, remove_worktrees),
+            Command::AddSchedule { slug, title, prompt, cron } => self.add_schedule(&slug, &title, &prompt, &cron),
+            Command::ToggleSchedule { slug, id } => self.edit_schedules(&slug, |s| {
+                if let Some(x) = s.iter_mut().find(|x| x.id == id) {
+                    x.enabled = !x.enabled;
+                }
+            }),
+            Command::DeleteSchedule { slug, id } => self.edit_schedules(&slug, |s| s.retain(|x| x.id != id)),
+            Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
+            Command::Shutdown => {}
+        }
+    }
+
+    /// Is the project accepting new work? Paused and archived projects refuse, with a reason.
+    pub(crate) fn accepting(&self, slug: &str) -> bool {
+        match self.projects.get(slug).map(|p| p.meta.status) {
+            Some(ProjectStatus::Active) => true,
+            Some(ProjectStatus::Paused) => {
+                self.toast("This project is paused. Resume it to send messages.");
+                false
+            }
+            _ => {
+                self.toast("This project is not available.");
+                false
+            }
+        }
+    }
+
+    fn update_project(&mut self, slug: &str, patch: ProjectPatch) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        let m = &mut p.meta;
+        if let Some(v) = patch.name.filter(|v| !v.trim().is_empty()) {
+            m.name = v.trim().to_owned();
+        }
+        if let Some(v) = patch.icon {
+            m.icon = v;
+        }
+        if let Some(v) = patch.goal {
+            m.goal = v;
+        }
+        if let Some(v) = patch.coordinator {
+            m.coordinator = v;
+        }
+        if let Some(v) = patch.threads {
+            m.threads = v;
+        }
+        if let Some(v) = patch.permission_mode {
+            // Bypass is never offered; anything unknown falls back to the safe default.
+            m.permission_mode = if ["auto", "acceptEdits", "manual", "plan", "dontAsk"].contains(&v.as_str()) { v } else { "auto".into() };
+        }
+        if let Some(v) = patch.max_parallel_threads {
+            m.max_parallel_threads = v.clamp(1, HARD_MAX_PARALLEL);
+        }
+        if let Some(v) = patch.require_go_ahead {
+            m.require_go_ahead = v;
+        }
+        if let Some(v) = patch.auto_continue_on_limit {
+            m.auto_continue_on_limit = v;
+        }
+        if let Some(v) = patch.memory_enabled {
+            m.memory_enabled = v;
+        }
+        if let Some(v) = patch.notifications {
+            m.notifications = v;
+        }
+        if let Some(v) = patch.repos {
+            m.repos = v;
+        }
+        if let Some(v) = patch.env {
+            m.env = v;
+        }
+        let meta = m.clone();
+        self.save_project(slug);
+        self.emit(UiEvent::Project(meta));
+        self.emit_projects();
+        self.start_queued();
+    }
+}
+
+/// Test and tooling support: a sink that collects events for inspection.
+pub fn channel_sink() -> (Sink, Receiver<UiEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    (Box::new(move |ev| drop(tx.lock().unwrap().send(ev))), rx)
+}

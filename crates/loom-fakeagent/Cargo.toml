@@ -1,0 +1,17 @@
+[package]
+name = "loom-fakeagent"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+
+[lib]
+name = "loom_fakeagent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fakeagent"
+path = "src/main.rs"

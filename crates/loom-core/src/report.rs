@@ -1,0 +1,183 @@
+//! The worker report contract. Every thread turn should end with one fenced `loom-report` JSON
+//! block; this module finds it, strips it from the text shown to the user, and degrades honestly
+//! when it is missing or malformed.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    #[default]
+    Done,
+    NeedsInput,
+    Blocked,
+    InProgress,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RememberItem {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub content: String,
+    /// The user asked this thread to remember it: applied immediately, not curated.
+    #[serde(default)]
+    pub explicit: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    #[serde(default)]
+    pub status: ReportStatus,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub verify: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub remember: Vec<RememberItem>,
+    /// False when the worker sent no valid block and this report was inferred from its text.
+    #[serde(default = "yes", skip_deserializing)]
+    pub structured: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub const SUMMARY_LIMIT: usize = 600;
+
+/// Text appended to every thread brief.
+pub const CONTRACT: &str = r#"End every turn with exactly one block, as the last thing you write:
+```loom-report
+{"status":"done|needs_input|blocked|in_progress","summary":"<=600 chars: what you did and the result","question":null,
+ "verify":"commands you ran and their result line, or null","files":["names you wrote to $LOOM_OUTBOX"],
+ "remember":[{"title":"...","kind":"decision|requirement|pitfall|preference|reference","content":"...","explicit":false}]}
+```
+Use "needs_input" with a "question" when you need the user to decide something, "blocked" when you cannot proceed.
+Only list things in "remember" that future threads of this project would need; set "explicit" to true only when the user asked you to remember it."#;
+
+/// Split a turn's final text into the parsed report and the text to display.
+pub fn parse(final_text: &str) -> (Report, String) {
+    if let Some((start, end, body)) = find_block(final_text) {
+        if let Ok(mut r) = serde_json::from_str::<Report>(body.trim()) {
+            r.structured = true;
+            r.summary = crate::model::clip(r.summary.trim(), SUMMARY_LIMIT);
+            r.question = r.question.filter(|q| !q.trim().is_empty());
+            let mut shown = String::new();
+            shown.push_str(final_text[..start].trim_end());
+            let tail = final_text[end..].trim();
+            if !tail.is_empty() {
+                shown.push_str("\n\n");
+                shown.push_str(tail);
+            }
+            if r.summary.is_empty() {
+                r.summary = tail_summary(&shown);
+            }
+            return (r, shown);
+        }
+    }
+    (infer(final_text), final_text.trim_end().to_owned())
+}
+
+/// No valid block: infer the least-surprising report. A trailing question means the worker is
+/// waiting on the user; anything else counts as done so the thread never looks stuck "working".
+fn infer(text: &str) -> Report {
+    let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let asks = last.ends_with('?');
+    Report {
+        status: if asks { ReportStatus::NeedsInput } else { ReportStatus::Done },
+        summary: tail_summary(text),
+        question: asks.then(|| last.to_owned()),
+        structured: false,
+        ..Report::default()
+    }
+}
+
+fn tail_summary(text: &str) -> String {
+    let t = text.trim();
+    let n = t.chars().count();
+    if n <= SUMMARY_LIMIT {
+        return t.to_owned();
+    }
+    let tail: String = t.chars().skip(n - (SUMMARY_LIMIT - 1)).collect();
+    format!("…{tail}")
+}
+
+/// Byte range of the last ```` ```loom-report ```` fence (including the fences) and its body.
+fn find_block(text: &str) -> Option<(usize, usize, &str)> {
+    let open = text.rfind("```loom-report")?;
+    let body_start = open + text[open..].find('\n')? + 1;
+    let (body_end, end) = match text[body_start..].find("```") {
+        Some(rel) => (body_start + rel, body_start + rel + 3),
+        // An unterminated fence at the very end still counts.
+        None => (text.len(), text.len()),
+    };
+    Some((open, end, &text[body_start..body_end]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_block_and_strips_it_from_the_shown_text() {
+        let text = "I fixed the test.\n\n```loom-report\n{\"status\":\"done\",\"summary\":\"Fixed\",\"question\":null,\"verify\":\"cargo test: ok\",\"files\":[\"notes.md\"],\"remember\":[{\"title\":\"TZ\",\"kind\":\"pitfall\",\"content\":\"needs UTC\"}]}\n```\n";
+        let (r, shown) = parse(text);
+        assert!(r.structured);
+        assert_eq!(r.status, ReportStatus::Done);
+        assert_eq!(r.summary, "Fixed");
+        assert_eq!(r.files, vec!["notes.md"]);
+        assert_eq!(r.remember[0].title, "TZ");
+        assert!(!r.remember[0].explicit);
+        assert_eq!(shown, "I fixed the test.");
+    }
+
+    #[test]
+    fn needs_input_keeps_the_question() {
+        let (r, _) = parse("x\n```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Which DB?\"}\n```");
+        assert_eq!(r.status, ReportStatus::NeedsInput);
+        assert_eq!(r.question.as_deref(), Some("Which DB?"));
+    }
+
+    #[test]
+    fn a_missing_block_is_inferred_not_invented() {
+        let (r, shown) = parse("All done, tests pass.");
+        assert!(!r.structured);
+        assert_eq!(r.status, ReportStatus::Done);
+        assert_eq!(shown, "All done, tests pass.");
+        let (q, _) = parse("I can do A or B.\nWhich one do you want?");
+        assert_eq!(q.status, ReportStatus::NeedsInput);
+        assert_eq!(q.question.as_deref(), Some("Which one do you want?"));
+    }
+
+    #[test]
+    fn malformed_json_falls_back_and_keeps_the_text() {
+        let text = "Did it.\n```loom-report\n{not json}\n```";
+        let (r, shown) = parse(text);
+        assert!(!r.structured);
+        assert!(shown.contains("{not json}"));
+    }
+
+    #[test]
+    fn the_last_block_wins_and_long_summaries_are_bounded() {
+        let long = "y".repeat(2000);
+        let text = format!("```loom-report\n{{\"status\":\"blocked\",\"summary\":\"old\"}}\n```\nmore\n```loom-report\n{{\"status\":\"done\",\"summary\":\"{long}\"}}\n```");
+        let (r, shown) = parse(&text);
+        assert_eq!(r.status, ReportStatus::Done);
+        assert_eq!(r.summary.chars().count(), SUMMARY_LIMIT);
+        assert!(shown.contains("old"));
+    }
+
+    #[test]
+    fn an_unterminated_fence_at_the_end_still_parses() {
+        let (r, shown) = parse("ok\n```loom-report\n{\"status\":\"done\",\"summary\":\"s\"}");
+        assert!(r.structured);
+        assert_eq!(shown, "ok");
+    }
+}

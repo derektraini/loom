@@ -1,0 +1,846 @@
+//! Worker threads: creation, worktrees, sessions, delivery, the event stream and the report loop.
+
+use super::*;
+use crate::report::{self, ReportStatus};
+use crate::thread_fsm::{self, Ev};
+use loom_engine::{Delivery, EndReason, SessionSpec};
+
+impl Hub {
+    /// Threads that hold a worker slot right now, across every project (the hard ceiling is per app).
+    fn running_total(&self) -> usize {
+        self.projects.values().map(|p| p.live.values().filter(|l| l.in_turn || l.preparing).count()).sum()
+    }
+    fn running_in(&self, slug: &str) -> usize {
+        self.projects.get(slug).map(|p| p.live.values().filter(|l| l.in_turn || l.preparing).count()).unwrap_or(0)
+    }
+    fn has_slot(&self, slug: &str) -> bool {
+        let cap = self.projects.get(slug).map(|p| p.meta.parallel_cap()).unwrap_or(1);
+        self.running_total() < HARD_MAX_PARALLEL && self.running_in(slug) < cap
+    }
+
+    pub(crate) fn save_thread(&self, slug: &str, tid: &str) {
+        if let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)) {
+            if let Err(e) = self.store.save_thread(slug, t) {
+                self.toast(format!("Could not save thread {tid}: {e}"));
+            }
+        }
+    }
+
+    pub(crate) fn thread_mut(&mut self, slug: &str, tid: &str) -> Option<&mut ThreadMeta> {
+        self.projects.get_mut(slug)?.threads.get_mut(tid)
+    }
+
+    /// Step the FSM, persist, and tell the UI.
+    pub(crate) fn set_state(&mut self, slug: &str, tid: &str, ev: &Ev) {
+        let now = self.now();
+        let Some(t) = self.thread_mut(slug, tid) else { return };
+        let before = t.state;
+        let (state, reason) = thread_fsm::step(t.state, ev);
+        t.state = state;
+        t.reason = reason;
+        t.updated = now;
+        t.resolved_at = (state == ThreadState::Resolved).then_some(now);
+        let (title, reason) = (t.title.clone(), t.reason.clone());
+        self.save_thread(slug, tid);
+        self.emit_threads(slug);
+        if state != before && state == ThreadState::WaitingOnYou {
+            let kind = if matches!(ev, Ev::TurnError(_)) { "thread_error" } else { "thread_needs_input" };
+            self.emit(UiEvent::Notify { slug: slug.to_owned(), kind, title, body: reason });
+            self.emit(UiEvent::Attention { slug: slug.to_owned() });
+        } else if state != before && state == ThreadState::ReadyForReview {
+            self.emit(UiEvent::Attention { slug: slug.to_owned() });
+        }
+    }
+
+    // ---- transcript -------------------------------------------------------------------------
+
+    fn rt(&mut self, slug: &str, tid: &str) -> Option<&mut ThreadRt> {
+        let items = self.store.transcript(slug, tid);
+        let p = self.projects.get_mut(slug)?;
+        let rt = p.rt.entry(tid.to_owned()).or_default();
+        if !rt.loaded {
+            rt.items = items;
+            rt.loaded = true;
+        }
+        Some(rt)
+    }
+
+    /// Append a transcript item: disk first, then the UI.
+    pub(crate) fn tr_push(&mut self, slug: &str, tid: &str, kind: &str, text: impl Into<String>, f: impl FnOnce(&mut TranscriptItem)) -> u64 {
+        let now = self.now();
+        let path = self.store.transcript_path(slug, tid);
+        let Some(rt) = self.rt(slug, tid) else { return 0 };
+        let n = rt.items.last().map(|i| i.n + 1).unwrap_or(1);
+        let mut item = TranscriptItem { n, ts: now, kind: kind.to_owned(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new() };
+        f(&mut item);
+        rt.items.push(item.clone());
+        let _ = store::append_jsonl(&path, &item);
+        self.emit(UiEvent::TranscriptItem { slug: slug.to_owned(), tid: tid.to_owned(), item });
+        n
+    }
+
+    /// Update the newest item matching `pick` and rewrite the transcript atomically.
+    fn tr_update(&mut self, slug: &str, tid: &str, pick: impl Fn(&TranscriptItem) -> bool, f: impl FnOnce(&mut TranscriptItem)) {
+        let path = self.store.transcript_path(slug, tid);
+        let Some(rt) = self.rt(slug, tid) else { return };
+        let Some(item) = rt.items.iter_mut().rev().find(|i| pick(i)) else { return };
+        f(item);
+        let item = item.clone();
+        let _ = store::write_jsonl(&path, &rt.items);
+        self.emit(UiEvent::TranscriptItem { slug: slug.to_owned(), tid: tid.to_owned(), item });
+    }
+
+    pub(crate) fn open_thread(&mut self, slug: &str, tid: &str) {
+        let Some(rt) = self.rt(slug, tid) else { return };
+        let items = rt.items.clone();
+        self.emit(UiEvent::Transcript { slug: slug.to_owned(), tid: tid.to_owned(), items });
+        let text = self.projects.get(slug).and_then(|p| p.live.get(tid)).map(|l| l.stream.clone()).unwrap_or_default();
+        self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text });
+    }
+
+    // ---- creation ---------------------------------------------------------------------------
+
+    /// Create a thread (validated), persist it, show its card, and queue its first prompt.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_thread(
+        &mut self,
+        slug: &str,
+        title: &str,
+        prompt: &str,
+        repo: Option<&str>,
+        base: Option<&str>,
+        kind: Option<&str>,
+        provider: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        origin: &str,
+    ) -> Option<String> {
+        let now = self.now();
+        let worktree_root = self.store.worktree_root(&self.cfg);
+        let p = self.projects.get_mut(slug)?;
+        if prompt.trim().is_empty() {
+            self.note(slug, "A thread was not started: it had no prompt.");
+            return None;
+        }
+        // Executor allowlist: the repo must be one this project registered.
+        let repo_meta = match repo.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(name) => match p.meta.repo(name).cloned() {
+                Some(r) => Some(r),
+                None => {
+                    let known = p.meta.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+                    self.note(slug, format!("A thread was not started: `{name}` is not one of this project's repositories ({known})."));
+                    return None;
+                }
+            },
+            None => None,
+        };
+        // Daily fuse.
+        let day = now.div_euclid(86_400);
+        if p.meta.fuse_day != day {
+            p.meta.fuse_day = day;
+            p.meta.fuse_count = 0;
+        }
+        if p.meta.fuse_count >= DAILY_THREAD_FUSE {
+            self.note(slug, format!("A thread was not started: this project already started {DAILY_THREAD_FUSE} threads today."));
+            return None;
+        }
+        p.meta.fuse_count += 1;
+
+        let provider_id = provider.filter(|v| self.providers.contains_key(*v)).map(str::to_owned).unwrap_or_else(|| p.meta.threads.provider.clone());
+        let tid = format!("t-{:04}", p.meta.next_thread);
+        p.meta.next_thread += 1;
+        let title = clip(title.trim().lines().next().unwrap_or("Untitled"), 80);
+        let name = format!("{tid}-{}", slugify(&title, 28));
+        let dir = self.store.thread_dir(slug, &tid);
+        let (kind, cwd, branch, base_name) = match &repo_meta {
+            Some(r) if r.use_worktree => ("code", worktree_root.join(slug).join(&r.name).join(&name), Some(format!("loom/{slug}/{name}")), Some(base.map(str::to_owned).filter(|b| !b.is_empty()).unwrap_or_else(|| r.base.clone()))),
+            // Worktree off: run in the repository itself (the Settings toggle warns about concurrent edits).
+            Some(r) => ("code", PathBuf::from(&r.path), None, Some(r.base.clone())),
+            None => (if kind == Some("code") { "research" } else { kind.unwrap_or("research") }, dir.join("work"), None, None),
+        };
+        let meta = ThreadMeta {
+            id: tid.clone(),
+            title: title.clone(),
+            state: ThreadState::Queued,
+            reason: String::new(),
+            provider: provider_id,
+            native_session_id: uuid::Uuid::new_v4().to_string(),
+            model: model.map(str::to_owned).unwrap_or_else(|| p.meta.threads.model.clone()),
+            effort: effort.map(str::to_owned).unwrap_or_else(|| p.meta.threads.effort.clone()),
+            kind: if kind == "code" { "code".into() } else { "research".into() },
+            repo: repo_meta.as_ref().map(|r| r.name.clone()),
+            base: base_name,
+            base_oid: None,
+            branch,
+            cwd: cwd.to_string_lossy().into_owned(),
+            origin: origin.to_owned(),
+            created: now,
+            updated: now,
+            resolved_at: None,
+            turns: 0,
+            started: false,
+            memory_rev: String::new(),
+            context_hash: String::new(),
+            git: GitFacts::default(),
+            last_report: String::new(),
+            cost_checkpoint_usd: 0.0,
+            limit_resets_at: None,
+            run_seq: 0,
+            pending_prompt: true,
+        };
+        let _ = std::fs::create_dir_all(dir.join("outbox"));
+        let _ = std::fs::create_dir_all(dir.join("reports"));
+        let _ = store::write_atomic(&dir.join("prompt.md"), prompt.as_bytes());
+        p.threads.insert(tid.clone(), meta);
+        self.save_project(slug);
+        self.save_thread(slug, &tid);
+        self.conv_push(slug, "thread_card", title, |e| e.thread = Some(tid.clone()));
+        // The first prompt is persisted as a pending message, then delivered when a slot is free.
+        let n = self.tr_push(slug, &tid, "user", prompt.trim(), |i| i.status = "pending".into());
+        if let Some(rt) = self.rt(slug, &tid) {
+            rt.outbox.push_back((n, prompt.trim().to_owned()));
+        }
+        self.set_state(slug, &tid, &Ev::Enqueued);
+        self.start_queued();
+        Some(tid)
+    }
+
+    /// Give free worker slots to queued threads, oldest first.
+    pub(crate) fn start_queued(&mut self) {
+        loop {
+            let mut next: Option<(String, String, i64)> = None;
+            for (slug, p) in &self.projects {
+                if p.meta.status != ProjectStatus::Active || !self.has_slot(slug) {
+                    continue;
+                }
+                for t in p.threads.values().filter(|t| t.state == ThreadState::Queued) {
+                    let waiting = p.rt.get(&t.id).is_some_and(|rt| !rt.outbox.is_empty());
+                    let busy = p.live.get(&t.id).is_some_and(|l| l.in_turn || l.preparing);
+                    if waiting && !busy && next.as_ref().is_none_or(|n| t.updated < n.2) {
+                        next = Some((slug.clone(), t.id.clone(), t.updated));
+                    }
+                }
+            }
+            let Some((slug, tid, _)) = next else { break };
+            self.begin(&slug, &tid);
+        }
+        self.update_keep_awake();
+    }
+
+    /// Take a slot for the thread: create its worktree if needed (off the hub thread), then deliver.
+    fn begin(&mut self, slug: &str, tid: &str) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        let Some(t) = p.threads.get(tid).cloned() else { return };
+        let needs_prep = !std::path::Path::new(&t.cwd).exists();
+        if !needs_prep {
+            self.flush_outbox(slug, tid);
+            return;
+        }
+        let live = p.live.entry(tid.to_owned()).or_insert_with(|| new_live(0));
+        live.preparing = true;
+        let repo = t.repo.as_deref().and_then(|r| p.meta.repo(r)).cloned();
+        let env: Vec<(String, String)> = p.meta.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let tx = self.tx.clone();
+        let (slug_o, tid_o) = (slug.to_owned(), tid.to_owned());
+        let store = self.store.clone();
+        std::thread::Builder::new()
+            .name(format!("loom-prep-{tid}"))
+            .spawn(move || {
+                let result = prepare(&store, &slug_o, &t, repo.as_ref(), &env).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(HubMsg::Prepared { slug: slug_o, tid: tid_o, result });
+            })
+            .expect("spawn prepare");
+    }
+
+    pub(crate) fn on_prepared(&mut self, slug: &str, tid: &str, result: Result<(), String>) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        if let Some(l) = p.live.get_mut(tid) {
+            l.preparing = false;
+        }
+        match result {
+            Ok(()) => {
+                // The worker thread pinned the base commit; pick it up from disk.
+                if let (Ok(saved), Some(t)) = (self.store.load_thread(slug, tid), p.threads.get_mut(tid)) {
+                    t.base_oid = saved.base_oid;
+                }
+                self.flush_outbox(slug, tid);
+            }
+            Err(e) => {
+                p.live.remove(tid);
+                self.tr_push(slug, tid, "system", format!("Could not prepare the workspace: {e}"), |_| {});
+                self.set_state(slug, tid, &Ev::TurnError(format!("workspace could not be created: {}", clip(&e, 200))));
+                self.start_queued();
+            }
+        }
+    }
+
+    // ---- sessions and delivery --------------------------------------------------------------
+
+    /// Accept a message for a thread: persist it as pending, then deliver when a slot allows.
+    /// The thread composer comes straight here; it never goes through the coordinator.
+    pub(crate) fn send_to_thread(&mut self, slug: &str, tid: &str, text: &str) {
+        let text = text.trim();
+        let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)) else {
+            self.toast(format!("Thread {tid} not found"));
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        if t.state == ThreadState::Resolved {
+            self.set_state(slug, tid, &Ev::Woken);
+        }
+        let n = self.tr_push(slug, tid, "user", text, |i| i.status = "pending".into());
+        if let Some(rt) = self.rt(slug, tid) {
+            rt.outbox.push_back((n, text.to_owned()));
+        }
+        let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
+        if in_turn || self.has_slot(slug) {
+            // Mid-turn messages steer the running process; they take no extra slot.
+            if in_turn { self.flush_outbox(slug, tid) } else { self.begin(slug, tid) }
+        } else {
+            self.set_state(slug, tid, &Ev::Enqueued);
+        }
+        self.update_keep_awake();
+    }
+
+    /// Deliver every pending message for a thread, spawning (or resuming) its process if needed.
+    fn flush_outbox(&mut self, slug: &str, tid: &str) {
+        loop {
+            let Some((n, text)) = self.rt(slug, tid).and_then(|rt| rt.outbox.pop_front()) else { break };
+            if let Err(e) = self.ensure_session(slug, tid) {
+                self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "failed".into());
+                self.tr_push(slug, tid, "system", format!("Could not start the worker: {e:#}"), |_| {});
+                self.set_state(slug, tid, &Ev::TurnError(clip(&format!("{e:#}"), 200)));
+                if let Some(p) = self.projects.get_mut(slug) {
+                    p.live.remove(tid);
+                }
+                break;
+            }
+            // Memory changed since this thread last looked: tell it what was added and removed.
+            let mut body = text.clone();
+            let enabled = self.projects.get(slug).is_some_and(|p| p.meta.memory_enabled);
+            if enabled {
+                let mem = self.memory(slug);
+                let seen_path = self.store.thread_dir(slug, tid).join("memory_index.md");
+                let (seen, current) = (std::fs::read_to_string(&seen_path).unwrap_or_default(), mem.index());
+                if let Some(block) = crate::memory::update_block(&seen, &current) {
+                    body = format!("{block}{body}");
+                }
+                let _ = store::write_atomic(&seen_path, current.as_bytes());
+                let rev = mem.index_hash();
+                if let Some(t) = self.thread_mut(slug, tid) {
+                    t.memory_rev = rev;
+                }
+            }
+            let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { break };
+            let mode = if live.in_turn { Delivery::Steer } else { Delivery::Now };
+            let sent = live.session.as_mut().map(|s| s.send(&body, mode)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
+            match sent {
+                Ok(()) => {
+                    live.in_turn = true;
+                    live.idle_since = None;
+                    self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sent".into());
+                    if let Some(t) = self.thread_mut(slug, tid) {
+                        t.pending_prompt = false;
+                    }
+                    self.set_state(slug, tid, &Ev::TurnStarted);
+                }
+                Err(e) => {
+                    // The write may or may not have reached the process: mark it, never resend it.
+                    self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "uncertain".into());
+                    self.tr_push(slug, tid, "system", format!("Delivery of your last message is uncertain ({e}). It was not re-sent; send it again if needed."), |_| {});
+                    self.set_state(slug, tid, &Ev::TurnError("message delivery uncertain".into()));
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Make sure the thread has a live process: reuse it, or spawn with `--resume` after the first run.
+    fn ensure_session(&mut self, slug: &str, tid: &str) -> anyhow::Result<()> {
+        let now = self.now();
+        let p = self.projects.get_mut(slug).ok_or_else(|| anyhow::anyhow!("no project"))?;
+        if let Some(l) = p.live.get_mut(tid) {
+            if l.session.as_mut().is_some_and(|s| s.is_alive()) {
+                return Ok(());
+            }
+        }
+        let t = p.threads.get(tid).cloned().ok_or_else(|| anyhow::anyhow!("no thread"))?;
+        let provider = self.providers.get(&t.provider).cloned().ok_or_else(|| anyhow::anyhow!("the `{}` CLI is not available", t.provider))?;
+        let dir = self.store.thread_dir(slug, tid);
+        let brief = dir.join("brief.md");
+        let mem = Memory::new(self.store.memory_dir(slug));
+        if !brief.exists() {
+            // The brief is a snapshot: later edits to instructions or memory reach new threads,
+            // and running threads through `<memory_update>`.
+            let text = compose_brief(&p.meta, &t, &self.store.instructions(slug), &mem, &dir);
+            store::write_atomic(&brief, text.as_bytes())?;
+            let _ = store::write_atomic(&dir.join("memory_index.md"), mem.index().as_bytes());
+            let hash = crate::memory::hash(&text);
+            let rev = mem.index_hash();
+            if let Some(tm) = p.threads.get_mut(tid) {
+                tm.context_hash = hash;
+                tm.memory_rev = rev;
+            }
+        }
+        let mut env: Vec<(String, String)> = p.meta.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        env.extend([
+            ("LOOM_ROLE".to_owned(), "thread".to_owned()),
+            ("LOOM_PROJECT".to_owned(), slug.to_owned()),
+            ("LOOM_THREAD_ID".to_owned(), tid.to_owned()),
+            ("LOOM_OUTBOX".to_owned(), dir.join("outbox").to_string_lossy().into_owned()),
+        ]);
+        let mut add_dirs = vec![self.store.library_dir(slug), dir.join("outbox")];
+        if p.meta.memory_enabled {
+            add_dirs.push(self.store.memory_dir(slug));
+        }
+        // Other project repositories are readable, never writable worktrees (plan R15).
+        add_dirs.extend(p.meta.repos.iter().filter(|r| Some(&r.name) != t.repo.as_ref()).map(|r| PathBuf::from(&r.path)));
+        let tm = p.threads.get_mut(tid).unwrap();
+        tm.run_seq += 1;
+        tm.updated = now;
+        let run = tm.run_seq;
+        let spec = SessionSpec {
+            native_id: t.native_session_id.clone(),
+            resume: t.started,
+            cwd: PathBuf::from(&t.cwd),
+            model: t.model.clone(),
+            effort: t.effort.clone(),
+            permission_mode: p.meta.permission_mode.clone(),
+            brief_file: Some(brief),
+            add_dirs,
+            env,
+            name: format!("{}/{} {}", p.meta.name, tid, t.title),
+            max_budget_usd: self.cfg.max_budget_usd,
+        };
+        let tx = self.tx.clone();
+        let (s, th) = (slug.to_owned(), tid.to_owned());
+        let session = provider.open(&spec, Box::new(move |ev| drop(tx.send(HubMsg::Agent { slug: s.clone(), tid: th.clone(), run, ev }))))?;
+        let pgid = session.pgid();
+        let live = p.live.entry(tid.to_owned()).or_insert_with(|| new_live(run));
+        live.session = Some(session);
+        live.run = run;
+        live.pgid = pgid;
+        live.in_turn = false;
+        live.preparing = false;
+        live.stream.clear();
+        self.save_thread(slug, tid);
+        self.register_child(pgid, slug, tid);
+        Ok(())
+    }
+
+    pub(crate) fn stop_thread(&mut self, slug: &str, tid: &str) {
+        let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { return };
+        if live.in_turn {
+            if let Some(s) = live.session.as_mut() {
+                // Protocol interrupt first; the FSM moves on the provider's `Interrupted` end.
+                if s.interrupt().is_err() {
+                    self.close_session(slug, tid);
+                    self.set_state(slug, tid, &Ev::TurnInterrupted);
+                }
+            }
+        }
+    }
+
+    /// Close a thread's process off the hub thread (close can take seconds).
+    pub(crate) fn close_session(&mut self, slug: &str, tid: &str) {
+        let Some(mut live) = self.projects.get_mut(slug).and_then(|p| p.live.remove(tid)) else { return };
+        let pgid = live.pgid;
+        let tx = self.tx.clone();
+        if let Some(mut s) = live.session.take() {
+            std::thread::spawn(move || {
+                s.close();
+                let _ = tx.send(HubMsg::SessionClosed { pgid });
+            });
+        }
+        self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text: String::new() });
+    }
+
+    pub(crate) fn answer_permission(&mut self, slug: &str, tid: &str, req: &str, choice: PermChoice) {
+        let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else {
+            self.toast("That request is no longer open.");
+            return;
+        };
+        let Some(rule) = live.rules.remove(req) else {
+            self.toast("That request was already answered.");
+            return;
+        };
+        let (decision, status) = match choice {
+            PermChoice::AllowOnce => (Decision::AllowOnce, "allowed"),
+            PermChoice::AllowSession => (Decision::AllowSession { rule }, "allowed_session"),
+            PermChoice::Deny => (Decision::Deny { message: "The user denied this request.".into() }, "denied"),
+        };
+        let result = live.session.as_mut().map(|s| s.answer_permission(req, decision)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
+        let still_open = !live.rules.is_empty();
+        match result {
+            Ok(()) => {
+                let req = req.to_owned();
+                self.tr_update(slug, tid, |i| i.kind == "permission" && i.id == req, |i| i.status = status.into());
+                if !still_open {
+                    self.set_state(slug, tid, &Ev::PermissionAnswered);
+                }
+            }
+            Err(e) => self.toast(format!("Could not answer the request: {e}")),
+        }
+    }
+
+    pub(crate) fn set_thread_model(&mut self, slug: &str, tid: &str, model: String, effort: String) {
+        if let Some(t) = self.thread_mut(slug, tid) {
+            t.model = model;
+            t.effort = effort;
+        }
+        self.save_thread(slug, tid);
+        self.emit_threads(slug);
+        // Applies at the next process spawn; close an idle process so that is the next message.
+        let idle = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| !l.in_turn && !l.preparing);
+        if idle {
+            self.close_session(slug, tid);
+        }
+    }
+
+    // ---- the event stream -------------------------------------------------------------------
+
+    pub(crate) fn on_agent(&mut self, slug: &str, tid: &str, run: u64, ev: AgentEvent) {
+        let now = self.now();
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        // Run fencing: only the thread's current process may change its state.
+        let Some(live) = p.live.get_mut(tid).filter(|l| l.run == run && l.session.is_some()) else { return };
+        match ev {
+            AgentEvent::SessionStarted { .. } => {
+                if let Some(t) = p.threads.get_mut(tid).filter(|t| !t.started) {
+                    t.started = true;
+                    self.save_thread(slug, tid);
+                }
+            }
+            AgentEvent::TurnStarted => {
+                live.in_turn = true;
+                live.idle_since = None;
+            }
+            AgentEvent::TextDelta { text, .. } => {
+                live.stream.push_str(&text);
+                live.stream_dirty = true;
+                // Coalesce to about one UI update per 32 ms; the tick flushes the rest.
+                if live.last_emit.elapsed() >= Duration::from_millis(32) {
+                    self.flush_thread_stream(slug, tid);
+                }
+            }
+            AgentEvent::ThinkingDelta { .. } | AgentEvent::StructuredDelta { .. } | AgentEvent::Raw { .. } => {}
+            AgentEvent::Message { blocks } => {
+                live.stream.clear();
+                live.stream_dirty = false;
+                self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text: String::new() });
+                for b in blocks {
+                    if let loom_engine::Block::Text { text } = b {
+                        // The report block is for the app; the user sees the text around it.
+                        let shown = if text.contains("```loom-report") { report::parse(&text).1 } else { text };
+                        if !shown.trim().is_empty() {
+                            self.tr_push(slug, tid, "assistant", shown.trim(), |_| {});
+                        }
+                    }
+                }
+            }
+            AgentEvent::ToolStarted { id, name, input } => {
+                let detail = tool_detail(&name, &input);
+                self.tr_push(slug, tid, "tool", String::new(), |i| {
+                    i.tool = name;
+                    i.id = id;
+                    i.status = "running".into();
+                    i.detail = detail;
+                });
+            }
+            AgentEvent::ToolFinished { id, is_error, excerpt } => {
+                self.tr_update(slug, tid, |i| i.kind == "tool" && i.id == id, |i| {
+                    i.status = if is_error { "error".into() } else { "ok".into() };
+                    i.text = clip(&excerpt, 400);
+                });
+            }
+            AgentEvent::PermissionRequested { req, tool, input, description, session_rule } => {
+                live.rules.insert(req.clone(), session_rule);
+                let detail = if description.trim().is_empty() { tool_detail(&tool, &input) } else { format!("{}\n{}", description.trim(), tool_detail(&tool, &input)) };
+                let tool_name = tool.clone();
+                self.tr_push(slug, tid, "permission", String::new(), |i| {
+                    i.tool = tool_name;
+                    i.id = req;
+                    i.status = "open".into();
+                    i.detail = detail;
+                });
+                self.set_state(slug, tid, &Ev::PermissionAsked { tool });
+            }
+            AgentEvent::PermissionDenied { tool, detail } => {
+                self.tr_push(slug, tid, "system", format!("{tool} was denied automatically. {detail}"), |_| {});
+            }
+            AgentEvent::Usage(u) => {
+                let Some(t) = p.threads.get_mut(tid) else { return };
+                // Usage truth: tokens are per turn; cost is a delta against the persisted checkpoint.
+                let cost = crate::usage::cost_delta(&mut t.cost_checkpoint_usd, u.cost_total_usd);
+                let row = crate::usage::row(now, "thread", Some(tid), &t.provider, &t.model, &u, cost);
+                let _ = self.store.append_usage(slug, &row);
+                self.save_thread(slug, tid);
+                self.emit_usage(slug);
+            }
+            AgentEvent::RateLimit { status, resets_at, five_hour, seven_day } => {
+                p.meters = RateMeters { status, resets_at, five_hour: five_hour.or(p.meters.five_hour), seven_day: seven_day.or(p.meters.seven_day), seen_at: now };
+            }
+            AgentEvent::Stderr { line } => {
+                live.stderr_tail.push_back(line);
+                if live.stderr_tail.len() > 20 {
+                    live.stderr_tail.pop_front();
+                }
+            }
+            AgentEvent::TurnEnded { reason, final_text, .. } => {
+                live.in_turn = false;
+                live.idle_since = Some(Instant::now());
+                live.stream.clear();
+                live.rules.clear();
+                let stderr = live.stderr_tail.iter().cloned().collect::<Vec<_>>().join("\n");
+                self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text: String::new() });
+                self.on_turn_ended(slug, tid, reason, &final_text, &stderr);
+            }
+            AgentEvent::Exited { .. } => {
+                let pgid = live.pgid;
+                let was_in_turn = live.in_turn;
+                p.live.remove(tid);
+                self.unregister_child(pgid);
+                if was_in_turn {
+                    // The engine synthesizes an error end before `Exited`; this is the backstop.
+                    self.set_state(slug, tid, &Ev::Lost("The worker process exited unexpectedly".into()));
+                }
+                self.start_queued();
+            }
+        }
+    }
+
+    pub(crate) fn flush_thread_stream(&mut self, slug: &str, tid: &str) {
+        let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { return };
+        if !live.stream_dirty {
+            return;
+        }
+        live.stream_dirty = false;
+        live.last_emit = Instant::now();
+        // Never show a half-streamed report block.
+        let text = match live.stream.find("```loom-report") {
+            Some(i) => live.stream[..i].to_owned(),
+            None => live.stream.clone(),
+        };
+        self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text });
+    }
+
+    fn on_turn_ended(&mut self, slug: &str, tid: &str, reason: EndReason, final_text: &str, stderr: &str) {
+        let now = self.now();
+        let Some(t) = self.thread_mut(slug, tid) else { return };
+        t.turns += 1;
+        t.limit_resets_at = None;
+        let turn = t.turns;
+        let meta = t.clone();
+        match reason {
+            EndReason::Completed => {
+                let (rep, _) = report::parse(final_text);
+                let dir = self.store.thread_dir(slug, tid);
+                let _ = store::write_atomic(&dir.join(format!("reports/{turn:04}.md")), serde_json::to_string_pretty(&rep).unwrap_or_default().as_bytes());
+                // Deliverables: only what the report declares, only from the outbox.
+                match self.library(slug).ingest_outbox(&dir.join("outbox"), tid, &rep.files, now) {
+                    Ok(out) if !out.added.is_empty() => self.emit_library(slug, Vec::new()),
+                    _ => {}
+                }
+                // Memory inlet 2: explicit items apply now, the rest wait for the coordinator.
+                let enabled = self.projects.get(slug).is_some_and(|p| p.meta.memory_enabled);
+                if enabled {
+                    let mem = self.memory(slug);
+                    for r in rep.remember.iter().filter(|r| !r.title.trim().is_empty() && !r.content.trim().is_empty()) {
+                        if r.explicit {
+                            let file = crate::memory::safe_file(None, Some(&r.kind));
+                            let _ = mem.remember(&file, &r.title, None, &r.content, &r.kind, now);
+                        } else {
+                            let _ = mem.push_candidate(&crate::memory::Candidate { thread: tid.to_owned(), title: r.title.clone(), kind: r.kind.clone(), content: r.content.clone(), ts: now });
+                        }
+                    }
+                    if rep.remember.iter().any(|r| r.explicit) {
+                        self.emit_memory(slug);
+                    }
+                }
+                let git = self.git_facts(slug, &meta);
+                let has_changes = git.ahead > 0 || git.dirty;
+                let status_word = match rep.status {
+                    ReportStatus::Done => "done",
+                    ReportStatus::NeedsInput => "needs input",
+                    ReportStatus::Blocked => "blocked",
+                    ReportStatus::InProgress => "in progress",
+                };
+                if let Some(t) = self.thread_mut(slug, tid) {
+                    t.git = git;
+                    t.last_report = clip(&rep.summary, 600);
+                }
+                let mut shown = rep.summary.clone();
+                if let Some(q) = &rep.question {
+                    shown.push_str(&format!("\n\n**Question:** {q}"));
+                }
+                if let Some(v) = rep.verify.as_deref().filter(|v| !v.trim().is_empty()) {
+                    shown.push_str(&format!("\n\nVerified: {v}"));
+                }
+                self.tr_push(slug, tid, "report", shown, |i| {
+                    i.status = status_word.replace(' ', "_");
+                    if !rep.structured {
+                        i.detail = "No report block; inferred from the reply.".into();
+                    }
+                });
+                self.set_state(slug, tid, &Ev::TurnCompleted { status: rep.status, question: rep.question.clone(), has_changes });
+                // The report loop: batch reports that land close together into one coordinator turn.
+                let mut line = format!("Thread {tid} \"{}\" reported {status_word}: {}", meta.title, rep.summary);
+                if let Some(q) = &rep.question {
+                    line.push_str(&format!("\nIt asks: {q}"));
+                }
+                if has_changes {
+                    line.push_str("\nIt has changes ready for review.");
+                }
+                if let Some(p) = self.projects.get_mut(slug) {
+                    p.pending_reports.push(line);
+                    p.reports_due = Some(Instant::now() + Duration::from_secs(2));
+                }
+                let every_turn = self.projects.get(slug).is_some_and(|p| p.meta.notifications == NotifyMode::EveryTurn);
+                if every_turn {
+                    self.emit(UiEvent::Notify { slug: slug.to_owned(), kind: "thread_turn", title: meta.title.clone(), body: clip(&rep.summary, 160) });
+                }
+            }
+            EndReason::Interrupted => {
+                self.tr_push(slug, tid, "system", "Stopped.", |_| {});
+                self.set_state(slug, tid, &Ev::TurnInterrupted);
+            }
+            EndReason::Error(e) => {
+                let mut text = format!("The turn failed: {e}");
+                if !stderr.trim().is_empty() {
+                    text.push_str(&format!("\n\n```\n{}\n```", clip(stderr.trim(), 800)));
+                }
+                self.tr_push(slug, tid, "system", text, |_| {});
+                self.set_state(slug, tid, &Ev::TurnError(clip(&e, 160)));
+            }
+            EndReason::MaxTurns => {
+                self.tr_push(slug, tid, "system", "The thread reached its turn limit. Send a message to continue.", |_| {});
+                self.set_state(slug, tid, &Ev::TurnError("reached the turn limit".into()));
+            }
+            EndReason::UsageLimit { resets_at } => {
+                let auto = self.projects.get(slug).is_some_and(|p| p.meta.auto_continue_on_limit);
+                let when = resets_at.map(|t| format!(" It resets {}.", crate::schedule::format_local(t))).unwrap_or_default();
+                let tail = match (auto, resets_at) {
+                    (true, Some(_)) => " Loom will continue this thread then.",
+                    _ => " Continue it manually when you are ready.",
+                };
+                self.tr_push(slug, tid, "system", format!("Usage limit reached.{when}{tail}"), |_| {});
+                if let Some(t) = self.thread_mut(slug, tid) {
+                    t.limit_resets_at = resets_at;
+                }
+                self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
+                if let Some(t) = self.thread_mut(slug, tid) {
+                    t.limit_resets_at = resets_at;
+                }
+                self.save_thread(slug, tid);
+            }
+        }
+        self.save_thread(slug, tid);
+        self.emit_threads(slug);
+        self.start_queued();
+    }
+
+    pub(crate) fn git_facts(&self, slug: &str, t: &ThreadMeta) -> GitFacts {
+        let (Some(repo), Some(oid), Some(base)) = (t.repo.as_deref(), t.base_oid.as_deref(), t.base.as_deref()) else { return GitFacts::default() };
+        let Some(r) = self.projects.get(slug).and_then(|p| p.meta.repo(repo)) else { return GitFacts::default() };
+        if t.branch.is_none() {
+            return GitFacts::default();
+        }
+        crate::git::facts(std::path::Path::new(&t.cwd), oid, std::path::Path::new(&r.path), base)
+    }
+}
+
+fn new_live(run: u64) -> Live {
+    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false }
+}
+
+/// Runs on a worker thread: create the worktree (or work folder) and run the repo's setup command.
+fn prepare(store: &Store, slug: &str, t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> anyhow::Result<()> {
+    let cwd = PathBuf::from(&t.cwd);
+    match (repo, &t.branch) {
+        (Some(r), Some(branch)) => {
+            let repo_path = PathBuf::from(&r.path);
+            let base = t.base.clone().filter(|b| !b.is_empty()).map(Ok).unwrap_or_else(|| crate::git::current_branch(&repo_path))?;
+            // Pin the base to a commit once. No fetch.
+            let oid = crate::git::resolve_oid(&repo_path, &base)?;
+            crate::git::worktree_add(&repo_path, branch, &cwd, &oid)?;
+            let mut saved = store.load_thread(slug, &t.id)?;
+            saved.base_oid = Some(oid);
+            saved.base = Some(base);
+            store.save_thread(slug, &saved)?;
+            if !r.setup_cmd.trim().is_empty() {
+                let out = std::process::Command::new("/bin/sh").arg("-c").arg(&r.setup_cmd).current_dir(&cwd).envs(env.iter().cloned()).output()?;
+                anyhow::ensure!(out.status.success(), "setup command failed: {}", clip(String::from_utf8_lossy(&out.stderr).trim(), 300));
+            }
+        }
+        _ => std::fs::create_dir_all(&cwd)?,
+    }
+    Ok(())
+}
+
+/// The standing context every new thread starts with.
+fn compose_brief(p: &Project, t: &ThreadMeta, instructions: &str, mem: &Memory, dir: &std::path::Path) -> String {
+    let mut out = format!("# Loom thread {} — {}\n\nYou are a worker thread in the Loom project \"{}\".", t.id, t.title, p.name);
+    if !p.goal.trim().is_empty() {
+        out.push_str(&format!(" Project goal: {}", p.goal.trim()));
+    }
+    out.push_str("\nA coordinator routes work to you; your report at the end of each turn is what it and the user see first.\n");
+    if !instructions.trim().is_empty() {
+        out.push_str(&format!("\n## Project instructions\n\n{}\n", instructions.trim()));
+    }
+    if p.memory_enabled {
+        out.push_str(&format!(
+            "\n## Project memory\n\nIndex (open the files under `{}` when an entry is relevant; never write there):\n\n{}\n",
+            mem.dir.display(),
+            mem.index().trim()
+        ));
+    }
+    out.push_str("\n## Workspace\n\n");
+    match (&t.repo, &t.branch) {
+        (Some(repo), Some(branch)) => out.push_str(&format!(
+            "You are in a private git worktree of `{repo}` at `{}` on branch `{branch}`, forked from `{}`.\nCommit your work on this branch. Never push, never fetch, never switch branches, and never touch other worktrees or the main checkout.\n",
+            t.cwd,
+            t.base.as_deref().unwrap_or("the base branch")
+        )),
+        (Some(repo), None) => out.push_str(&format!("You are working directly in the `{repo}` repository at `{}` (no worktree). Other threads may edit it at the same time. Never push.\n", t.cwd)),
+        _ => out.push_str(&format!("This is a research/writing thread with a private work folder at `{}`.\n", t.cwd)),
+    }
+    out.push_str(&format!(
+        "Put deliverables the user should see (documents, summaries, exports) in `{}` (also `$LOOM_OUTBOX`) and list their names in your report.\nProject context files are under `{}`.\n",
+        dir.join("outbox").display(),
+        dir.parent().and_then(|d| d.parent()).map(|d| d.join("library")).unwrap_or_default().display()
+    ));
+    out.push_str("If you need a decision from the user, ask in your report (status needs_input) instead of guessing.\n");
+    out.push_str(&format!("\n## Report contract\n\n{}\n", report::CONTRACT));
+    out
+}
+
+/// A compact one-line rendering of a tool input for the transcript pill.
+fn tool_detail(name: &str, input: &serde_json::Value) -> String {
+    let pick = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+    let s = match name {
+        "Bash" => pick("command"),
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => pick("file_path"),
+        "Glob" | "Grep" => pick("pattern"),
+        "WebFetch" => pick("url"),
+        "WebSearch" => pick("query"),
+        "Task" | "Agent" => pick("description"),
+        _ => None,
+    }
+    .unwrap_or_else(|| if input.is_null() { String::new() } else { input.to_string() });
+    clip(s.trim(), 300)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_details_are_short_and_readable() {
+        assert_eq!(tool_detail("Bash", &serde_json::json!({"command": "cargo test"})), "cargo test");
+        assert_eq!(tool_detail("Read", &serde_json::json!({"file_path": "/a/b.rs"})), "/a/b.rs");
+        assert!(tool_detail("Custom", &serde_json::json!({"x": "y".repeat(900)})).chars().count() <= 300);
+        assert_eq!(tool_detail("Custom", &serde_json::Value::Null), "");
+    }
+}

@@ -1,0 +1,122 @@
+{
+  "rules": [
+    {
+      "when": {"role": "coordinator", "event": "user_message", "contains": "2+2", "not_contains": "banana"},
+      "envelope": {"say": "2 + 2 = 4.", "actions": []}
+    },
+    {
+      "when": {"role": "coordinator", "contains": "flaky login"},
+      "envelope": {
+        "say": "Started a thread for the flaky login test.",
+        "actions": [
+          {"type": "start_thread", "title": "Fix flaky login", "prompt": "do the work: fix the flaky login test", "repo": "demo", "base": null, "kind": "code", "provider": null, "model": null, "effort": null}
+        ]
+      }
+    },
+    {
+      "when": {"role": "coordinator", "event": "thread_reports"},
+      "envelope": {"say": "The thread reported back.", "actions": []},
+      "usage": {"input_tokens": 300, "output_tokens": 40, "total_cost_usd": 0.002}
+    },
+    {
+      "when": {"role": "coordinator", "contains": "plain text please"},
+      "text": "Here you go:\n```json\n{\"say\": \"fenced\", \"actions\": []}\n```"
+    },
+    {
+      "when": {"role": "coordinator", "contains": "flaky coordinator", "attempt": 1},
+      "fail": "API Error: 529 overloaded"
+    },
+    {
+      "when": {"role": "coordinator", "contains": "flaky coordinator"},
+      "envelope": {"say": "Second attempt worked.", "actions": []}
+    },
+    {
+      "when": {"role": "coordinator", "contains": "please fail"},
+      "fail": "API Error: 500 internal server error"
+    },
+    {
+      "when": {"role": "coordinator", "contains": "please crash"},
+      "exit_code": 7
+    },
+    {
+      "when": {"role": "coordinator", "contains": "take your time"},
+      "delay_ms": 300,
+      "envelope": {"say": "Sorry for the wait.", "actions": []}
+    },
+    {
+      "when": {"role": "coordinator", "contains": "please hang"},
+      "hang": true
+    },
+
+    {
+      "when": {"role": "thread", "contains": "do the work"},
+      "script": [
+        {"thinking": "I should touch the file, then commit."},
+        {"text": "Working on it...", "delay_ms": 20},
+        {"tool": "Bash", "input": {"command": "touch fix.txt", "description": "Create fix.txt"}, "ask_permission": true, "result": "ok"},
+        {"fs": {"write": "fix.txt", "content": "ok\n"}},
+        {"git_commit": "fix: stabilise the login test"},
+        {"outbox": {"name": "notes.md", "content": "# Notes\nLogin test needs TZ=UTC.\n"}},
+        {"sleep_ms": 30},
+        {"report": {
+          "status": "done", "summary": "Fixed the flaky login test.", "question": null, "verify": "cargo test: ok", "files": ["notes.md"],
+          "remember": [{"title": "Login test needs TZ=UTC", "kind": "pitfall", "content": "The login test fails outside UTC.", "explicit": false}]
+        }}
+      ]
+    },
+    {
+      "when": {"role": "thread", "contains": "use bash"},
+      "script": [
+        {"tool": "Bash", "input": {"command": "ls -la"}, "ask_permission": true, "result": "total 0"},
+        {"text": "bash step finished"}
+      ]
+    },
+    {
+      "when": {"role": "thread", "contains": "use write"},
+      "script": [
+        {"tool": "Write", "input": {"file_path": "w.txt", "content": "w"}, "ask_permission": true},
+        {"text": "write step finished"}
+      ]
+    },
+    {
+      "when": {"role": "thread", "contains": "failing tool"},
+      "script": [
+        {"tool": "Bash", "input": {"command": "false"}, "result": "exit status 1", "is_error": true},
+        {"text": "the command failed"}
+      ]
+    },
+    {
+      "when": {"role": "thread", "contains": "long task"},
+      "script": [{"text": "tick ", "repeat": 3000, "delay_ms": 5}]
+    },
+    {
+      "when": {"role": "thread", "contains": "hit the limit"},
+      "script": [{"text": "Starting..."}, {"rate_limit": {"status": "rejected", "resets_in_secs": 2}}]
+    },
+    {
+      "when": {"role": "thread", "contains": "crash now"},
+      "script": [{"text": "about to crash"}, {"exit": 3}]
+    },
+    {
+      "when": {"role": "thread", "contains": "model error"},
+      "script": [{"text": "partial"}, {"result_error": "API Error: 500 internal server error"}]
+    },
+    {
+      "when": {"role": "thread", "contains": "need input"},
+      "script": [{"report": {"status": "needs_input", "summary": "Which database should I target?", "question": "Which database should I target?"}}]
+    },
+    {
+      "when": {"role": "thread", "contains": "expensive"},
+      "script": [{"text": "that was a big one"}],
+      "usage": {"input_tokens": 5000, "output_tokens": 900, "context_window": 1000000}
+    },
+    {
+      "when": {"role": "thread", "contains": "which turn", "turn": 1},
+      "script": [{"text": "this is turn one"}]
+    },
+    {
+      "when": {"role": "thread", "contains": "which turn", "turn": 2},
+      "script": [{"text": "this is turn two"}]
+    }
+  ]
+}

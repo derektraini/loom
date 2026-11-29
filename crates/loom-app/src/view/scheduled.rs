@@ -1,0 +1,76 @@
+//! The Scheduled tab: local schedules that fire while Loom is open.
+
+use crate::state::{ProjectView, UiState};
+use crate::theme;
+use loom_core::hub::Command;
+use loom_core::schedule::format_local;
+use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, IconButton, IconButtonVariant, Kit, Switch, TextArea, TextInput};
+
+pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
+    let slug = s.current.clone().unwrap_or_default();
+    let head = row().w_full().px(12.0).pb(8.0).center_y().child(theme::faint(k, "Runs only while Loom is open")).child(spacer()).child(
+        Button::new(if s.sched_form { "Cancel" } else { "New schedule" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.sched_form = !s.sched_form).build(k).key("sched-new"),
+    );
+    let mut list = col().key("sched-list").w_full().px(12.0).pb(16.0).gap(8.0);
+    if s.sched_form {
+        let sl = slug.clone();
+        let valid = !s.sched_title.text.trim().is_empty() && !s.sched_prompt.text.trim().is_empty() && loom_core::schedule::Cron::parse(&s.sched_cron.text).is_ok();
+        list = list.child(
+            theme::card(k).key("sched-form").child(
+                col()
+                    .w_full()
+                    .padding(12.0)
+                    .gap(10.0)
+                    .child(Field::new().label("Title").control(TextInput::new(&s.sched_title).label("Schedule title").placeholder("Weekly dependency report").width(None).on_edit(|s: &mut UiState| &mut s.sched_title).build(k).key("sched-title")).build(k))
+                    .child(Field::new().label("Prompt").control(TextArea::new(&s.sched_prompt).label("Schedule prompt").placeholder("What should be done each time").width(None).rows(3).on_edit(|s: &mut UiState| &mut s.sched_prompt).build(k).key("sched-prompt")).build(k))
+                    .child(Field::new().label("When (cron: minute hour day month weekday)").control(TextInput::new(&s.sched_cron).label("Cron expression").width(None).invalid(loom_core::schedule::Cron::parse(&s.sched_cron.text).is_err()).on_edit(|s: &mut UiState| &mut s.sched_cron).build(k).key("sched-cron")).build(k))
+                    .child(row().w_full().justify_end().child(
+                        Button::new("Add schedule")
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Small)
+                            .disabled(!valid)
+                            .on_press(move |s: &mut UiState| {
+                                s.send(Command::AddSchedule { slug: sl.clone(), title: s.sched_title.text.clone(), prompt: s.sched_prompt.text.clone(), cron: s.sched_cron.text.clone() });
+                                s.sched_title.clear();
+                                s.sched_prompt.clear();
+                                s.sched_form = false;
+                            })
+                            .build(k)
+                            .key("sched-add"),
+                    )),
+            ),
+        );
+    }
+    if v.schedules.is_empty() && !s.sched_form {
+        return col().key("scheduled").w_full().grow(1.0).min_h(0.0).child(head).child(col().key("sched-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(text("Nothing scheduled").font(k.ty.ui_medium).color(k.c.text_base)).child(
+            text("A schedule sends its prompt to the coordinator at the set time, which routes it like any request. Ask in the conversation (\"every Monday at 9, report outdated dependencies\") or add one here.").font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center),
+        ));
+    }
+    for sc in &v.schedules {
+        let (a, b, c) = (slug.clone(), slug.clone(), slug.clone());
+        let (ia, ib, ic) = (sc.id.clone(), sc.id.clone(), sc.id.clone());
+        let next = match (sc.enabled, sc.next_run) {
+            (false, _) => "Off".to_owned(),
+            (true, Some(t)) => format!("Next {}", format_local(t)),
+            (true, None) => "No upcoming run".to_owned(),
+        };
+        let last = sc.last_run.map(|t| format!(" · last {}", format_local(t))).unwrap_or_default();
+        list = list.child(
+            theme::card(k).key(format!("sched:{}", sc.id)).child(
+                row()
+                    .w_full()
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(rune::icon(&theme::CLOCK, 16.0).color(k.c.icon_muted))
+                    .child(col().grow(1.0).shrink().gap(2.0).child(text(sc.title.clone()).font(k.ty.ui).color(k.c.text_base).truncate()).child(theme::faint(k, format!("{} · {next}{last}", sc.cron)).truncate()))
+                    .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).key(format!("sched-run:{}", sc.id)))
+                    .child(Switch::new(sc.enabled).label("Enabled").hide_label().on_toggle(move |s: &mut UiState| s.send(Command::ToggleSchedule { slug: b.clone(), id: ib.clone() })).build(k).key(format!("sched-toggle:{}", sc.id)))
+                    .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).key(format!("sched-delete:{}", sc.id))),
+            ),
+        );
+    }
+    col().key("scheduled").w_full().grow(1.0).min_h(0.0).child(head).child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list)))
+}

@@ -1,0 +1,4 @@
+{"argv": ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--input-format", "stream-json", "--session-id", "e008ebaa-f960-4194-8b31-a3371e3b32bf", "--model", "haiku", "--effort", "low", "--max-budget-usd", "0.25", "--permission-mode", "manual", "--permission-prompts", "host", "--tools", "Bash,Write", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Run the shell command `echo hello-probe > probe.txt` using Bash, then reply DONE."}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Now run `echo second >> probe.txt` using Bash, then reply DONE2."}]}}
+{"exit": 0}

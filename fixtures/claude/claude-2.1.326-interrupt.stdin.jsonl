@@ -1,0 +1,4 @@
+{"argv": ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--input-format", "stream-json", "--session-id", "3b708a2a-6c26-4260-b97c-14117c2fdc54", "--model", "haiku", "--effort", "low", "--max-budget-usd", "0.25", "--permission-mode", "dontAsk", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Count from 1 to 600, one number per line, no other text."}]}}
+{"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}}
+{"exit": 1}

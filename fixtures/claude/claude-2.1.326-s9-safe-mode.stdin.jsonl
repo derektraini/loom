@@ -1,0 +1,3 @@
+{"argv": ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--system-prompt-file", "/Volumes/Mini-External/Development/Builds/loom/scratch/cap-schema/system.md", "--json-schema", "{\"type\": \"object\", \"properties\": {\"say\": {\"type\": \"string\"}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\"}}}, \"required\": [\"say\", \"actions\"], \"additionalProperties\": false}", "--model", "haiku", "--effort", "low", "--max-budget-usd", "0.25", "--tools", "", "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--safe-mode"]}
+{"stdin_text": "<event type=\"user_message\">What is 2+2? Answer in one short sentence.</event>"}
+{"exit": 0}

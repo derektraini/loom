@@ -1,0 +1,15 @@
+[package]
+name = "loom-engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+loom-fakeagent = { path = "../loom-fakeagent" }
