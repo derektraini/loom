@@ -6,7 +6,7 @@ use crate::theme;
 use loom_core::hub::{Command, Route};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, Spinner, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, TextArea};
 
 const COLUMN: f32 = 760.0;
 
@@ -16,7 +16,7 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
 
     let mut list = col().key("conv-list").w_full().max_w(COLUMN).gap(14.0).py(20.0);
     if v.conv.is_empty() && !v.busy {
-        list = list.child(welcome(p, k));
+        list = list.child(welcome(s, p, k));
     }
     for e in &v.conv {
         // Plain entries never change once written: memoize them so a streamed delta costs the
@@ -29,7 +29,7 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
     if v.busy {
         // The coordinator's reply as it streams (`say` is first in the envelope so it renders live).
         let live = if v.stream.trim().is_empty() {
-            row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(theme::muted(k, "Thinking…"))
+            row().gap(10.0).center_y().child(crate::dither::field(super::thread::live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, "Coordinator is thinking…"))
         } else {
             Markdown::new(v.stream.clone()).streaming(true).selectable(true).build(k)
         };
@@ -40,19 +40,19 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
     let mut any_banner = false;
     if let Some(problem) = s.cli_problem() {
         any_banner = true;
-        let recheck = Button::new("Recheck").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.send(Command::Recheck)).build(k).key("banner-recheck");
+        let recheck = Button::new("Recheck").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.send(Command::Recheck)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("banner-recheck");
         banners = banners.child(theme::banner(k, k.c.danger.icon, format!("Loom cannot reach the CLI ({problem}). Install it or sign in, then recheck."), Some(recheck)).key("banner-cli-missing"));
     }
     if p.status == ProjectStatus::Paused {
         any_banner = true;
         let sl = slug.clone();
-        let resume = Button::new("Resume").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::Resume { slug: sl.clone() })).build(k).key("banner-resume");
+        let resume = Button::new("Resume").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::Resume { slug: sl.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("banner-resume");
         banners = banners.child(theme::banner(k, k.c.warning.icon, "This project is paused. Threads are stopped and new messages are refused.", Some(resume)).key("banner-paused"));
     }
     if let Some(stuck) = &v.stuck {
         any_banner = true;
         let sl = slug.clone();
-        let restart = Button::new("Restart Claude").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RestartCoordinator { slug: sl.clone() })).build(k).key("banner-restart-btn");
+        let restart = Button::new("Restart Claude").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RestartCoordinator { slug: sl.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("banner-restart-btn");
         banners = banners.child(theme::banner(k, k.c.warning.icon, stuck.clone(), Some(restart)).key("banner-restart"));
     }
 
@@ -61,7 +61,24 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
         main = main.child(col().w_full().items_center().px(24.0).pt(12.0).pb(10.0).child(banners));
     }
     main.child(k.scroll_bar(col().key("conv").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(col().w_full().items_center().px(24.0).child(list))))
-        .child(col().w_full().items_center().px(24.0).pb(16.0).child(composer(s, k, p, v.busy)))
+        .child(col().w_full().items_center().px(24.0).pb(16.0).gap(8.0).children(approvals(s, k, &slug)).child(composer(s, k, p, v.busy)))
+}
+
+/// Placement rule: a worker thread's approval request also appears above the coordinator
+/// composer, answerable in place. It is the same request as the card in the thread; answering
+/// either closes both. Nothing here is ever answered automatically.
+fn approvals(s: &UiState, k: &Kit, slug: &str) -> Option<El> {
+    let v = s.view()?;
+    let mut cards = col().key("approvals").w_full().max_w(COLUMN).gap(8.0);
+    let mut any = false;
+    for t in v.threads.iter().filter(|t| t.state == ThreadState::WaitingOnYou) {
+        for it in v.transcripts.get(&t.id).into_iter().flatten().filter(|i| i.kind == "permission" && i.status == "open") {
+            any = true;
+            let card = super::thread::permission(k, slug, &t.id, format!("approval:{}", it.id), it, "cperm", Some(&t.title));
+            cards = cards.child(theme::motion::appear(card, theme::motion::CARD));
+        }
+    }
+    any.then_some(cards)
 }
 
 fn empty(s: &UiState, k: &Kit) -> El {
@@ -71,7 +88,7 @@ fn empty(s: &UiState, k: &Kit) -> El {
         Some(p) if p.usable() => format!("Using claude {} at {}", p.version.clone().unwrap_or_default(), p.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
         _ => "The claude CLI was not found or is not signed in. Loom drives your own signed-in CLI.".to_owned(),
     };
-    col().key("empty").w_full().h_full().center().gap(14.0).padding(40.0).child(text("Loom").font(k.ty.body_medium).color(k.c.text_base)).child(
+    col().key("empty").w_full().h_full().center().gap(14.0).padding(40.0).child(crate::dither::loom_illustration(132.0, 84.0, k.c.text_muted).key("empty-art")).child(text("Loom").font(k.ty.body_medium).color(k.c.text_base)).child(
         text("A project is one long-running conversation that hands work to threads running on this Mac.").font(k.ty.body).color(k.c.text_muted).wrap().max_w(460.0).align(rune::Align::Center),
     )
     .child(
@@ -82,14 +99,22 @@ fn empty(s: &UiState, k: &Kit) -> El {
                 s.new_project.open = true;
                 tx.focus_when_shown("np-name", false);
             })
-            .build(k)
+            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
             .key("empty-new"),
     )
     .child(text(cli).key("empty-cli").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().max_w(460.0).align(rune::Align::Center))
 }
 
-fn welcome(p: &Project, k: &Kit) -> El {
-    let mut c = col().key("conv-welcome").w_full().gap(6.0).py(24.0).child(theme::heading(k, p.name.clone()));
+fn welcome(s: &UiState, p: &Project, k: &Kit) -> El {
+    // The first project ever created here: its name materialises through a dither veil, once.
+    let mut name = row().key("conv-welcome-name").child(theme::heading(k, p.name.clone()));
+    if let Some((_, start)) = s.materialize.as_ref().filter(|(slug, _)| *slug == p.slug) {
+        let t = (((s.clock - start) / theme::motion::MATERIALIZE) as f32).clamp(0.0, 1.0);
+        // Ease-out: the name is mostly there early and the last dots clear slowly.
+        let cover = (1.0 - t).powi(2);
+        name = name.child(crate::dither::veil(cover, k.c.bg_base, k.c.text_accent).key("conv-welcome-veil").pin(Some(-2.0), Some(-2.0), Some(-2.0), Some(-2.0)));
+    }
+    let mut c = col().key("conv-welcome").w_full().gap(6.0).py(24.0).child(name);
     if !p.goal.is_empty() {
         c = c.child(text(p.goal.clone()).font(k.ty.body).color(k.c.text_muted).wrap());
     }
@@ -123,7 +148,12 @@ fn thread_card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
             .role("button")
             .label(format!("Open thread {}", e.text))
             .focusable(true)
-            .on_press(move |s: &mut UiState| s.open_thread(&open))
+            .press_scale(theme::motion::PRESS_SCALE)
+            .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+                // Thread switching never animates.
+                tx.instant();
+                s.open_thread(&open);
+            })
             .child(
                 row()
                     .w_full()
@@ -145,7 +175,7 @@ fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
     let mut card = theme::card(k).key(key).child(
         row().w_full().px(14.0).pt(12.0).pb(6.0).center_y().child(text("Suggested threads").font(k.ty.ui_medium).color(k.c.text_base)).child(spacer()).children((pending > 1).then(|| {
             let sl = slug.to_owned();
-            Button::new("Start all").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::StartSuggestion { slug: sl.clone(), entry: n, index: None })).build(k).key(format!("suggest:{n}:start-all"))
+            Button::new("Start all").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::StartSuggestion { slug: sl.clone(), entry: n, index: None })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("suggest:{n}:start-all"))
         })),
     );
     if !e.text.is_empty() {
@@ -159,7 +189,7 @@ fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
                 .variant(IconButtonVariant::Ghost)
                 .label(format!("Start: {}", item.title))
                 .on_press(move |s: &mut UiState| s.send(Command::StartSuggestion { slug: sl.clone(), entry: n, index: Some(i) }))
-                .build(k)
+                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                 .key(format!("suggest:{n}:start:{i}")),
         };
         card = card.child(
@@ -169,6 +199,9 @@ fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
                 .py(8.0)
                 .gap(10.0)
                 .center_y()
+                .transition(rune::Transition::opacity())
+                .transition_motion(theme::motion::ease_out(theme::motion::CARD), theme::motion::ease_out(theme::motion::CARD * theme::motion::EXIT_RATIO))
+                .enter_delay(theme::motion::stagger(i))
                 .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
                 .child(col().grow(1.0).shrink().gap(2.0).child(text(item.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap()).child(theme::faint(k, clip(&item.prompt.replace('\n', " "), 140)).wrap()))
                 .children(item.repo.as_ref().map(|r| theme::pill(k, r.clone(), k.c.text_muted)))
@@ -193,8 +226,8 @@ fn proposal(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
                 .pb(12.0)
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ApplyProposal { slug: d.clone(), entry: n, apply: false })).build(k).key(format!("proposal:{n}:dismiss")))
-                .child(Button::new("Apply").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ApplyProposal { slug: a.clone(), entry: n, apply: true })).build(k).key(format!("proposal:{n}:apply")))
+                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ApplyProposal { slug: d.clone(), entry: n, apply: false })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("proposal:{n}:dismiss")))
+                .child(Button::new("Apply").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ApplyProposal { slug: a.clone(), entry: n, apply: true })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("proposal:{n}:apply")))
         }
         other => row().w_full().px(14.0).pb(12.0).child(theme::faint(k, if other == "applied" { "Applied" } else { "Dismissed" })),
     };
@@ -226,11 +259,11 @@ fn route_choice(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) ->
         .px(14.0)
         .py(10.0)
         .gap(8.0)
-        .child(Button::new("Answer here").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RouteChoice { slug: a.clone(), entry: n, choice: Route::AnswerHere })).build(k).key(format!("route:{n}:answer")))
-        .child(Button::new("New thread").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RouteChoice { slug: b.clone(), entry: n, choice: Route::NewThread })).build(k).key(format!("route:{n}:new")));
+        .child(Button::new("Answer here").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RouteChoice { slug: a.clone(), entry: n, choice: Route::AnswerHere })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("route:{n}:answer")))
+        .child(Button::new("New thread").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RouteChoice { slug: b.clone(), entry: n, choice: Route::NewThread })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("route:{n}:new")));
     let open: Vec<&ThreadMeta> = s.view().map(|v| v.threads.iter().filter(|t| t.state != ThreadState::Resolved).collect()).unwrap_or_default();
     if !open.is_empty() {
-        buttons = buttons.child(Button::new("Existing thread…").variant(ButtonVariant::Outline).control_size(ControlSize::Small).expanded(picking).on_press(move |s: &mut UiState| s.route_pick = if s.route_pick == Some(n) { None } else { Some(n) }).build(k).key(format!("route:{n}:existing")));
+        buttons = buttons.child(Button::new("Existing thread…").variant(ButtonVariant::Outline).control_size(ControlSize::Small).expanded(picking).on_press(move |s: &mut UiState| s.route_pick = if s.route_pick == Some(n) { None } else { Some(n) }).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("route:{n}:existing")));
     }
     card = card.child(buttons);
     if picking {
@@ -254,9 +287,9 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
     let can_send = !s.draft.text.trim().is_empty() && !paused;
     let slug = p.slug.clone();
     let action = if busy && !can_send {
-        IconButton::new(&theme::STOP).variant(IconButtonVariant::Neutral).label("Stop").on_press(move |s: &mut UiState| s.send(Command::StopCoordinator { slug: slug.clone() })).build(k).key("composer-stop")
+        IconButton::new(&theme::STOP).variant(IconButtonVariant::Neutral).label("Stop").on_press(move |s: &mut UiState| s.send(Command::StopCoordinator { slug: slug.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-stop")
     } else {
-        IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send").disabled(!can_send).on_press(|s: &mut UiState| s.submit()).build(k).key("composer-send")
+        IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send").disabled(!can_send).on_press(|s: &mut UiState| s.submit()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-send")
     };
     let hint = if paused { "Paused".to_owned() } else { format!("{} · {} effort", p.coordinator.model, p.coordinator.effort) };
     col()

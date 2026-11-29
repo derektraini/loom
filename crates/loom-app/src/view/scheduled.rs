@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Field, IconButton, IconButton
 pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
     let slug = s.current.clone().unwrap_or_default();
     let head = row().w_full().px(12.0).pb(8.0).center_y().child(theme::faint(k, "Runs only while Loom is open")).child(spacer()).child(
-        Button::new(if s.sched_form { "Cancel" } else { "New schedule" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.sched_form = !s.sched_form).build(k).key("sched-new"),
+        Button::new(if s.sched_form { "Cancel" } else { "New schedule" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.sched_form = !s.sched_form).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("sched-new"),
     );
     let mut list = col().key("sched-list").w_full().px(12.0).pb(16.0).gap(8.0);
     if s.sched_form {
@@ -36,14 +36,14 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                                 s.sched_prompt.clear();
                                 s.sched_form = false;
                             })
-                            .build(k)
+                            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                             .key("sched-add"),
                     )),
             ),
         );
     }
     if v.schedules.is_empty() && !s.sched_form {
-        return col().key("scheduled").w_full().grow(1.0).min_h(0.0).child(head).child(col().key("sched-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(text("Nothing scheduled").font(k.ty.ui_medium).color(k.c.text_base)).child(
+        return col().key("scheduled").w_full().grow(1.0).min_h(0.0).child(head).child(col().key("sched-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text("Nothing scheduled").font(k.ty.ui_medium).color(k.c.text_base)).child(
             text("A schedule sends its prompt to the coordinator at the set time, which routes it like any request. Ask in the conversation (\"every Monday at 9, report outdated dependencies\") or add one here.").font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center),
         ));
     }
@@ -79,8 +79,8 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                         .gap(4.0)
                         .center_y()
                         .child(theme::faint(k, format!("{} · {next}{last}", sc.cron)).truncate().grow(1.0).shrink())
-                        .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).key(format!("sched-run:{}", sc.id)))
-                        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).key(format!("sched-delete:{}", sc.id))),
+                        .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("sched-run:{}", sc.id)))
+                        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("sched-delete:{}", sc.id))),
                 ),
         );
     }

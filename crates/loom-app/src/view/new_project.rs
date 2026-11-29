@@ -17,6 +17,7 @@ fn create(s: &mut UiState) {
         return;
     }
     let np = std::mem::replace(&mut s.new_project, NewProject { explore: true, ..NewProject::default() });
+    s.creating = true;
     s.send(Command::CreateProject { name, goal: np.goal.text.trim().to_owned(), repos: np.repos, files: np.files, explore: np.explore });
 }
 
@@ -50,7 +51,7 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                     }
                 }),
             })
-            .build(k)
+            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
             .key(key.to_owned())
     };
     let mut context = col().w_full().gap(6.0).child(text("Context").font(k.ty.small_medium).color(k.c.text_base)).child(row().gap(6.0).flex_wrap().child(pick("Repository", "np-add-repo", 0)).child(pick("Files", "np-add-files", 1)).child(pick("Folder", "np-add-folder", 2)));
@@ -66,7 +67,7 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
 
     // Amendment A6: say plainly what leaves this Mac.
     let disclosure = text("Projects, threads and memory stay on this Mac. Prompts and project text are sent to the model provider through your own signed-in CLI.").key("np-disclosure").font(k.ty.text_xsmall).color(k.c.text_faint).wrap();
-    let actions = row().w_full().gap(8.0).center_y().child(spacer()).child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("np-cancel")).child(Button::new("Create project").variant(ButtonVariant::Contrast).on_press(create).build(k).key("np-create"));
+    let actions = row().w_full().gap(8.0).center_y().child(spacer()).child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("np-cancel")).child(Button::new("Create project").variant(ButtonVariant::Contrast).on_press(create).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("np-create"));
     let body = col().w_full().padding(16.0).gap(14.0).child(name).child(goal).child(context).child(disclosure).child(actions);
     Dialog::new("new-project", "New project").open(np.open).width(520.0).fit().on_close(close).child(body).build(k, layer);
 }
@@ -83,5 +84,5 @@ fn chosen(k: &Kit, kind: &str, path: &str, key: String, remove: impl Fn(&mut UiS
         .fill(k.c.layer_02)
         .child(theme::pill(k, kind, k.c.text_muted))
         .child(text(path.to_owned()).font(k.ty.text_xsmall).color(k.c.text_base).truncate_head().grow(1.0).shrink())
-        .child(IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove").on_press(remove).build(k).key(format!("{key}-remove")))
+        .child(IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove").on_press(remove).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("{key}-remove")))
 }

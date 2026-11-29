@@ -256,6 +256,25 @@ pub struct ThreadMeta {
     /// completes normally, so a limit that keeps rejecting cannot loop unattended.
     #[serde(default)]
     pub limit_continued: bool,
+    /// Set while the thread is parked on a usage limit. Persisted, so a park survives a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_park: Option<LimitPark>,
+}
+
+/// A thread parked on its plan's usage limit. The turn that hit the limit is kept in the
+/// provider's session; resuming continues that session and never re-sends the user's message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LimitPark {
+    /// Unix seconds the limit stopped the thread.
+    pub since: i64,
+    /// Unix seconds the provider said the limit resets, when it said so.
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+    /// Loom will resume the thread by itself shortly after `resets_at`. False means manual
+    /// resume only: no reset time was reported, the project turned auto-continue off, or this
+    /// limit already auto-resumed once.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 /// One row of `conversation.jsonl`.
@@ -386,6 +405,9 @@ pub struct UiPrefs {
     pub inspector_width: f32,
     #[serde(default = "yes")]
     pub inspector_open: bool,
+    /// The first-project moment (the name materialising in dither) has played. It plays once.
+    #[serde(default)]
+    pub welcomed: bool,
 }
 
 /// App-level configuration (`config.json` in `LOOM_HOME`).

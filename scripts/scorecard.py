@@ -16,6 +16,8 @@ FEATURES = [
     ("F7", "Models and providers"), ("F8", "Usage and limits"), ("F9", "Project management"),
     ("F10", "Schedules and notifications"), ("A1", "Dispatch safety"), ("A2", "Usage truth"),
     ("A3", "Executable resolution"), ("A4", "Verification honesty / routing fallback"), ("infra", "Build and harness"),
+    ("T1", "Phase 2 · Activity strip + dither field"), ("T2", "Phase 2 · Usage-limit park and resume"), ("T3", "Phase 2 · Composer send modes"),
+    ("T4", "Phase 2 · Checkpoints and revert"), ("T5", "Phase 2 · Diff line annotation"),
 ]
 
 

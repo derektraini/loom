@@ -87,7 +87,7 @@ Steps run in order; the stream is shaped like the real CLI's.
 |---|---|
 | `{"text":"...","delay_ms":20,"repeat":1}` | one assistant text message streamed as deltas. `repeat > 1` emits `text` once per tick, `delay_ms` apart: a long, interruptible turn. |
 | `{"thinking":"..."}` | a thinking block (deltas + message) |
-| `{"tool":"Bash","input":{...},"ask_permission":true,"result":"ok","is_error":false}` | a tool call. With `ask_permission` it sends `control_request can_use_tool` (with `permission_suggestions`: a narrow `localSettings` rule and a `session` rule) and waits for the `control_response`. Allow → `tool_result` with `result`. Deny → an error `tool_result` carrying the deny message, and the script continues. An allow that carries `updatedPermissions` is remembered for the rest of the process, so that tool is not asked again. |
+| `{"tool":"Bash","input":{...},"ask_permission":true,"result":"ok","is_error":false}` | a tool call. With `ask_permission` it sends `control_request can_use_tool` (with `permission_suggestions`: a narrow `localSettings` rule and a `session` rule) and waits for the `control_response`. Allow → `tool_result` with `result`. Deny → an error `tool_result` carrying the deny message, and the script continues. An allow that carries `updatedPermissions` is remembered for the rest of the process, so that tool is not asked again. `"run_ms": n` makes the tool take that long between its `tool_use` and its `tool_result` (interruptible). |
 | `{"fs":{"write":"rel/path","content":"..."}}` | write a file relative to the cwd |
 | `{"git_commit":"message"}` | `git add -A && git commit -m` in the cwd as `fake <fake@example.invalid>` |
 | `{"outbox":{"name":"notes.md","content":"..."}}` | write into `$LOOM_OUTBOX` |

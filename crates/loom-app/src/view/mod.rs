@@ -8,6 +8,7 @@ pub mod review;
 pub mod scheduled;
 pub mod settings;
 pub mod sidebar;
+pub mod strip;
 pub mod thread;
 
 use crate::state::{Confirm, Screen, UiState};
@@ -25,6 +26,9 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         Screen::Review if s.review.is_some() => review::page(s, cx, &k),
         _ => main_screen(s, cx, &k, &mut layer),
     };
+    // The activity strip sits under every screen, one line tall, always visible.
+    let body = col().w_full().h_full().min_h(0.0).child(col().w_full().grow(1.0).min_h(0.0).child(body)).child(strip::strip(s, cx, &k));
+    launch_mark(s, &k, &mut layer);
     new_project::dialog(s, &k, &mut layer);
     confirm_dialog(s, &k, &mut layer);
     if !s.toasts.is_empty() {
@@ -55,7 +59,7 @@ fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) 
                     v.attention = false;
                 }
             })
-            .build(k)
+            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
             .key("overview-toggle");
         // The dot: something needs you and the Overview is closed.
         let toggle = row().child(toggle).children(attention.then(|| theme::dot(k.c.text_accent).key("overview-dot").pin(None, Some(3.0), Some(3.0), None)));
@@ -66,7 +70,7 @@ fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) 
                 s.load_settings_drafts();
                 s.screen = Screen::Settings;
             })
-            .build(k)
+            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
             .key("settings-open");
         toolbar = toolbar.trailing(gear).trailing(toggle);
     }
@@ -76,6 +80,25 @@ fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) 
         split = split.inspector(&s.inspector, |s: &mut UiState| &mut s.inspector, overview::pane(s, k, layer));
     }
     split.toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().sidebar_padding(14.0, 8.0).reduced_motion(cx.is_reduced_motion()).build(k)
+}
+
+/// The launch moment: the letter-mark fades out through dither in under 300 ms. Any input skips
+/// it (a press lands here; a key is caught in `on_key`).
+fn launch_mark(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
+    let Some(start) = s.launch else { return };
+    let p = (((s.clock - start) / theme::motion::LAUNCH) as f32).clamp(0.0, 1.0);
+    // Ease-out: most of the mark is gone early, the last dots linger.
+    let presence = (1.0 - p).powi(3);
+    layer.push(
+        rune::el()
+            .key("launch")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(k.c.page.alpha(presence))
+            .a11y_hidden()
+            .on_press(|s: &mut UiState| s.launch = None)
+            .child(crate::dither::mark(96.0, presence, k.c.text_accent)),
+    );
 }
 
 fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
@@ -106,7 +129,7 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("confirm-cancel"))
+                .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("confirm-cancel"))
                 .child(
                     Button::new("Delete project")
                         .variant(ButtonVariant::Danger)
@@ -115,7 +138,7 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                             s.confirm = None;
                             s.screen = Screen::Main;
                         })
-                        .build(k)
+                        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                         .key("confirm-delete"),
                 );
             Dialog::new("confirm", format!("Delete \"{name}\"?")).open(true).width(460.0).fit().on_close(close).child(body.child(actions)).build(k, layer);
@@ -124,14 +147,14 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
             let (slug, paths) = (slug.clone(), paths.clone());
             let list = names.iter().take(6).map(|n| n.trim_start_matches("files/").to_owned()).collect::<Vec<_>>().join(", ");
             let body = col().w_full().padding(16.0).gap(12.0).child(text(format!("Already in the library: {list}. Replace with the new copies?")).font(k.ty.small).color(k.c.text_muted).wrap()).child(
-                row().w_full().gap(8.0).justify_end().child(Button::new("Keep existing").variant(ButtonVariant::Ghost).on_press(close).build(k).key("confirm-cancel")).child(
+                row().w_full().gap(8.0).justify_end().child(Button::new("Keep existing").variant(ButtonVariant::Ghost).on_press(close).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("confirm-cancel")).child(
                     Button::new("Replace")
                         .variant(ButtonVariant::Contrast)
                         .on_press(move |s: &mut UiState| {
                             s.send(Command::AddLibrary { slug: slug.clone(), paths: paths.clone(), replace: true });
                             s.confirm = None;
                         })
-                        .build(k)
+                        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                         .key("confirm-replace"),
                 ),
             );

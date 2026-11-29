@@ -1,5 +1,6 @@
 #!/bin/bash
-# Real-CLI checks R1-R10 from the plan, one per invocation: scripts/smoke_real.sh r3
+# Real-CLI checks, one per invocation: scripts/smoke_real.sh r3
+# (R1-R10 are the plan's; R11 onward belong to phase 2.)
 # Driven through loomctl (no window). Spends plan usage: haiku, low effort, --max-budget-usd 0.25
 # per call, throwaway home and repository under $LOOM_BUILD_ROOT/scratch/smoke-real.
 # The last line is the verdict: PASS / FAIL / BLOCKED <detail>.
@@ -41,9 +42,9 @@ PY
     fi
     "$LOOMCTL" smoke r10
     ;;
-  r2|r3|r4|r5|r6|r7|r9)
+  r2|r3|r4|r5|r6|r7|r9|r11)
     "$LOOMCTL" smoke "$1"
     ;;
   *)
-    echo "usage: scripts/smoke_real.sh r1..r10"; exit 2 ;;
+    echo "usage: scripts/smoke_real.sh r1..r11"; exit 2 ;;
 esac

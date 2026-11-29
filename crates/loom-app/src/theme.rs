@@ -15,7 +15,73 @@ pub fn kit(dark: bool) -> Kit {
     let mut k = Kit::from_palette(seed);
     k.radius.md = 7.0;
     k.radius.lg = 10.0;
+    // Motion tokens (see `motion`). The kit's control/overlay/disclosure slots are typed as
+    // springs; they get the token durations with zero bounce, which is an ease-out in shape.
+    k.motion.control = rune::Spring::new(motion::PRESS, 0.0);
+    k.motion.overlay = rune::Spring::new(motion::POPOVER, 0.0);
+    k.motion.disclosure = rune::Spring::new(motion::PANEL, 0.0);
+    k.motion.press = Some((motion::ease_out(motion::PRESS).into(), motion::ease_out(motion::PRESS).into()));
     k
+}
+
+/// Loom's motion tokens. Ease-out for entrances, ease-in-out for movement on screen, linear only
+/// for constant motion, never ease-in. Nothing in the UI runs past 300 ms except the launch
+/// mark, the first-project moment and a completion's band.
+///
+/// Frequency budget: keyboard-initiated actions and thread switching are instant
+/// (`Tx::instant`); hover is the runtime's near-instant default; cards, chips, toasts and state
+/// changes get [`appear`]. Everything re-triggerable is state-driven (presence, the dither
+/// field), so it retargets mid-flight. Springs are left to drags (the kit's pane resize).
+pub mod motion {
+    use rune::{Curve, Easing, El, Transition};
+
+    /// `cubic-bezier(0.23, 1, 0.32, 1)`: entrances and exits.
+    pub const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+    /// `cubic-bezier(0.77, 0, 0.175, 1)`: movement of something already on screen.
+    pub const EASE_IN_OUT: Easing = Easing::cubic(0.77, 0.0, 0.175, 1.0);
+
+    /// Press feedback: 100-160 ms.
+    pub const PRESS: f32 = 0.12;
+    /// Popovers, cards, chips: 125-200 ms.
+    pub const POPOVER: f32 = 0.16;
+    pub const CARD: f32 = 0.18;
+    /// Panels: 200-300 ms.
+    pub const PANEL: f32 = 0.24;
+    /// Exits run about 20% faster than entrances.
+    pub const EXIT_RATIO: f32 = 0.8;
+    /// Pressable elements shrink to this while held.
+    pub const PRESS_SCALE: f32 = 0.97;
+    /// Entrances start from this scale and zero opacity; never from nothing.
+    pub const ENTER_SCALE: f32 = 0.95;
+    /// The launch letter-mark's whole fade (under 300 ms).
+    pub const LAUNCH: f64 = 0.28;
+    /// The first project's name materialising: one of the two delight moments.
+    pub const MATERIALIZE: f64 = 0.9;
+
+    pub const fn ease_out(duration: f32) -> Curve {
+        Curve::tween(duration, EASE_OUT)
+    }
+    pub const fn ease_in_out(duration: f32) -> Curve {
+        Curve::tween(duration, EASE_IN_OUT)
+    }
+
+    /// The standard entrance for a card, chip or segment: scale 0.95 + opacity 0 up to rest,
+    /// and out again a little faster. Under Reduce Motion Rune reduces it to a short crossfade.
+    pub fn appear(e: El, duration: f32) -> El {
+        e.transition(Transition::scale(ENTER_SCALE).combined(Transition::opacity())).transition_motion(ease_out(duration), ease_out(duration * EXIT_RATIO))
+    }
+
+    /// Press feedback for anything pressable: scale to 0.97, transform only.
+    pub fn press(e: El) -> El {
+        e.press_scale(PRESS_SCALE).press_motion(ease_out(PRESS), ease_out(PRESS))
+    }
+
+    /// Staggered entrance delay for the `i`-th row of a group (30-80 ms apart, never uniform,
+    /// capped so a long list never holds back input).
+    pub fn stagger(i: usize) -> f32 {
+        const STEPS: [f32; 6] = [0.0, 0.04, 0.075, 0.125, 0.16, 0.21];
+        STEPS[i.min(STEPS.len() - 1)]
+    }
 }
 
 macro_rules! icon {
@@ -114,5 +180,40 @@ pub fn bytes(n: u64) -> String {
         0..=1023 => format!("{n} B"),
         1024..=1_048_575 => format!("{:.1} KB", n as f64 / 1024.0),
         _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::motion::*;
+    use rune::Easing;
+
+    #[test]
+    fn motion_tokens_match_the_design_rules() {
+        // Ease-out for entrances, ease-in-out for movement; never ease-in.
+        assert_eq!(EASE_OUT, Easing::cubic(0.23, 1.0, 0.32, 1.0));
+        assert_eq!(EASE_IN_OUT, Easing::cubic(0.77, 0.0, 0.175, 1.0));
+        // Durations: press 100-160 ms, popovers and cards 125-200 ms, panels 200-300 ms.
+        assert!((0.10..=0.16).contains(&PRESS));
+        assert!((0.125..=0.2).contains(&POPOVER) && (0.125..=0.2).contains(&CARD));
+        assert!((0.2..=0.3).contains(&PANEL));
+        assert!(LAUNCH < 0.3, "the launch mark is under 300 ms");
+        // Nothing but the two delight moments and a completion runs past 300 ms.
+        for d in [PRESS, POPOVER, CARD, PANEL] {
+            assert!(d <= 0.3);
+        }
+        assert_eq!(PRESS_SCALE, 0.97);
+        assert_eq!(ENTER_SCALE, 0.95);
+        assert!((EXIT_RATIO - 0.8).abs() < 1e-6, "exits about 20% faster");
+        // Stagger: 30-80 ms between rows, not uniform, and bounded so input never waits.
+        let gaps: Vec<f32> = (1..6).map(|i| stagger(i) - stagger(i - 1)).collect();
+        assert!(gaps.iter().all(|g| (0.03..=0.08).contains(g)), "{gaps:?}");
+        assert!(gaps.windows(2).any(|w| (w[0] - w[1]).abs() > 0.004), "non-uniform: {gaps:?}");
+        assert_eq!(stagger(40), stagger(5));
+        // The kit's springs carry the token durations with no bounce.
+        let k = super::kit(false);
+        assert_eq!(k.motion.overlay, rune::Spring::new(POPOVER, 0.0));
+        assert_eq!(k.motion.disclosure, rune::Spring::new(PANEL, 0.0));
+        assert!(k.motion.press.is_some());
     }
 }

@@ -32,7 +32,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> 
         SettingsTab::Advanced => advanced(s, k, p),
     };
     let body = col().key("settings").w_full().h_full().min_h(0.0).child(row().w_full().justify_center().py(12.0).child(tabs)).child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(col().w_full().items_center().px(24.0).pb(32.0).child(col().w_full().max_w(680.0).gap(18.0).child(content)))));
-    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).key("settings-back");
+    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-back");
     Page::new(body).title(format!("{} · Settings", p.name)).leading(back).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
 }
 
@@ -83,7 +83,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
                 let (name, goal) = (s.name_edit.text.trim().to_owned(), s.goal_edit.text.trim().to_owned());
                 patch(s, ProjectPatch { name: Some(name), goal: Some(goal), ..ProjectPatch::default() });
             })
-            .build(k)
+            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
             .key("settings-meta-save"),
     );
 
@@ -141,7 +141,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
                         let saved = s.view().map(|v| v.instructions.clone()).unwrap_or_default();
                         s.instr_edit = TextEdit::new(saved);
                     })
-                    .build(k)
+                    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                     .key("settings-instructions-discard"),
             )
             .child(
@@ -154,7 +154,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
                             s.send(Command::SaveInstructions { slug, text: s.instr_edit.text.clone() });
                         }
                     })
-                    .build(k)
+                    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                     .key("settings-instructions-save"),
             ),
     );
@@ -191,7 +191,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
     let on = p.memory_enabled;
     let toggle = setting(k, "Project memory", "Claude saves decisions, requirements and pitfalls as it works, and every new thread starts with them. Off: nothing is read or captured.", Switch::new(on).label("Project memory").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { memory_enabled: Some(!on), ..ProjectPatch::default() })).build(k).key("settings-memory-enabled"));
     let sl = slug.clone();
-    let undo = Button::new(format!("Undo last change{}", if v.memory_history > 0 { format!(" ({})", v.memory_history) } else { String::new() })).variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(v.memory_history == 0).on_press(move |s: &mut UiState| s.send(Command::UndoMemory { slug: sl.clone() })).build(k).key("settings-memory-undo");
+    let undo = Button::new(format!("Undo last change{}", if v.memory_history > 0 { format!(" ({})", v.memory_history) } else { String::new() })).variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(v.memory_history == 0).on_press(move |s: &mut UiState| s.send(Command::UndoMemory { slug: sl.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-memory-undo");
 
     let mut files = col().key("settings-memory-files").w_full().gap(2.0);
     for (name, body) in &v.memory_files {
@@ -236,7 +236,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
                                     s.memory_file = None;
                                     s.memory_dirty = false;
                                 })
-                                .build(k)
+                                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                                 .key("settings-memory-delete"),
                         )
                         .child(spacer())
@@ -249,7 +249,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
                                     s.send(Command::SaveMemoryFile { slug: b.clone(), file: fb.clone(), text: s.memory_edit.text.clone() });
                                     s.memory_dirty = false;
                                 })
-                                .build(k)
+                                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                                 .key("settings-memory-save"),
                         ),
                 ),
@@ -284,7 +284,7 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
                         repos.remove(i);
                         patch(s, ProjectPatch { repos: Some(repos), ..ProjectPatch::default() });
                     })
-                    .build(k)
+                    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                     .key(format!("settings-repo-remove:{}", r.name))),
             ),
         );
@@ -308,7 +308,7 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
             }
         })
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("settings-repo-add");
 
     let saved_env = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
@@ -323,7 +323,7 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
         }
         patch(s, ProjectPatch { env: Some(env), repos: Some(repos), ..ProjectPatch::default() });
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("settings-env-save");
 
     col()
@@ -391,22 +391,22 @@ fn advanced(s: &UiState, k: &Kit, p: &Project) -> El {
     let slug = p.slug.clone();
     let paused = p.status == ProjectStatus::Paused;
     let (a, b, c) = (slug.clone(), slug.clone(), slug.clone());
-    let pause = Button::new(if paused { "Resume" } else { "Pause" }).variant(ButtonVariant::Outline).on_press(move |s: &mut UiState| s.send(if paused { Command::Resume { slug: a.clone() } } else { Command::Pause { slug: a.clone() } })).build(k).key("settings-pause");
+    let pause = Button::new(if paused { "Resume" } else { "Pause" }).variant(ButtonVariant::Outline).on_press(move |s: &mut UiState| s.send(if paused { Command::Resume { slug: a.clone() } } else { Command::Pause { slug: a.clone() } })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-pause");
     let restart = Button::new("Restart Claude").variant(ButtonVariant::Outline).on_press(move |s: &mut UiState| {
         s.send(Command::RestartCoordinator { slug: b.clone() });
         s.toast("Coordinator restarted");
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("settings-restart");
     let archive = Button::new("Archive").variant(ButtonVariant::Outline).on_press(move |s: &mut UiState| {
         s.send(Command::Archive { slug: c.clone() });
         s.screen = Screen::Main;
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("settings-archive");
     let name = p.name.clone();
     let worktrees = s.view().map(|v| v.threads.iter().filter(|t| t.branch.is_some()).count()).unwrap_or(0);
-    let delete = Button::new("Delete…").variant(ButtonVariant::Danger).on_press(move |s: &mut UiState| s.confirm = Some(Confirm::Delete { slug: slug.clone(), name: name.clone(), worktrees, remove_worktrees: false })).build(k).key("settings-delete");
+    let delete = Button::new("Delete…").variant(ButtonVariant::Danger).on_press(move |s: &mut UiState| s.confirm = Some(Confirm::Delete { slug: slug.clone(), name: name.clone(), worktrees, remove_worktrees: false })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-delete");
 
     let mut cli = col().key("settings-cli").w_full().gap(6.0);
     for pr in &s.probes {
@@ -417,7 +417,7 @@ fn advanced(s: &UiState, k: &Kit, p: &Project) -> El {
         };
         cli = cli.child(row().w_full().gap(8.0).center_y().child(theme::dot(if pr.usable() { k.c.success.icon } else { k.c.text_faint })).child(text(line).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).shrink()));
     }
-    let recheck = Button::new("Recheck").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.send(Command::Recheck)).build(k).key("settings-recheck");
+    let recheck = Button::new("Recheck").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.send(Command::Recheck)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-recheck");
 
     col()
         .key("settings-advanced")

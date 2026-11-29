@@ -497,6 +497,12 @@ impl Agent {
                 return Flow::Continue;
             }
         }
+        // `run_ms`: the tool takes this long (interruptible), so a running tool can be observed.
+        if let Some(ms) = step["run_ms"].as_u64() {
+            if self.pump(Duration::from_millis(ms)) {
+                return Flow::Stop(Outcome::Interrupted);
+            }
+        }
         self.out.tool_result(&id, step["result"].as_str().unwrap_or("ok"), step["is_error"].as_bool().unwrap_or(false));
         Flow::Continue
     }

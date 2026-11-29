@@ -540,7 +540,7 @@ fn memory_past_its_budget_is_tidied_once_and_can_be_undone() {
 #[test]
 fn window_layout_and_the_open_project_are_remembered_across_launches() {
     let mut h = H::new("prefs", json!([]));
-    let prefs = UiPrefs { last_project: Some("demo".into()), sidebar_width: 300.0, sidebar_open: false, inspector_width: 420.0, inspector_open: true };
+    let prefs = UiPrefs { last_project: Some("demo".into()), sidebar_width: 300.0, sidebar_open: false, inspector_width: 420.0, inspector_open: true, welcomed: false };
     h.cmd(Command::SaveUi(prefs.clone()));
     h.wait("state.json", 5.0, |h| h.home.join("state.json").exists());
     h.restart();

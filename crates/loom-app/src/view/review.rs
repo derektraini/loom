@@ -20,7 +20,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let landing = state == ThreadState::Landing;
     let merged = state == ThreadState::Resolved;
 
-    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).key("review-back");
+    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-back");
     let (a, b, c) = (slug.clone(), slug.clone(), slug.clone());
     let (ta, tb, tc) = (r.tid.clone(), r.tid.clone(), r.tid.clone());
     let cmd = r.merge_cmd.clone();
@@ -30,13 +30,13 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .control_size(ControlSize::Small)
         .disabled(!can_merge)
         .on_press(move |s: &mut UiState| s.send(Command::Merge { slug: a.clone(), tid: ta.clone() }))
-        .build(k)
+        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key("review-merge");
     let copy = Button::new("Copy merge command").variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(cmd.is_empty()).on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
         tx.copy(cmd.clone());
         s.toast("Merge command copied");
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("review-copy");
     let conflict = t.is_some_and(|t| t.reason.starts_with("Merge conflict"));
     let fix = Button::new(if conflict { "Ask thread to rebase" } else { "Ask thread to fix" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| {
@@ -46,9 +46,9 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         s.screen = Screen::Main;
         s.open_thread(&tb);
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("review-fix");
-    let refresh = Button::new("Refresh").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(move |s: &mut UiState| s.send(Command::LoadReview { slug: c.clone(), tid: tc.clone() })).build(k).key("review-refresh");
+    let refresh = Button::new("Refresh").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(move |s: &mut UiState| s.send(Command::LoadReview { slug: c.clone(), tid: tc.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-refresh");
 
     let files = s.diff.files();
     let (adds, dels): (usize, usize) = files.iter().fold((0, 0), |(a, d), f| (a + f.additions(), d + f.deletions()));
@@ -77,7 +77,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         }
     }
     body = if r.empty {
-        body.child(col().key("review-empty").w_full().grow(1.0).center().gap(6.0).child(text("No changes").font(k.ty.ui_medium).color(k.c.text_base)).child(theme::muted(k, "This thread has not changed any files relative to its base.")))
+        body.child(col().key("review-empty").w_full().grow(1.0).center().gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text("No changes").font(k.ty.ui_medium).color(k.c.text_base)).child(theme::muted(k, "This thread has not changed any files relative to its base.")))
     } else {
         body.child(col().w_full().grow(1.0).min_h(0.0).child(DiffView::new(|s: &UiState| &s.diff, |s: &mut UiState| &mut s.diff).key("review-diff").scroll_bar(true).build(s, k)))
     };

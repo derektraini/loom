@@ -70,6 +70,20 @@ pub struct Toast {
     pub due: f64,
 }
 
+/// A named moment on a thread's chip in the activity strip: "finished: ready for review",
+/// "Resumed after the limit reset". It is the thread's one truth until `until` (UI clock).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripNote {
+    pub slug: String,
+    pub tid: String,
+    pub text: String,
+    pub tone: crate::strip::Tone,
+    /// A completion: the dither field sweeps to its solid band once.
+    pub finished: bool,
+    pub at: f64,
+    pub until: f64,
+}
+
 /// The loaded review of one thread.
 pub struct Review {
     pub tid: String,
@@ -98,6 +112,10 @@ pub struct ProjectView {
     pub schedules: Vec<Schedule>,
     /// Something needs attention and the Overview was closed when it happened (the dot).
     pub attention: bool,
+    /// Threads with a turn in flight and what each is doing (from the hub, for the strip).
+    pub activity: Vec<loom_core::activity::ThreadActivity>,
+    /// The coordinator's last outcome as a sentence, and the UI clock it stays up until.
+    pub outcome: Option<(String, f64)>,
 }
 
 pub struct UiState {
@@ -161,6 +179,27 @@ pub struct UiState {
     /// Set by scenes: fixture state, no hub.
     pub fixture: bool,
     pub clock: f64,
+
+    /// The activity strip's dither field, advanced by `bridge::poll`.
+    pub field: crate::dither::Field,
+    /// Named moments shown on thread chips (finished, resumed).
+    pub notes: Vec<StripNote>,
+    /// macOS Reduce Motion, as the view last saw it (the view has the answer, `poll` needs it).
+    pub reduced_motion: std::cell::Cell<bool>,
+    /// The launch letter-mark: `Some(start)` while it fades (UI clock), `None` otherwise.
+    pub launch: Option<f64>,
+    /// A project was just created from this window; the next `ProjectOpened` is it.
+    pub creating: bool,
+    /// The first-project moment has played (persisted in `state.json`).
+    pub welcomed: bool,
+    /// The project whose name is materialising in dither, and when that started (UI clock).
+    pub materialize: Option<(String, f64)>,
+    /// The count last put on the Dock badge.
+    pub badge: u32,
+    /// What the strip last said (its segments, in order), to tell a change of state from a tick.
+    pub strip_said: Vec<String>,
+    /// The strip's full text as last drawn, elapsed times included.
+    pub strip_shown: String,
 }
 
 impl UiState {
@@ -211,6 +250,16 @@ impl UiState {
             prefs_saved_at: 0.0,
             fixture: false,
             clock: 0.0,
+            field: crate::dither::Field::default(),
+            notes: Vec::new(),
+            reduced_motion: std::cell::Cell::new(false),
+            launch: None,
+            creating: false,
+            welcomed: false,
+            materialize: None,
+            badge: 0,
+            strip_said: Vec::new(),
+            strip_shown: String::new(),
         }
     }
 
@@ -262,7 +311,7 @@ impl UiState {
 
     /// The layout and project worth remembering for the next launch.
     pub fn prefs(&self) -> UiPrefs {
-        UiPrefs { last_project: self.current.clone(), sidebar_width: self.sidebar.width(), sidebar_open: self.sidebar.is_open(), inspector_width: self.inspector.width(), inspector_open: self.inspector.is_open() }
+        UiPrefs { last_project: self.current.clone(), sidebar_width: self.sidebar.width(), sidebar_open: self.sidebar.is_open(), inspector_width: self.inspector.width(), inspector_open: self.inspector.is_open(), welcomed: self.welcomed }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -271,6 +320,12 @@ impl UiState {
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+    }
+
+    /// Put a named moment on a thread's chip, replacing any earlier one for that thread.
+    pub fn note(&mut self, n: StripNote) {
+        self.notes.retain(|x| !(x.slug == n.slug && x.tid == n.tid));
+        self.notes.push(n);
     }
 
     pub fn select_project(&mut self, slug: &str) {
@@ -349,6 +404,7 @@ impl UiState {
                 self.sidebar.set_open(prefs.sidebar_open);
                 self.inspector.set_open(prefs.inspector_open);
                 self.want_project = prefs.last_project.clone();
+                self.welcomed = prefs.welcomed;
                 self.saved_prefs = Some(prefs);
             }
             UiEvent::Projects { active, archived } => {
@@ -356,6 +412,10 @@ impl UiState {
                 self.archived = archived;
                 for p in &self.projects {
                     self.views.entry(p.slug.clone()).or_default();
+                }
+                // Projects that were already here are not a first project.
+                if !self.creating && !self.projects.is_empty() {
+                    self.welcomed = true;
                 }
                 if self.current.as_ref().is_some_and(|c| !self.projects.iter().any(|p| &p.slug == c)) {
                     self.current = None;
@@ -379,6 +439,13 @@ impl UiState {
                 }
             }
             UiEvent::ProjectOpened { slug } => {
+                // The first project ever created here: its name materialises in dither, once.
+                if std::mem::take(&mut self.creating) && !self.welcomed {
+                    self.welcomed = true;
+                    if !self.reduced_motion.get() {
+                        self.materialize = Some((slug.clone(), self.clock));
+                    }
+                }
                 if self.current.as_deref() != Some(slug.as_str()) {
                     self.current = Some(slug);
                     self.open_thread = None;
@@ -408,7 +475,32 @@ impl UiState {
                 v.stream = stream;
                 v.stuck = stuck;
             }
-            UiEvent::Threads { slug, threads } => self.views.entry(slug).or_default().threads = threads,
+            UiEvent::Threads { slug, threads } => {
+                let clock = self.clock;
+                let v = self.views.entry(slug.clone()).or_default();
+                // A turn that just completed is a moment worth naming on the strip.
+                let mut done = Vec::new();
+                for t in &threads {
+                    let was_working = v.threads.iter().any(|old| old.id == t.id && old.state == ThreadState::Working);
+                    let text = match t.state {
+                        ThreadState::ReadyForReview => "finished: ready for review",
+                        ThreadState::Idle if t.reason.is_empty() => "finished",
+                        _ => continue,
+                    };
+                    if was_working {
+                        done.push(StripNote { slug: slug.clone(), tid: t.id.clone(), text: text.to_owned(), tone: crate::strip::Tone::Good, finished: true, at: clock, until: clock + crate::strip::FINISHED_SECS });
+                    }
+                }
+                v.threads = threads;
+                for n in done {
+                    self.note(n);
+                }
+            }
+            UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
+            UiEvent::CoordOutcome { slug, text } => {
+                let until = self.clock + crate::strip::OUTCOME_SECS;
+                self.views.entry(slug).or_default().outcome = Some((text, until));
+            }
             UiEvent::Transcript { slug, tid, items } => {
                 self.views.entry(slug).or_default().transcripts.insert(tid, items);
             }

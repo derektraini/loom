@@ -72,6 +72,7 @@ impl Hub {
                 }
             }
             self.run_schedules(slug, now);
+            self.emit_activity(slug);
         }
         // Hourly: resolve threads idle for a week.
         if now - self.last_sweep >= 3600 {
@@ -81,6 +82,26 @@ impl Hub {
             }
         }
         self.start_queued();
+    }
+
+    /// Tell the UI which threads have a turn in flight and what each is doing, when that changed.
+    /// The last-event time alone is refreshed at most every five seconds.
+    pub(crate) fn emit_activity(&mut self, slug: &str) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        let mut items: Vec<crate::activity::ThreadActivity> = p
+            .live
+            .iter()
+            .filter(|(_, l)| l.in_turn && l.session.is_some())
+            .map(|(tid, l)| crate::activity::ThreadActivity { tid: tid.clone(), action: l.action.clone(), action_since: l.action_since, turn_started: l.turn_started, last_event: l.last_event, queued: 0 })
+            .collect();
+        items.sort_by(|a, b| a.tid.cmp(&b.tid));
+        let same = items.len() == p.activity_sent.len()
+            && items.iter().zip(&p.activity_sent).all(|(a, b)| a.tid == b.tid && a.action == b.action && a.action_since == b.action_since && a.turn_started == b.turn_started && a.queued == b.queued && a.last_event - b.last_event < 5);
+        if same {
+            return;
+        }
+        p.activity_sent = items.clone();
+        self.emit(UiEvent::Activity { slug: slug.to_owned(), items });
     }
 
     pub(crate) fn continue_after_limit(&mut self, slug: &str, tid: &str) {

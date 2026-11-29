@@ -25,6 +25,13 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("paused", paused),
     ("cli-missing", cli_missing),
     ("route-choice", route_choice),
+    // The activity strip in each of its states.
+    ("strip-quiet", strip_quiet),
+    ("strip-thinking", strip_thinking),
+    ("strip-tool", strip_tool),
+    ("strip-waiting", strip_waiting),
+    ("strip-parked", strip_parked),
+    ("strip-finished", strip_finished),
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -92,6 +99,7 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
         allowed_tools: Vec::new(),
         prepared: true,
         limit_continued: false,
+        limit_park: None,
     }
 }
 
@@ -189,8 +197,80 @@ fn base(s: &mut UiState) {
             TranscriptItem { status: "needs_input".into(), ..item(3, "report", "Collected every payment error string.\n\n**Question:** Which locale list should I use: the 12 launch locales or all 31?") },
         ],
     );
+    // The one working thread is mid-turn, in a tool.
+    v.activity = vec![act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4)];
     s.views.insert(slug, v);
     s.views.insert("billing-audit".into(), ProjectView::default());
+    settle_field(s);
+}
+
+fn act(tid: &str, action: &str, running: i64, on_action: i64) -> loom_core::activity::ThreadActivity {
+    loom_core::activity::ThreadActivity { tid: tid.into(), action: action.into(), action_since: NOW - on_action, turn_started: NOW - running, last_event: NOW - 1, queued: 0 }
+}
+
+/// A fixture has no frames to ease through: put the dither field at rest in its state's mode.
+fn settle_field(s: &mut UiState) {
+    s.field = crate::dither::Field::at(crate::strip::model(s).mode);
+}
+
+/// The demo project with every thread at rest: the strip's starting point for its own scenes.
+fn strip_base(s: &mut UiState) {
+    base(s);
+    let v = s.view_mut().unwrap();
+    for t in &mut v.threads {
+        if !matches!(t.state, ThreadState::Resolved | ThreadState::ReadyForReview) {
+            t.state = ThreadState::Idle;
+            t.reason.clear();
+        }
+    }
+    v.activity.clear();
+}
+
+fn strip_quiet(s: &mut UiState) {
+    strip_base(s);
+    settle_field(s);
+}
+
+fn strip_thinking(s: &mut UiState) {
+    strip_base(s);
+    let v = s.view_mut().unwrap();
+    v.conv.push(conv(8, "user", "Can you also check why the cart badge count lags behind?"));
+    v.busy = true;
+    settle_field(s);
+}
+
+fn strip_tool(s: &mut UiState) {
+    strip_base(s);
+    let v = s.view_mut().unwrap();
+    v.threads[1].state = ThreadState::Working;
+    v.threads[3].state = ThreadState::Queued;
+    v.threads[3].reason = "Waiting for a free worker slot".into();
+    v.activity = vec![act("t-0002", "running pnpm vitest run cart", 134, 21)];
+    settle_field(s);
+}
+
+fn strip_waiting(s: &mut UiState) {
+    permission(s);
+    s.open_thread = None;
+    let v = s.view_mut().unwrap();
+    v.activity.clear();
+    settle_field(s);
+}
+
+fn strip_parked(s: &mut UiState) {
+    strip_base(s);
+    let v = s.view_mut().unwrap();
+    v.threads[1].state = ThreadState::WaitingOnYou;
+    v.threads[1].reason = "Parked on the usage limit".into();
+    v.threads[1].limit_park = Some(LimitPark { since: NOW - 4_500, resets_at: Some(NOW + 2_700), auto: true });
+    v.threads[1].limit_resets_at = Some(NOW + 2_700);
+    settle_field(s);
+}
+
+fn strip_finished(s: &mut UiState) {
+    strip_base(s);
+    s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "finished: ready for review".into(), tone: crate::strip::Tone::Good, finished: true, at: 0.0, until: 1.0e9 });
+    settle_field(s);
 }
 
 fn empty(s: &mut UiState) {
@@ -259,6 +339,8 @@ fn permission(s: &mut UiState) {
             TranscriptItem { tool: "Bash".into(), id: "req-1".into(), status: "open".into(), detail: "Install the Apple Pay JS type definitions\npnpm add -D @types/applepayjs".into(), ..item(4, "permission", "") },
         ],
     );
+    v.activity.clear();
+    settle_field(s);
 }
 
 fn context(s: &mut UiState) {

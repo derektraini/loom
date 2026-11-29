@@ -1,6 +1,7 @@
 //! Loom's core: model, store, coordinator, memory, library, usage, git and the hub actor.
 //! No UI dependency; `loom-app` and `loomctl` both drive it.
 
+pub mod activity;
 pub mod coordinator;
 pub mod git;
 pub mod hub;

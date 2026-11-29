@@ -4,8 +4,10 @@
 //! in `docs/keys.md`.
 
 pub mod bridge;
+pub mod dither;
 pub mod scenes;
 pub mod state;
+pub mod strip;
 pub mod theme;
 pub mod view;
 
@@ -20,6 +22,12 @@ fn init() -> UiState {
 }
 
 fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Any input skips the launch mark (and that is all the key does).
+    if s.launch.take().is_some() {
+        return true;
+    }
+    // Keyboard-initiated actions never animate.
+    tx.instant();
     if rune_kit::shell::is_sidebar_toggle(ev) {
         s.sidebar.toggle();
         return true;
@@ -68,7 +76,11 @@ pub fn run() {
         println!("notifications available: {}", rune_notify::available());
         return;
     }
-    let app = app();
+    // A real window plays the launch mark; headless captures and `--scene` runs do not.
+    if rune::tooling::headless_run().is_none() && !std::env::args().any(|a| a == "--scene") {
+        bridge::LAUNCH_MARK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let app = app().on_window(|w| bridge::WINDOW.with(|slot| *slot.borrow_mut() = Some(w.clone())));
     // Clicking a notification brings Loom forward on the project it was about.
     let handle = app.handle();
     rune_notify::on_click(move |click| {

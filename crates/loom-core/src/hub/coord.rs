@@ -388,7 +388,10 @@ impl Hub {
                     return format!("downgraded to suggestion: {why}");
                 }
                 match self.start_thread(slug, title, prompt, repo.as_deref(), base.as_deref(), kind.as_deref(), provider.as_deref(), model.as_deref(), effort.as_deref(), "coordinator") {
-                    Some(tid) => format!("started {tid}"),
+                    Some(tid) => {
+                        self.emit(UiEvent::CoordOutcome { slug: slug.to_owned(), text: format!("Coordinator sent '{}' to a new thread", clip(title.trim(), 48)) });
+                        format!("started {tid}")
+                    }
                     None => "refused".into(),
                 }
             }
@@ -397,7 +400,9 @@ impl Hub {
                     self.note(slug, format!("The coordinator tried to message `{thread}`, which does not exist."));
                     return "unknown thread".into();
                 }
+                let title = p.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
                 self.send_to_thread(slug, thread, message);
+                self.emit(UiEvent::CoordOutcome { slug: slug.to_owned(), text: format!("Coordinator sent a follow-up to '{}'", clip(&title, 48)) });
                 format!("sent to {thread}")
             }
             Action::SuggestThreads { items } => {

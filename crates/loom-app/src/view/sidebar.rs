@@ -26,8 +26,12 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
         let v = s.views.get(&p.slug);
         let working = v.is_some_and(|v| v.busy || v.threads.iter().any(|t| t.state == ThreadState::Working));
         let waiting = v.is_some_and(|v| v.threads.iter().any(|t| t.state == ThreadState::WaitingOnYou));
+        let running = v.map(|v| v.threads.iter().filter(|t| t.state == ThreadState::Working).count()).unwrap_or(0);
         let subtitle = match p.status {
             ProjectStatus::Paused => "Paused".to_owned(),
+            // The busy mark is never left to speak for itself: the row says what is busy.
+            _ if working && !waiting && running > 0 => format!("{running} thread{} working", if running == 1 { "" } else { "s" }),
+            _ if working && !waiting => "Coordinator is thinking…".to_owned(),
             _ if !p.goal.is_empty() => clip(&p.goal, 48),
             _ => match v.map(|v| v.threads.iter().filter(|t| t.state != ThreadState::Resolved).count()).unwrap_or(0) {
                 0 => "No open threads".to_owned(),
@@ -35,11 +39,16 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
                 n => format!("{n} open threads"),
             },
         };
-        let mut row = SidebarRow::new(p.name.clone()).height(44.0).subtitle(subtitle).selected(s.current.as_deref() == Some(p.slug.as_str())).on_select(move |s: &mut UiState, _| s.select_project(&slug));
+        let mut row = SidebarRow::new(p.name.clone()).height(44.0).subtitle(subtitle).selected(s.current.as_deref() == Some(p.slug.as_str())).on_select(move |s: &mut UiState, tx| {
+            // Switching projects (and with it threads) never animates.
+            tx.instant();
+            s.select_project(&slug)
+        });
         if waiting {
             row = row.status(RowStatus::Attention);
         } else if working {
-            row = row.status(RowStatus::Busy);
+            // Busy is drawn in the app's own dither language, beside the words in the subtitle.
+            row = row.status(RowStatus::Other(crate::dither::field(super::thread::live_frame(s), k.c.text_muted, k.c.text_accent).size(20.0, 8.0).a11y_hidden()));
         } else if v.is_some_and(|v| v.attention) {
             row = row.status(RowStatus::Unread);
         }

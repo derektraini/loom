@@ -1,6 +1,6 @@
 # Loom status
 
-Overnight hillclimb build. One row per milestone; evidence is in `evidence/<milestone>/`
+Phase 1 (m0-m10) was the overnight hillclimb build; phase 2 (p1-p5, below the first table) is the Tier 1 follow-up. One row per milestone; evidence is in `evidence/<milestone>/`
 (`verify.json`, `scorecard.md`, `logs/`, `scenes/`). States: DONE (verify green), BLOCKED, DEFERRED.
 
 | Milestone | State | Evidence | Notes |
@@ -22,6 +22,35 @@ Counts in each row are cumulative at the time that milestone was tagged; checks 
 with real-CLI checks: PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3) and [REPORT.md](REPORT.md).
 Not passing: `M7.limit-real` BLOCKED, `M7.project-icon` DEFERRED, `M9.notify-delivery` DEFERRED,
 `M10.import-session` DEFERRED, each with its cause in the scorecard.
+
+## Phase 2: Tier 1 (branch `phase2/tier1`)
+
+The five Tier 1 items from the competitive analysis, as a ladder P1-P5 on top of m10. Worktree:
+`~/Developer/Worktrees/loom/phase2-tier1`. Evidence is in `evidence/p<N>/` (same shape as
+phase 1) and `evidence/phase2/windowed/` (screenshots of the real window). Merging this branch
+into `main` is Derek's call; nothing here touches `main`.
+
+| Milestone | State | Evidence | Notes |
+|---|---|---|---|
+| P1 Activity strip + dither field | DONE | [scorecard](evidence/p1/scorecard.md) · [scenes](evidence/p1/scenes/) | P1 checks: PASS 17 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 128 · FAIL 0 · BLOCKED 1 · DEFERRED 3. Activity strip, dither field, launch and first-project moments, approvals above the composer, motion tokens. |
+| P2 Usage-limit park and resume + limits strip | PENDING | | |
+| P3 Composer send modes | PENDING | | |
+| P4 Per-turn checkpoints + revert | PENDING | | |
+| P5 Diff line annotation | PENDING | | |
+
+### Phase 2: decisions taken without blocking (the brief's defaults, or mine where it was silent)
+
+1. **The strip is app-wide, not per project.** It names the current project's coordinator and threads first, then other projects' (suffixed with the project name), because the two worker slots are shared across the app and "is Loom doing anything?" is an app-level question.
+2. **A thread parked on a limit that Loom will resume itself is not counted as "waiting on you"** (it has its own chip and the field's countdown). A park with manual resume only is counted, and says so.
+3. **Continuous dither motion is drawn by re-running the view at 30 fps while the field is moving** (Rune has no per-frame canvas hook). A quiet, waiting or parked field asks for no frames; the window still draws nothing at rest.
+4. **Kit overlays, controls and pane disclosure use zero-bounce springs at the token durations** (160 / 120 / 240 ms). Rune's kit types those three slots as springs, so they are ease-out in shape but not the literal `cubic-bezier(0.23, 1, 0.32, 1)`. Everything Loom draws itself (strip segments, cards, approvals, suggestion rows, press feedback) uses the exact curves from `theme::motion`.
+5. **The sidebar's busy mark is the dither field too**, and the row's subtitle says what is busy ("1 thread working", "Coordinator is thinking…"). The kit spinner is no longer used anywhere; `scripts/check_no_glyph_visuals.py` keeps it that way.
+6. **The first-project moment is remembered in `state.json` (`welcomed`)**, and an install that already has projects counts as welcomed: it plays for the first project ever created on this Mac, once.
+7. **The fake CLI gained `run_ms` on tool steps** so a running tool can be observed by a test.
+
+### Phase 2: decisions for Derek
+
+(Numbered as they come up; none of them blocks the ladder.)
 
 ## On first launch (things only Derek can do)
 
@@ -50,9 +79,9 @@ All twelve are answered in [SPIKES.md](SPIKES.md) (S1–S5 Rune, S6–S10 claude
 
 ## Decisions for Derek
 
-1. **Default permission mode for threads.** It is `auto`, the plan's default. In spike S6 the CLI's own classifier, in `auto`, ran an `rm -rf` on a directory outside the working directory without asking (a scratch directory made for the test, on haiku). Loom cannot make `auto` ask. Options: keep `auto` (least friction), or default new projects to `acceptEdits` (file edits pass, commands ask in the thread). The setting is per project in Settings > General either way.
-2. **pi on PATH.** pi is not installed globally on this Mac. For the build it is installed repo-local at `.tools/pi` and the real smoke uses it through `LOOM_PI_BIN`. The app shows "pi · not installed" until pi is on PATH or `pi_bin` is set in `~/Library/Application Support/Loom/config.json`. Install it globally, or point the config at a copy you choose?
-3. **Keep the in-app merge button?** It only runs in a clean checkout on the base branch and aborts on conflict, but it does write a merge commit into your real repository when you click it. The alternative is copy-command only.
-4. **Hosted inference is the reading of "local" used here** (amendment A6): everything Loom owns stays on this Mac, and prompts go to the model provider through your own signed-in `claude` / `pi`. The New project dialog and Settings say so. Confirm that is what you want.
-5. **The app name, bundle id and icon** are "Loom", `dev.loom.app` and a generated letter-mark (`scripts/make_icon.py`). Say if you want different ones; each is one line to change.
-6. **Default models.** New projects default to opus/low for the coordinator and opus/medium for threads (the Projects defaults). All real-CLI checks ran on haiku at low effort. Change the defaults in `config.json` if opus everywhere is more than you want to spend.
+1. **Default permission mode for threads. DECIDED 2026-11-29 (Derek): keep auto as the default.** It is `auto`, the plan's default. In spike S6 the CLI's own classifier, in `auto`, ran an `rm -rf` on a directory outside the working directory without asking (a scratch directory made for the test, on haiku). Loom cannot make `auto` ask. Options: keep `auto` (least friction), or default new projects to `acceptEdits` (file edits pass, commands ask in the thread). The setting is per project in Settings > General either way.
+2. **pi on PATH. DECIDED 2026-11-29 (Derek): install it globally. Muse installed pi 1.7.0 globally the same day and verified it answers RPC and is signed in.** pi is not installed globally on this Mac. For the build it is installed repo-local at `.tools/pi` and the real smoke uses it through `LOOM_PI_BIN`. The app shows "pi · not installed" until pi is on PATH or `pi_bin` is set in `~/Library/Application Support/Loom/config.json`. Install it globally, or point the config at a copy you choose?
+3. **Keep the in-app merge button? DECIDED 2026-11-29 (Derek): keep.** It only runs in a clean checkout on the base branch and aborts on conflict, but it does write a merge commit into your real repository when you click it. The alternative is copy-command only.
+4. **Hosted inference is the reading of "local" used here. DECIDED 2026-11-29 (Derek): confirmed.** (amendment A6): everything Loom owns stays on this Mac, and prompts go to the model provider through your own signed-in `claude` / `pi`. The New project dialog and Settings say so. Confirm that is what you want.
+5. **The app name, bundle id and icon. DECIDED 2026-11-29 (Derek): loves them, keep.** are "Loom", `dev.loom.app` and a generated letter-mark (`scripts/make_icon.py`). Say if you want different ones; each is one line to change.
+6. **Default models. DECIDED 2026-11-29 (Derek): fine for now, and users can select. Verified: Settings > General has model pickers for the coordinator and for threads, custom model ids included.** New projects default to opus/low for the coordinator and opus/medium for threads (the Projects defaults). All real-CLI checks ran on haiku at low effort. Change the defaults in `config.json` if opus everywhere is more than you want to spend.

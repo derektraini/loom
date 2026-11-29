@@ -41,10 +41,11 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
     let now = s.now();
     let mut list = col().key("overview-threads").w_full().px(12.0).pb(16.0).gap(14.0);
     if v.threads.is_empty() {
-        return col().w_full().grow(1.0).center().padding(24.0).gap(6.0).key("overview-empty").child(text("No threads yet").font(k.ty.ui_medium).color(k.c.text_base)).child(
+        return col().w_full().grow(1.0).center().padding(24.0).gap(6.0).key("overview-empty").child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text("No threads yet").font(k.ty.ui_medium).color(k.c.text_base)).child(
             text("Describe work in the conversation and it is handed to a thread. Each thread is its own session, with its own branch for code.").font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center),
         );
     }
+    let mut shown = 0;
     for (group, label) in GROUPS {
         let mut members: Vec<&ThreadMeta> = v.threads.iter().filter(|t| t.state.group() == group).collect();
         if members.is_empty() {
@@ -58,7 +59,9 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
         for t in members {
             g = g.child(thread_row(s, k, t, now));
         }
-        list = list.child(g);
+        // Groups arrive a beat apart when the pane is opened by hand (hub updates land at once).
+        list = list.child(theme::motion::appear(g, theme::motion::CARD).enter_delay(theme::motion::stagger(shown)));
+        shown += 1;
     }
     k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
 }
@@ -81,6 +84,11 @@ fn thread_row(_s: &UiState, k: &Kit, t: &ThreadMeta, now: i64) -> El {
     }
     head = head.child(theme::faint(k, theme::age(now, t.updated)));
     k.interactive(col().w_full().px(10.0).py(8.0).gap(3.0).radius(k.radius.md).role("button").label(format!("{}, {}", t.title, t.state.label())).focusable(true).child(head).child(text(clip(&sub, 110)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate()))
-        .on_press(move |s: &mut UiState| s.open_thread(&tid))
+        .press_scale(theme::motion::PRESS_SCALE)
+        .on_press_tx(move |s: &mut UiState, tx: &mut rune::Tx| {
+            // Thread switching never animates.
+            tx.instant();
+            s.open_thread(&tid);
+        })
         .key(format!("thread:{}", t.id))
 }

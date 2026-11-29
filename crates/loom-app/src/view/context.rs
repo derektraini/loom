@@ -31,7 +31,7 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                 }
             })
         })
-        .build(k)
+        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key("context-add");
     let add_folder = Button::new("Add folder")
         .variant(ButtonVariant::Outline)
@@ -44,13 +44,13 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                 }
             })
         })
-        .build(k)
+        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key("context-add-folder");
     let head = row().w_full().px(12.0).pb(8.0).gap(6.0).center_y().child(theme::faint(k, format!("{} item{}", v.library.len(), if v.library.len() == 1 { "" } else { "s" }))).child(spacer()).child(add_files).child(add_folder);
 
     let lib_dir = s.current.as_ref().map(|slug| s.home.join("projects").join(slug).join("library")).unwrap_or_default();
     let body = if v.library.is_empty() {
-        col().key("context-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(text("No context yet").font(k.ty.ui_medium).color(k.c.text_base)).child(
+        col().key("context-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text("No context yet").font(k.ty.ui_medium).color(k.c.text_base)).child(
             text("Add files or folders every thread should be able to read. Files threads produce show up here too. Drop files anywhere on this pane.").font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center),
         )
     } else {
@@ -92,14 +92,14 @@ fn item(k: &Kit, it: &LibItem, abs: PathBuf, slug: String) -> El {
                 s.toast("Could not open the file.");
             }
         })
-        .build(k)
+        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key(format!("context-open:{}", it.id)))
         .child(IconButton::new(&rune_kit::glyphs::FOLDER).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Reveal {name} in Finder")).help("Reveal in Finder").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
             if tx.reveal_path(&reveal_path).is_err() {
                 s.toast("Could not reveal the file.");
             }
         })
-        .build(k)
+        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key(format!("context-reveal:{}", it.id)))
-        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Remove {name}")).help("Remove from library").on_press(move |s: &mut UiState| s.send(Command::RemoveLibrary { slug: slug.clone(), id: id.clone() })).build(k).key(format!("context-remove:{}", it.id)))
+        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Remove {name}")).help("Remove from library").on_press(move |s: &mut UiState| s.send(Command::RemoveLibrary { slug: slug.clone(), id: id.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("context-remove:{}", it.id)))
 }

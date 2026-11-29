@@ -142,6 +142,10 @@ pub enum UiEvent {
     Notify { slug: String, kind: &'static str, title: String, body: String },
     /// Something needs attention while the Overview may be closed (the dot).
     Attention { slug: String },
+    /// Every thread of the project with a turn in flight and what it is doing (replaces the list).
+    Activity { slug: String, items: Vec<crate::activity::ThreadActivity> },
+    /// What the coordinator just did, as one sentence for the activity strip.
+    CoordOutcome { slug: String, text: String },
 }
 
 pub(crate) enum HubMsg {
@@ -243,9 +247,22 @@ pub(crate) struct Live {
     pub pending_turns: u32,
     /// When the last turn ended with turns still owed (a bounded wait for the next to start).
     pub gap_since: Option<Instant>,
+    /// The current action in plain words, when it became current, when the turn started and when
+    /// the last event of any kind arrived (unix seconds): the activity strip's source.
+    pub action: String,
+    pub action_since: i64,
+    pub turn_started: i64,
+    pub last_event: i64,
 }
 
 impl Live {
+    /// Name the current action; the time only moves when the words change.
+    pub fn set_action(&mut self, action: &str, now: i64) {
+        if self.action != action {
+            self.action = action.to_owned();
+            self.action_since = now;
+        }
+    }
     /// Does this thread occupy one of the worker slots?
     pub fn holds_slot(&self) -> bool {
         self.in_turn || self.preparing || self.pending_turns > 0
@@ -316,6 +333,8 @@ pub(crate) struct Proj {
     /// A memory-tidying one-shot is running (at most one at a time).
     pub curating: bool,
     pub last_curated: i64,
+    /// The activity list last handed to the UI.
+    pub activity_sent: Vec<crate::activity::ThreadActivity>,
 }
 
 pub(crate) struct Hub {
@@ -455,6 +474,7 @@ impl Hub {
             stuck: None,
             curating: false,
             last_curated: 0,
+            activity_sent: Vec::new(),
         };
         self.projects.insert(slug.to_owned(), proj);
         self.recover_project(slug);

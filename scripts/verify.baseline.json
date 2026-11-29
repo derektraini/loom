@@ -109,5 +109,22 @@
  "M9.scene.scheduled",
  "M9.schedule",
  "M9.strip",
- "M9.visual"
+ "M9.visual",
+ "P1.activity-phrases",
+ "P1.activity-stream",
+ "P1.dither-field",
+ "P1.motion-tokens",
+ "P1.no-text-glyph-visuals",
+ "P1.real.R11",
+ "P1.scene.strip-finished",
+ "P1.scene.strip-parked",
+ "P1.scene.strip-quiet",
+ "P1.scene.strip-thinking",
+ "P1.scene.strip-tool",
+ "P1.scene.strip-waiting",
+ "P1.strip-model",
+ "P1.ui-first-project",
+ "P1.ui-launch",
+ "P1.ui-strip",
+ "P1.windowed"
 ]

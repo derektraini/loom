@@ -24,12 +24,41 @@ impl Boot {
     pub fn from_env() -> Boot {
         // A headless capture (`--snap`, `--tree`) renders fixture scenes unless asked to go live.
         let headless = rune::tooling::headless_run().is_some();
-        Boot { home: None, providers: None, hub: !headless || std::env::var("LOOM_LIVE").is_ok() }
+        // So does `--scene NAME` in a real window: the scene is the whole state, and a hub would
+        // replace it with whatever is on disk.
+        let scene = std::env::args().any(|a| a == "--scene");
+        Boot { home: None, providers: None, hub: !(headless || scene) || std::env::var("LOOM_LIVE").is_ok() }
     }
+}
+
+/// Set by `run()` for a real window: play the launch letter-mark. Tests and headless captures
+/// never set it, so nothing sits over the window while they click.
+pub static LAUNCH_MARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// The window, for the Dock badge. Set from `App::on_window` on the UI thread.
+    pub static WINDOW: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Mirror the strip's "waiting on you" count on the Dock icon.
+fn set_badge(count: u32) {
+    WINDOW.with(|w| {
+        if let Some(w) = w.borrow().as_ref() {
+            let label = match count {
+                0 => String::new(),
+                1 => "1 thing is waiting on you".to_owned(),
+                n => format!("{n} things are waiting on you"),
+            };
+            w.set_taskbar(rune::Taskbar::new().badge(count, label));
+        }
+    });
 }
 
 pub fn initial_state(boot: Boot) -> UiState {
     let mut s = UiState::blank();
+    if LAUNCH_MARK.load(std::sync::atomic::Ordering::Relaxed) {
+        s.launch = Some(0.0);
+    }
     if !boot.hub {
         s.fixture = true;
         s.probed = true;
@@ -73,6 +102,7 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     if let Some(next) = s.toasts.iter().map(|t| t.due).reduce(f64::min) {
         tx.wake_at(next);
     }
+    changed |= strip_tick(s, clock, clock - before_clock, tx);
     // Remember layout and the open project, at most once a second and never mid-drag.
     if !s.fixture && s.hub.is_some() && s.probed && clock - s.prefs_saved_at >= 1.0 && !s.sidebar.is_resizing() && !s.inspector.is_resizing() {
         let prefs = s.prefs();
@@ -92,6 +122,84 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
         if clock <= 9.0 {
             tx.wake_at(clock + 1.0);
         }
+    }
+    changed
+}
+
+/// Everything the activity strip needs from a frame: expire its moments, notice a change of
+/// state (which animates in), advance the dither field, keep elapsed times ticking, and mirror
+/// the waiting count on the Dock. Returns whether the view must redraw.
+fn strip_tick(s: &mut UiState, clock: f64, dt: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    // The launch mark and the first-project moment are timed; any input ends the launch early.
+    if let Some(start) = s.launch {
+        if clock - start >= crate::theme::motion::LAUNCH || s.reduced_motion.get() {
+            s.launch = None;
+        } else {
+            tx.wake_at(clock + 1.0 / 60.0);
+        }
+        changed = true;
+    }
+    if let Some((_, start)) = &s.materialize {
+        if clock - start >= crate::theme::motion::MATERIALIZE {
+            s.materialize = None;
+        } else {
+            tx.wake_at(clock + 1.0 / 60.0);
+        }
+        changed = true;
+    }
+    let notes = s.notes.len();
+    s.notes.retain(|n| n.until > clock);
+    changed |= s.notes.len() != notes;
+    for v in s.views.values_mut() {
+        if v.outcome.as_ref().is_some_and(|(_, until)| *until <= clock) {
+            v.outcome = None;
+            changed = true;
+        }
+    }
+    let m = crate::strip::model(s);
+    // What the strip says, without the parts that only count time: a change here is a change of
+    // state and gets the standard entrance; a tick of the clock does not.
+    let said: Vec<String> = m.waiting.iter().map(|w| w.text.clone()).chain(m.coordinator.iter().cloned()).chain(m.chips.iter().map(|c| format!("{}/{}", c.tid, if c.elapsed.is_some() || c.text.starts_with("parked") { "live" } else { c.text.as_str() }))).collect();
+    if said != s.strip_said {
+        if !s.strip_said.is_empty() || !m.quiet() {
+            tx.animated();
+        }
+        s.strip_said = said;
+        changed = true;
+    }
+    // The dither field: one continuous value set, eased, retargeted every frame.
+    if s.fixture || s.reduced_motion.get() {
+        if s.field.mode() != m.mode {
+            s.field = crate::dither::Field::at(m.mode);
+            changed = true;
+        }
+    } else {
+        s.field.retarget(m.mode);
+        if s.field.step(dt as f32) {
+            changed = true;
+            tx.wake_at(clock + 1.0 / 30.0);
+        }
+    }
+    // Elapsed times and countdowns move once a second, and timed moments end on time.
+    let timed = m.chips.iter().any(|c| c.elapsed.is_some() || c.text.starts_with("parked"));
+    if timed && !s.fixture {
+        // Redraw only when a visible number changed.
+        let shown = m.sentences().join("|");
+        if shown != s.strip_shown {
+            s.strip_shown = shown;
+            changed = true;
+        }
+        tx.wake_at(clock + 0.5);
+    }
+    let next = s.notes.iter().flat_map(|n| [n.until, n.at + crate::strip::FINISHED_BAND_SECS]).chain(s.views.values().filter_map(|v| v.outcome.as_ref().map(|(_, u)| *u))).filter(|t| *t > clock && *t < clock + 3600.0).reduce(f64::min);
+    if let Some(next) = next {
+        tx.wake_at(next + 0.01);
+    }
+    let count = m.waiting.as_ref().map_or(0, |w| w.count as u32);
+    if count != s.badge {
+        s.badge = count;
+        set_badge(count);
     }
     changed
 }

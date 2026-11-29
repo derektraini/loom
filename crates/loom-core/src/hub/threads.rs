@@ -198,6 +198,7 @@ impl Hub {
             // Running directly in the repository (worktree off) needs no preparation.
             prepared: repo_meta.as_ref().is_some_and(|r| !r.use_worktree),
             limit_continued: false,
+            limit_park: None,
         };
         let _ = std::fs::create_dir_all(dir.join("outbox"));
         let _ = std::fs::create_dir_all(dir.join("reports"));
@@ -344,6 +345,7 @@ impl Hub {
 
     /// Deliver every pending message for a thread, spawning (or resuming) its process if needed.
     fn flush_outbox(&mut self, slug: &str, tid: &str) {
+        let now = self.now();
         loop {
             let Some((n, text)) = self.rt(slug, tid).and_then(|rt| rt.outbox.pop_front()) else { break };
             if let Err(e) = self.ensure_session(slug, tid) {
@@ -386,6 +388,11 @@ impl Hub {
                         live.pending_turns += 1;
                     }
                     live.gap_since = None;
+                    if !mid_turn {
+                        live.turn_started = now;
+                        live.set_action(crate::activity::STARTING, now);
+                    }
+                    live.last_event = now;
                     live.in_turn = true;
                     live.idle_since = None;
                     // A message steered in while a permission prompt is open does not answer it:
@@ -584,6 +591,17 @@ impl Hub {
 
     pub(crate) fn on_agent(&mut self, slug: &str, tid: &str, run: u64, ev: AgentEvent) {
         let now = self.now();
+        // What the thread is doing, for the activity strip: named from the real event, and
+        // handed to the UI at once when the words change (the ticker covers everything else).
+        let renamed = {
+            let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)).filter(|l| l.run == run && l.session.is_some()) else { return };
+            let before = live.action.clone();
+            Self::name_action(live, &ev, now);
+            live.action != before && live.in_turn
+        };
+        if renamed {
+            self.emit_activity(slug);
+        }
         let Some(p) = self.projects.get_mut(slug) else { return };
         // Run fencing: only the thread's current process may change its state.
         let Some(live) = p.live.get_mut(tid).filter(|l| l.run == run && l.session.is_some()) else { return };
@@ -730,6 +748,23 @@ impl Hub {
         }
     }
 
+    fn name_action(live: &mut Live, ev: &AgentEvent, now: i64) {
+        live.last_event = now;
+        match ev {
+            AgentEvent::TurnStarted => {
+                if live.turn_started == 0 || !live.in_turn {
+                    live.turn_started = now;
+                }
+                live.set_action(crate::activity::STARTING, now);
+            }
+            AgentEvent::TextDelta { .. } => live.set_action(crate::activity::WRITING, now),
+            AgentEvent::ThinkingDelta { .. } | AgentEvent::ToolFinished { .. } => live.set_action(crate::activity::THINKING, now),
+            AgentEvent::ToolStarted { name, input, .. } => live.set_action(&crate::activity::tool_phrase(name, input), now),
+            AgentEvent::PermissionRequested { tool, .. } if tool != "AskUserQuestion" => live.set_action(&crate::activity::permission_phrase(tool), now),
+            _ => {}
+        }
+    }
+
     pub(crate) fn flush_thread_stream(&mut self, slug: &str, tid: &str) {
         let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { return };
         if !live.stream_dirty {
@@ -872,7 +907,7 @@ impl Hub {
 }
 
 fn new_live(run: u64) -> Live {
-    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None }
+    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None, action: String::new(), action_since: 0, turn_started: 0, last_event: 0 }
 }
 
 /// claude runs a message that arrives mid-turn as a separate turn afterwards (one more

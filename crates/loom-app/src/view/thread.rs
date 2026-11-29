@@ -6,7 +6,7 @@ use crate::theme;
 use loom_core::hub::{Command, PermChoice};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem, Spinner, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem, TextArea};
 
 pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let (Some(t), Some(v), Some(p)) = (s.thread(tid), s.view(), s.project()) else { return col() };
@@ -14,13 +14,18 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let ink = theme::state_color(k, t.state);
     let working = t.state == ThreadState::Working;
 
-    let back = IconButton::new(&theme::BACK).variant(IconButtonVariant::GhostMuted).label("Back to threads").on_press(|s: &mut UiState| s.open_thread = None).build(k).key("thread-back");
+    let back = IconButton::new(&theme::BACK).variant(IconButtonVariant::GhostMuted).label("Back to threads").on_press_tx(|s: &mut UiState, tx: &mut Tx| {
+        tx.instant();
+        s.open_thread = None;
+    })
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+    .key("thread-back");
     let menu_key = format!("thread-menu:{tid}");
     let trigger = IconButton::new(&theme::DOTS).variant(IconButtonVariant::GhostMuted).label("Thread actions").expanded(s.open_menu.as_deref() == Some(menu_key.as_str())).on_press({
         let mk = menu_key.clone();
         move |s: &mut UiState| s.open_menu = if s.open_menu.as_deref() == Some(mk.as_str()) { None } else { Some(mk.clone()) }
     })
-    .build(k)
+    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("thread-menu");
     let mut menu = Menu::new("thread-menu-list").label("Thread actions").trigger(trigger).open(s.open_menu.as_deref() == Some(menu_key.as_str())).on_close(|s: &mut UiState| s.open_menu = None);
     if t.state == ThreadState::Resolved {
@@ -69,7 +74,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let mut head = row().w_full().px(8.0).pt(10.0).pb(6.0).gap(4.0).center_y().child(back).child(text(t.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate().grow(1.0).shrink());
     if working {
         let (sl, th) = (slug.clone(), tid.to_owned());
-        head = head.child(Button::new("Stop").variant(ButtonVariant::Outline).control_size(ControlSize::Small).icon(&theme::STOP).on_press(move |s: &mut UiState| s.send(Command::StopThread { slug: sl.clone(), tid: th.clone() })).build(k).key("thread-stop"));
+        head = head.child(Button::new("Stop").variant(ButtonVariant::Outline).control_size(ControlSize::Small).icon(&theme::STOP).on_press(move |s: &mut UiState| s.send(Command::StopThread { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-stop"));
     }
     head = head.child(menu);
 
@@ -94,7 +99,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
                     s.screen = Screen::Review;
                     s.send(Command::LoadReview { slug: sl.clone(), tid: th.clone() });
                 })
-                .build(k)
+                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
                 .key("thread-review"),
         );
     }
@@ -104,7 +109,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     }
     if t.state == ThreadState::WaitingOnYou && t.limit_resets_at.is_some() {
         let (sl, th) = (slug.clone(), tid.to_owned());
-        top = top.child(row().w_full().px(14.0).pb(8.0).child(Button::new("Continue now").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ContinueAfterLimit { slug: sl.clone(), tid: th.clone() })).build(k).key("thread-continue")));
+        top = top.child(row().w_full().px(14.0).pb(8.0).child(Button::new("Continue now").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ContinueAfterLimit { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-continue")));
     }
 
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
@@ -120,7 +125,13 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     if !stream.trim().is_empty() {
         list = list.child(col().key("thread-stream").w_full().child(Markdown::new(stream.to_owned()).streaming(true).selectable(true).build(k)));
     } else if working {
-        list = list.child(row().key("thread-working").gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(theme::muted(k, "Working…")));
+        // Never a bare spinner: the dither field with the words for the real event in flight.
+        let doing = v.activity.iter().find(|a| a.tid == tid).map(|a| a.action.clone()).unwrap_or_else(|| "starting".to_owned());
+        let mut doing = doing;
+        if let Some(c) = doing.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        list = list.child(row().key("thread-working").gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, format!("{doing}…"))));
     }
 
     let paused = p.status != ProjectStatus::Active;
@@ -138,7 +149,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("thread-composer-input"),
     )
-    .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread()).build(k).key("thread-composer-send")));
+    .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
 
     col()
         .key("thread")
@@ -148,6 +159,12 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .child(top)
         .child(k.scroll_bar(col().key("thread-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(list)))
         .child(col().w_full().px(12.0).pb(12.0).pt(4.0).child(composer))
+}
+
+/// The dither frame for an inline "working" indicator: the strip's live field, or its still
+/// picture under Reduce Motion.
+pub fn live_frame(s: &UiState) -> crate::dither::Frame {
+    if s.reduced_motion.get() { s.field.still_frame() } else { s.field.frame() }
 }
 
 fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
@@ -186,7 +203,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
                 .child(text(it.tool.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                 .child(text(it.detail.replace('\n', " ")).font(k.ty.mono).color(k.c.text_muted).truncate().grow(1.0).shrink())
         }
-        "permission" => permission(k, slug, tid, key, it),
+        "permission" => permission(k, slug, tid, key, it, "perm", None),
         "report" => {
             let (label, ink) = match it.status.as_str() {
                 "needs_input" => ("Needs input", k.c.warning.icon),
@@ -205,15 +222,22 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
 }
 
 /// A permission prompt lives in the thread: Allow once, Allow for this thread, or Deny.
-fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
+///
+/// The same card is shown above the coordinator composer (`prefix` "cperm", with the thread's
+/// title), so a worker's request can be answered in place. Nothing answers it but the user.
+pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem, prefix: &str, thread: Option<&str>) -> El {
     let req = it.id.clone();
+    let heading = match thread {
+        Some(title) => format!("{} wants permission in {title}", it.tool),
+        None => format!("{} wants permission", it.tool),
+    };
     let mut card = col().key(key).w_full().radius(k.radius.lg).fill(k.c.warning.bg).border(1.0, k.c.warning.border).child(
-        col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(format!("{} wants permission", it.tool)).font(k.ty.ui_medium).color(k.c.text_base)).child(text(it.detail.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere().max_lines(8)),
+        col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(text(it.detail.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere().max_lines(8)),
     );
     if it.status == "open" {
         let btn = |label: &str, variant: ButtonVariant, choice: PermChoice, suffix: &str| {
             let (sl, th, rq) = (slug.to_owned(), tid.to_owned(), req.clone());
-            Button::new(label).variant(variant).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::AnswerPermission { slug: sl.clone(), tid: th.clone(), req: rq.clone(), choice: choice.clone() })).build(k).key(format!("perm:{req}:{suffix}"))
+            Button::new(label).variant(variant).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::AnswerPermission { slug: sl.clone(), tid: th.clone(), req: rq.clone(), choice: choice.clone() })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("{prefix}:{req}:{suffix}"))
         };
         card = card.child(
             row()

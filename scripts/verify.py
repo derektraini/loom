@@ -2,6 +2,7 @@
 """Loom verification harness (amendment A4: verification honesty).
 
     scripts/verify.sh m3        # every check of milestones M0..M3
+    scripts/verify.sh p2        # everything up to phase-2 milestone P2 (M0..M10, P1, P2)
     scripts/verify.sh all
 
 Each check has a feature ID and ends in exactly one of:
@@ -36,6 +37,9 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", BUILD / "target"))
 LOOM = TARGET / "debug" / "loom"
 LOOMCTL = TARGET / "debug" / "loomctl"
 REAL = os.environ.get("LOOM_REAL") == "1"
+
+# Phase-2 milestones continue the ladder after M10.
+P1, P2, P3, P4, P5 = 11, 12, 13, 14, 15
 
 # (id, milestone, feature, title, kind, arg)
 #   kind "cmd":   shell command, PASS on exit 0
@@ -169,6 +173,25 @@ CHECKS = [
     ("M10.windowed", 10, "F1", "Recorded windowed run: Loom.app launched by LaunchServices, project created and a real reply received (evidence/windowed; not re-run here)", "cmd", "test -s evidence/windowed/window.png && grep -q '\"kind\":\"coordinator\"' evidence/windowed/conversation.jsonl"),
     ("M10.report", 10, "infra", "REPORT.md exists and its scorecard matches this run's verify.json", "cmd", "python3 scripts/scorecard.py --check"),
     ("M9.visual", 9, "infra", "Agent-reviewed visual rubric over every scene (clipping, overlap, contrast, empty states, alignment) >= 90%", "cmd", "python3 scripts/check_visual.py"),
+
+    # ---- Phase 2 (Tier 1). Milestones P1..P5 are numbered 11..15 here. ----
+    ("P1.activity-phrases", P1, "T1", "Tool events become specific plain-language phrases (running cargo test, editing src/main.rs)", "test", "-p loom-core --lib activity"),
+    ("P1.activity-stream", P1, "T1", "Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences", "test", "-p loom-core --test hub_phase2 the_activity_stream a_permission_prompt_is_the_named"),
+    ("P1.strip-model", P1, "T1", "Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished)", "test", "-p loom-app --lib strip"),
+    ("P1.dither-field", P1, "T1", "Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight", "test", "-p loom-app --lib dither"),
+    ("P1.ui-strip", P1, "T1", "UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer", "test", "-p loom-app --test ui_phase2 the_strip_always"),
+    ("P1.ui-launch", P1, "T1", "UI: the launch letter-mark is gone within 300 ms and a key or press skips it", "test", "-p loom-app --test ui_phase2 the_launch_mark"),
+    ("P1.ui-first-project", P1, "T1", "UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration", "test", "-p loom-app --test ui_phase2 the_first_project"),
+    ("P1.no-text-glyph-visuals", P1, "T1", "Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("P1.motion-tokens", P1, "T1", "Motion tokens: the two cubic-bezier curves, durations in range, press 0.97, entrance 0.95, exits 20% faster, non-uniform 30-80 ms stagger", "test", "-p loom-app --lib motion_tokens"),
+    ("P1.scene.strip-quiet", P1, "T1", "Scene: strip, quiet", "scene", "strip-quiet"),
+    ("P1.scene.strip-thinking", P1, "T1", "Scene: strip, coordinator thinking", "scene", "strip-thinking"),
+    ("P1.scene.strip-tool", P1, "T1", "Scene: strip, tool running + queued", "scene", "strip-tool"),
+    ("P1.scene.strip-waiting", P1, "T1", "Scene: strip, waiting on you, with the approval above the composer", "scene", "strip-waiting"),
+    ("P1.scene.strip-parked", P1, "T1", "Scene: strip, parked on a limit", "scene", "strip-parked"),
+    ("P1.scene.strip-finished", P1, "T1", "Scene: strip, finished", "scene", "strip-finished"),
+    ("P1.windowed", P1, "T1", "Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here)", "cmd", "for s in quiet thinking tool waiting parked finished; do test -s evidence/phase2/windowed/strip-$s.png || exit 1; done"),
+    ("P1.real.R11", P1, "T1", "REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends", "real", "r11"),
 ]
 
 # Keys each scene must contain (flat, stable; see docs/keys.md).
@@ -190,6 +213,12 @@ SCENE_KEYS = {
     "paused": ["banner-paused", "banner-resume"],
     "cli-missing": ["banner-cli-missing", "banner-recheck"],
     "route-choice": ["route:9:answer", "route:9:new", "route:9:existing", "banner-restart"],
+    "strip-quiet": ["strip", "strip-field", "strip-quiet"],
+    "strip-thinking": ["strip", "strip-field", "strip-coordinator", "conv-stream"],
+    "strip-tool": ["strip", "strip-field", "strip-chip:t-0002", "strip-chip:t-0004"],
+    "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "cperm:req-1:allow", "cperm:req-1:deny"],
+    "strip-parked": ["strip", "strip-field", "strip-chip:t-0002"],
+    "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
 }
 
 
@@ -252,7 +281,8 @@ def scene_check(name, outdir, log):
         t = json.loads(tree.read_text())
         els = t.get("elements", [])
         keys = {e.get("key") for e in els if e.get("key")}
-        missing = [k for k in SCENE_KEYS.get(name, []) if k not in keys]
+        # Phase 2: the activity strip is on every screen.
+        missing = [k for k in SCENE_KEYS.get(name, []) + ["strip", "strip-field"] if k not in keys]
         if missing:
             problems.append("missing keys: " + ", ".join(missing))
         vw, vh = (t.get("viewport") or [1280.0, 800.0])[:2]
@@ -302,8 +332,8 @@ def real_check(cid, log):
 
 def main():
     want = (sys.argv[1] if len(sys.argv) > 1 else "all").lower()
-    upto = 99 if want == "all" else int(want.lstrip("m"))
-    label = "all" if want == "all" else f"m{upto}"
+    upto = 99 if want == "all" else (10 + int(want[1:]) if want.startswith("p") else int(want.lstrip("m")))
+    label = want if want == "all" or want.startswith("p") else f"m{upto}"
     outdir = ROOT / "evidence" / label
     logs = outdir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -331,9 +361,10 @@ def main():
         elif kind in ("real", "realcmd") and ms < upto and want != "all":
             # Real-CLI checks spend plan usage: a milestone run executes only its own and carries
             # earlier milestones' verdicts forward from their evidence. `all` reruns every one.
-            prev = ROOT / "evidence" / f"m{ms}" / "verify.json"
+            tag = f"p{ms - 10}" if ms > 10 else f"m{ms}"
+            prev = ROOT / "evidence" / tag / "verify.json"
             r = json.loads(prev.read_text())["results"].get(cid) if prev.exists() else None
-            status, detail = (r["status"], f"carried from the m{ms} run: {r['detail']}") if r else ("DEFERRED", f"no m{ms} evidence to carry")
+            status, detail = (r["status"], r["detail"] if r["detail"].startswith("carried from") else f"carried from the {tag} run: {r['detail']}") if r else ("DEFERRED", f"no {tag} evidence to carry")
         elif kind in ("real", "realcmd") and want == "all" and not REAL and (ROOT / "evidence" / "all" / "verify.json").exists() and json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"].get(cid, {}).get("status") in ("PASS", "FAIL", "BLOCKED") and "not run in this pass" not in json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"][cid]["detail"]:
             # `all` without LOOM_REAL=1 does not spend usage again: it carries the verdict of the
             # last `all` run that did execute the real check, and says so.

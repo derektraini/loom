@@ -365,6 +365,21 @@ fn r10(s: &mut S) -> Check {
     Ok(format!("pi {} thread streamed PONG, usage {} in / {} out tokens (cost {:?}), follow-up resumed the session and recalled BANANA", pi.version.unwrap_or_default(), u.input, u.output, u.cost_usd))
 }
 
+/// P1: the activity stream behind the strip, from a real `claude` tool call.
+fn r11(s: &mut S) -> Check {
+    long_running(s)?;
+    let named = |s: &S| s.events.iter().rev().find_map(|e| if let UiEvent::Activity { items, .. } = e { items.iter().find(|a| a.tid == "t-0001").cloned() } else { None });
+    s.wait("the tool named in the activity stream", 30, |s| named(s).is_some_and(|a| a.action.starts_with("running ")))?;
+    let a = named(s).unwrap();
+    if a.turn_started <= 0 || a.last_event < a.turn_started {
+        return Err(format!("activity times are wrong: {a:?}"));
+    }
+    s.hub.send(Command::StopThread { slug: "smoke".into(), tid: "t-0001".into() });
+    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    s.wait("the activity list to empty", 10, |s| s.events.iter().rev().find_map(|e| if let UiEvent::Activity { items, .. } = e { Some(items.is_empty()) } else { None }).unwrap_or(false))?;
+    Ok(format!("a real Bash call was named {:?} with its turn start; the list emptied when the turn ended", a.action))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -395,7 +410,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r8b" => r8b(&mut s),
         "r9" => r9(&mut s),
         "r10" => r10(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10)"),
+        "r11" => r11(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11)"),
     };
     s.hub.shutdown();
     match result {
