@@ -46,5 +46,12 @@
  "M4.scene.thread-open",
  "M4.suggestions",
  "M4.ui-suggestions",
- "M4.uncertain-dispatch"
+ "M4.uncertain-dispatch",
+ "M5.instructions",
+ "M5.memory-flow",
+ "M5.memory-unit",
+ "M5.real.R5",
+ "M5.scene.settings-general",
+ "M5.scene.settings-memory",
+ "M5.ui-settings"
 ]

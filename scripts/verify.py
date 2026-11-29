@@ -215,7 +215,10 @@ def scene_check(name, outdir, log):
             if k in SCENE_KEYS.get(name, []):
                 if r[2] <= 0 or r[3] <= 0:
                     problems.append(f"{k} has zero area")
-                if r[0] < -1 or r[1] < -1 or r[0] + r[2] > vw + 1 or r[1] + r[3] > vh + 1:
+                # Below the fold of a scroll viewport is fine; outside the window with no
+                # scrolling ancestor is a layout bug.
+                scrolls = any("scroll" in seg for seg in (e.get("path") or "").split("/")[:-1])
+                if not scrolls and (r[0] < -1 or r[1] < -1 or r[0] + r[2] > vw + 1 or r[1] + r[3] > vh + 1):
                     problems.append(f"{k} is outside the window {r}")
         if t.get("warnings"):
             problems.append(f"{len(t['warnings'])} rune warning(s): {json.dumps(t['warnings'])[:200]}")
