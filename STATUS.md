@@ -30,6 +30,13 @@ The five Tier 1 items from the competitive analysis, as a ladder P1-P5 on top of
 phase 1) and `evidence/phase2/windowed/` (screenshots of the real window). Merging this branch
 into `main` is Derek's call; nothing here touches `main`.
 
+**Final word for phase 2:** `evidence/all/` (run 2026-11-29 10:16 PT, every check re-run
+including all real-CLI checks): whole ladder PASS 167 · FAIL 0 · BLOCKED 2 · DEFERRED 3;
+phase-2 checks alone PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0. Not passing in phase 2:
+`P2.limit-real` BLOCKED (a real usage-limit stop cannot be provoked without exhausting the
+plan). Report: the "Phase 2: Tier 1" section of [REPORT.md](REPORT.md). Loom.app at
+`/Volumes/Mini-External/Development/Builds/loom/Loom.app` is rebuilt from this branch.
+
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
 | P1 Activity strip + dither field | DONE | [scorecard](evidence/p1/scorecard.md) · [scenes](evidence/p1/scenes/) | P1 checks: PASS 17 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 128 · FAIL 0 · BLOCKED 1 · DEFERRED 3. Activity strip, dither field, launch and first-project moments, approvals above the composer, motion tokens. |

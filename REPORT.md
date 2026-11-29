@@ -44,7 +44,7 @@ Each line names the checks that prove it. "REAL" checks ran against the real `cl
 ## Scorecard
 
 <!-- SCORECARD:BEGIN -->
-Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CLI checks on): **PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3**.
+Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CLI checks on): **PASS 167 · FAIL 0 · BLOCKED 2 · DEFERRED 3**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
@@ -63,6 +63,11 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | A3 Executable resolution | 4 | 4 | 0 | 0 | 0 |
 | A4 Verification honesty / routing fallback | 2 | 2 | 0 | 0 | 0 |
 | infra Build and harness | 14 | 14 | 0 | 0 | 0 |
+| T1 Phase 2 · Activity strip + dither field | 17 | 17 | 0 | 0 | 0 |
+| T2 Phase 2 · Usage-limit park and resume | 10 | 9 | 0 | 1 | 0 |
+| T3 Phase 2 · Composer send modes | 13 | 13 | 0 | 0 | 0 |
+| T4 Phase 2 · Checkpoints and revert | 10 | 10 | 0 | 0 | 0 |
+| T5 Phase 2 · Diff line annotation | 7 | 7 | 0 | 0 | 0 |
 
 | Check | Feature | Result | Detail |
 |---|---|---|---|
@@ -75,7 +80,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | `M1.resolve` Executable resolution survives a minimal (Finder-like) PATH | A3 | **PASS** |  |
 | `M1.fakeagent` fakeagent speaks the claude stream-json protocol deterministically | infra | **PASS** |  |
 | `M1.loomctl` loomctl doctor / oneshot / session end to end against fakeagent | infra | **PASS** |  |
-| `M1.real.R1` REAL: doctor finds claude, version >= 2.1.280, signed in; pi reported without failing | A3 | **PASS** | claude 2.1.326 at /Users/dtrain/.local/bin/claude (via path), signed in; pi absent (not installed) |
+| `M1.real.R1` REAL: doctor finds claude, version >= 2.1.280, signed in; pi reported without failing | A3 | **PASS** | claude 2.1.326 at /Users/dtrain/.local/bin/claude (via path), signed in; pi found at /Users/dtrain/.local/node/bin/pi |
 | `M1.real.engine` REAL: engine smoke (deltas, usage, schema, permission, interrupt, resume) through loomctl | F3 | **PASS** | smoke_engine: all checks passed |
 | `M2.core-unit` Core unit tests (store, envelope, prompt, report, FSM, memory, usage, git, library, cron) | infra | **PASS** |  |
 | `M2.answer-in-place` A quick question is answered in place: no thread, isolated structured coordinator turn, usage row | F2 | **PASS** |  |
@@ -85,7 +90,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | `M2.scene.empty` Scene: empty state | F1 | **PASS** |  |
 | `M2.scene.new-project` Scene: New project dialog with the hosted-inference disclosure | F1 | **PASS** |  |
 | `M2.scene.conversation` Scene: conversation with thread cards | F2 | **PASS** |  |
-| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.00059248) |
+| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.0005926799999999999) |
 | `M3.new-thread` New work becomes a thread with its own worktree and branch; the report returns to the coordinator | F3 | **PASS** |  |
 | `M3.follow-up` A follow-up reuses the thread and resumes the same native session; cost is a per-turn delta | F2 | **PASS** |  |
 | `M3.thread-composer` The thread composer bypasses the coordinator | F3 | **PASS** |  |
@@ -95,10 +100,10 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | `M3.permission` Permission prompt parks the thread; allow / deny / allow-for-thread (survives respawn) | F3 | **PASS** |  |
 | `M3.stop` Stop interrupts the turn; the next message resumes the same session | F3 | **PASS** |  |
 | `M3.ui-thread` UI: message -> thread card -> open thread -> allow permission -> ready for review -> direct follow-up -> review -> merge | F3 | **PASS** |  |
-| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-in-demo, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt with exactly 'hi' (no trailing newline) in the t-0001 worktre…" |
-| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session 2668bd68, turns 1 -> 2, bye.txt committed |
+| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-in-demo, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt with exact content 'hi' (2 bytes, no trailing newline) in the…" |
+| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session cf394b11, turns 1 -> 2, bye.txt committed |
 | `M3.real.R6` REAL: manual mode permission request -> allow -> file exists | F3 | **PASS** | Write asked through the prompt channel, thread went Waiting on you, allow -> perm.txt written |
-| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session 510aea29 (reply "RESUMED") |
+| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session 12356c0d (reply "RESUMED") |
 | `M4.fsm` Thread state machine table (six groups) | F4 | **PASS** |  |
 | `M4.cap` Three tasks -> three threads; the hard ceiling of 2 queues the third until a slot frees | A1 | **PASS** |  |
 | `M4.suggestions` require_go_ahead -> suggestion cards -> Start all (each item starts once) | F2 | **PASS** |  |
@@ -167,7 +172,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | `M8.pi-parser` pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume | F7 | **PASS** |  |
 | `M8.pi-engine` pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope | F7 | **PASS** |  |
 | `M8.pi-hub` pi threads and a pi coordinator through the same hub; per-task provider override | F7 | **PASS** |  |
-| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 308 out tokens (cost Some(0.00025089000000000003)), follow-up resumed the session and recalled BANANA |
+| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 298 out tokens (cost Some(0.001347525)), follow-up resumed the session and recalled BANANA |
 | `M9.cron` Cron parser and next-fire computation | F10 | **PASS** |  |
 | `M9.schedule` A schedule fires once under the fake clock, routes like a request, and is skipped while paused | F10 | **PASS** |  |
 | `M9.scene.scheduled` Scene: Scheduled tab | F10 | **PASS** |  |
@@ -181,6 +186,63 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T01:35:00-0800, real-CL
 | `M10.windowed` Recorded windowed run: Loom.app launched by LaunchServices, project created and a real reply received (evidence/windowed; not re-run here) | F1 | **PASS** |  |
 | `M10.report` REPORT.md exists and its scorecard matches this run's verify.json | infra | **PASS** |  |
 | `M9.visual` Agent-reviewed visual rubric over every scene (clipping, overlap, contrast, empty states, alignment) >= 90% | infra | **PASS** |  |
+| `P1.activity-phrases` Tool events become specific plain-language phrases (running cargo test, editing src/main.rs) | T1 | **PASS** |  |
+| `P1.activity-stream` Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences | T1 | **PASS** |  |
+| `P1.strip-model` Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished) | T1 | **PASS** |  |
+| `P1.dither-field` Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight | T1 | **PASS** |  |
+| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer | T1 | **PASS** |  |
+| `P1.ui-launch` UI: the launch letter-mark is gone within 300 ms and a key or press skips it | T1 | **PASS** |  |
+| `P1.ui-first-project` UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration | T1 | **PASS** |  |
+| `P1.no-text-glyph-visuals` Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources | T1 | **PASS** |  |
+| `P1.motion-tokens` Motion tokens: the two cubic-bezier curves, durations in range, press 0.97, entrance 0.95, exits 20% faster, non-uniform 30-80 ms stagger | T1 | **PASS** |  |
+| `P1.scene.strip-quiet` Scene: strip, quiet | T1 | **PASS** |  |
+| `P1.scene.strip-thinking` Scene: strip, coordinator thinking | T1 | **PASS** |  |
+| `P1.scene.strip-tool` Scene: strip, tool running + queued | T1 | **PASS** |  |
+| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the approval above the composer | T1 | **PASS** |  |
+| `P1.scene.strip-parked` Scene: strip, parked on a limit | T1 | **PASS** |  |
+| `P1.scene.strip-finished` Scene: strip, finished | T1 | **PASS** |  |
+| `P1.windowed` Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here) | T1 | **PASS** |  |
+| `P2.engine-windows` Engine: each limit window's own reset time is parsed from the real captures (five-hour and seven-day) | T2 | **PASS** |  |
+| `P2.park-resume` A usage-limit stop parks the thread; the park survives a restart; it resumes once at reset + grace, says so in the thread and to the strip, and the user's message reaches the CLI exactly once | T2 | **PASS** |  |
+| `P2.manual-only` No reset time (or auto-resume off): parked for manual resume only, said in those words; no wait resumes it; Resume does | T2 | **PASS** |  |
+| `P2.pi-limit` pi parity: a pi limit stop parks for manual resume (pi reports no reset time) and no pi meters are invented | T2 | **PASS** |  |
+| `P2.meters` Plan-limit meters are kept per window for the account, announced on change, and survive a restart (limits.json) | T2 | **PASS** |  |
+| `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
+| `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
+| `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 57% (resets in 157 min) and 7d 30% (resets in 4.1 d), status allowed; persisted to limits.json |
+| `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
+| `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
+| `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
+| `P3.queue` Option+Enter queues: held by Loom (nothing written to the worker), counted for the strip, removable, sent one per completed turn in order | T3 | **PASS** |  |
+| `P3.interrupt` Cmd+Enter interrupts the running turn, then sends: same session, the message delivered once after the stop | T3 | **PASS** |  |
+| `P3.queue-held` Queued messages are not sent by a stop or at launch: they stay queued across a restart and can be sent by hand | T3 | **PASS** |  |
+| `P3.coordinator` Coordinator composer: its one-shot turn cannot be steered, so Enter and Option+Enter queue while it is busy (listed, removable, in order); Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.pi` pi parity: Enter uses pi's own steering channel mid-run; Option+Enter is held by Loom and sent as a plain prompt after the run | T3 | **PASS** |  |
+| `P3.hints` The modifier picks the mode, and the hint line says what Enter does right now (send / steer / queue-because-it-cannot-steer) and names the other two | T3 | **PASS** |  |
+| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
+| `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA Ran `python3 -c 'import time; time.sleep(90)'`…" |
+| `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
+| `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
+| `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
+| `P4.revert` Revert files only / chat only / both; each revert is checkpointed first and undone from that row; a chat revert starts a fresh provider session briefed with the conversation so far, and undoing it resumes the original session; nothing outside the worktree and transcript is touched | T4 | **PASS** |  |
+| `P4.conflict` A files revert stops with a plain explanation when the worktree changed outside the thread (no force, no checkpoint written, chat revert still available) and nothing is reverted under a running turn; a stopped turn is checkpointed too | T4 | **PASS** |  |
+| `P4.no-worktree` A thread that works in the shared repository says in place that its files are not checkpointed; a files revert is refused with that reason | T4 | **PASS** |  |
+| `P4.merge-prune` Checkpoints are excluded from the in-app merge (no checkpoint commit on the base branch), kept across the merge and a pause, and pruned when the project is deleted; a research thread keeps its own in a private repository | T4 | **PASS** |  |
+| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with three revert actions; revert files and undo from the list; a conflict is explained in place and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
+| `P4.scene.thread-checkpoints` Scene: checkpoint list with a stopped revert's explanation | T4 | **PASS** |  |
+| `P4.windowed` Windowed screenshot of the checkpoint list is in evidence/phase2/windowed (recorded; not re-run here) | T4 | **PASS** |  |
+| `P4.real.R15` REAL: a real claude thread is checkpointed (hidden refs, untracked file in the snapshot); files revert and undo; a chat revert continues on a fresh real session | T4 | **PASS** | 2 hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered "NO NO" when asked whether it had created a file |
+| `P5.batch` Comments: file:line references (ranges, removed lines), the count sentence, and the batch message (numbered, open + unsent only, phrased as review feedback) | T5 | **PASS** |  |
+| `P5.comments` Diff comments are saved per thread, resolved by hand, and Send comments posts one batched message into the owning thread; sent comments stay (open until checked off), nothing is sent twice, and they survive a restart | T5 | **PASS** |  |
+| `P5.pi` pi parity: the same batch reaches a pi thread (diff-level, not stream-level) | T5 | **PASS** |  |
+| `P5.ui-comments` UI: the + on any diff line opens a composer under it; the comment shows inline under its line; counts read '2 open comments'; Resolve is manual; Send comments posts one batch and the sent comment stays in the diff, also after a refresh; Escape cancels a draft | T5 | **PASS** |  |
+| `P5.scene.review-comments` Scene: Review with open, resolved and sent comments, one on a line no longer in the diff, and a comment being written | T5 | **PASS** |  |
+| `P5.windowed` Windowed screenshot of diff comments is in evidence/phase2/windowed (recorded; not re-run here) | T5 | **PASS** |  |
+| `P5.real.R16` REAL: a comment on a diff line, sent to a real claude thread as one batch, is addressed in its worktree; the comment stays, marked sent | T5 | **PASS** | one batched message ("1. greeting.txt:1 …") reached the thread; it changed the line from "hello" to "goodbye"; the comment is marked sent and stays open until checked off |
+| `P1.real.R11` REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends | T1 | **PASS** | a real Bash call was named "running python3 -c 'import time; time.sleep(90)'" with its turn start; the list emptied when the turn ended |
 <!-- SCORECARD:END -->
 
 ## Blocked or deferred, and why
@@ -240,7 +302,7 @@ a click helper in the tests fired at elements that were still animating.
 ```sh
 cd ~/Developer/loom
 scripts/verify.sh all                # fake-CLI checks; real-CLI verdicts are carried and labelled
-LOOM_REAL=1 scripts/verify.sh all    # reruns the real-CLI checks too (about 3 minutes, haiku at low effort)
+LOOM_REAL=1 scripts/verify.sh all    # reruns the real-CLI checks too (about 8 minutes since phase 2, haiku at low effort)
 python3 scripts/scorecard.py --check # the scorecard above matches evidence/all/verify.json
 ```
 
@@ -268,7 +330,80 @@ The first build's load-bearing rules were left as they were and are still in the
 
 ## Phase 2 scorecard
 
+The final run re-ran every check, including all the real-CLI ones (nothing carried). The whole
+ladder, phase 1 included, is in the first scorecard of this file: PASS 167 · FAIL 0 · BLOCKED 2 ·
+DEFERRED 3.
+
 <!-- PHASE2-SCORECARD:BEGIN -->
+Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (2026-11-29T10:16:33-0800, real-CLI checks on): **PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0**.
+
+| Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
+|---|---|---|---|---|---|
+| T1 Phase 2 · Activity strip + dither field | 17 | 17 | 0 | 0 | 0 |
+| T2 Phase 2 · Usage-limit park and resume | 10 | 9 | 0 | 1 | 0 |
+| T3 Phase 2 · Composer send modes | 13 | 13 | 0 | 0 | 0 |
+| T4 Phase 2 · Checkpoints and revert | 10 | 10 | 0 | 0 | 0 |
+| T5 Phase 2 · Diff line annotation | 7 | 7 | 0 | 0 | 0 |
+
+| Check | Feature | Result | Detail |
+|---|---|---|---|
+| `P1.activity-phrases` Tool events become specific plain-language phrases (running cargo test, editing src/main.rs) | T1 | **PASS** |  |
+| `P1.activity-stream` Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences | T1 | **PASS** |  |
+| `P1.strip-model` Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished) | T1 | **PASS** |  |
+| `P1.dither-field` Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight | T1 | **PASS** |  |
+| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer | T1 | **PASS** |  |
+| `P1.ui-launch` UI: the launch letter-mark is gone within 300 ms and a key or press skips it | T1 | **PASS** |  |
+| `P1.ui-first-project` UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration | T1 | **PASS** |  |
+| `P1.no-text-glyph-visuals` Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources | T1 | **PASS** |  |
+| `P1.motion-tokens` Motion tokens: the two cubic-bezier curves, durations in range, press 0.97, entrance 0.95, exits 20% faster, non-uniform 30-80 ms stagger | T1 | **PASS** |  |
+| `P1.scene.strip-quiet` Scene: strip, quiet | T1 | **PASS** |  |
+| `P1.scene.strip-thinking` Scene: strip, coordinator thinking | T1 | **PASS** |  |
+| `P1.scene.strip-tool` Scene: strip, tool running + queued | T1 | **PASS** |  |
+| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the approval above the composer | T1 | **PASS** |  |
+| `P1.scene.strip-parked` Scene: strip, parked on a limit | T1 | **PASS** |  |
+| `P1.scene.strip-finished` Scene: strip, finished | T1 | **PASS** |  |
+| `P1.windowed` Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here) | T1 | **PASS** |  |
+| `P2.engine-windows` Engine: each limit window's own reset time is parsed from the real captures (five-hour and seven-day) | T2 | **PASS** |  |
+| `P2.park-resume` A usage-limit stop parks the thread; the park survives a restart; it resumes once at reset + grace, says so in the thread and to the strip, and the user's message reaches the CLI exactly once | T2 | **PASS** |  |
+| `P2.manual-only` No reset time (or auto-resume off): parked for manual resume only, said in those words; no wait resumes it; Resume does | T2 | **PASS** |  |
+| `P2.pi-limit` pi parity: a pi limit stop parks for manual resume (pi reports no reset time) and no pi meters are invented | T2 | **PASS** |  |
+| `P2.meters` Plan-limit meters are kept per window for the account, announced on change, and survive a restart (limits.json) | T2 | **PASS** |  |
+| `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
+| `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
+| `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 57% (resets in 157 min) and 7d 30% (resets in 4.1 d), status allowed; persisted to limits.json |
+| `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
+| `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
+| `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
+| `P3.queue` Option+Enter queues: held by Loom (nothing written to the worker), counted for the strip, removable, sent one per completed turn in order | T3 | **PASS** |  |
+| `P3.interrupt` Cmd+Enter interrupts the running turn, then sends: same session, the message delivered once after the stop | T3 | **PASS** |  |
+| `P3.queue-held` Queued messages are not sent by a stop or at launch: they stay queued across a restart and can be sent by hand | T3 | **PASS** |  |
+| `P3.coordinator` Coordinator composer: its one-shot turn cannot be steered, so Enter and Option+Enter queue while it is busy (listed, removable, in order); Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.pi` pi parity: Enter uses pi's own steering channel mid-run; Option+Enter is held by Loom and sent as a plain prompt after the run | T3 | **PASS** |  |
+| `P3.hints` The modifier picks the mode, and the hint line says what Enter does right now (send / steer / queue-because-it-cannot-steer) and names the other two | T3 | **PASS** |  |
+| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
+| `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA Ran `python3 -c 'import time; time.sleep(90)'`…" |
+| `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
+| `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
+| `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
+| `P4.revert` Revert files only / chat only / both; each revert is checkpointed first and undone from that row; a chat revert starts a fresh provider session briefed with the conversation so far, and undoing it resumes the original session; nothing outside the worktree and transcript is touched | T4 | **PASS** |  |
+| `P4.conflict` A files revert stops with a plain explanation when the worktree changed outside the thread (no force, no checkpoint written, chat revert still available) and nothing is reverted under a running turn; a stopped turn is checkpointed too | T4 | **PASS** |  |
+| `P4.no-worktree` A thread that works in the shared repository says in place that its files are not checkpointed; a files revert is refused with that reason | T4 | **PASS** |  |
+| `P4.merge-prune` Checkpoints are excluded from the in-app merge (no checkpoint commit on the base branch), kept across the merge and a pause, and pruned when the project is deleted; a research thread keeps its own in a private repository | T4 | **PASS** |  |
+| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with three revert actions; revert files and undo from the list; a conflict is explained in place and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
+| `P4.scene.thread-checkpoints` Scene: checkpoint list with a stopped revert's explanation | T4 | **PASS** |  |
+| `P4.windowed` Windowed screenshot of the checkpoint list is in evidence/phase2/windowed (recorded; not re-run here) | T4 | **PASS** |  |
+| `P4.real.R15` REAL: a real claude thread is checkpointed (hidden refs, untracked file in the snapshot); files revert and undo; a chat revert continues on a fresh real session | T4 | **PASS** | 2 hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered "NO NO" when asked whether it had created a file |
+| `P5.batch` Comments: file:line references (ranges, removed lines), the count sentence, and the batch message (numbered, open + unsent only, phrased as review feedback) | T5 | **PASS** |  |
+| `P5.comments` Diff comments are saved per thread, resolved by hand, and Send comments posts one batched message into the owning thread; sent comments stay (open until checked off), nothing is sent twice, and they survive a restart | T5 | **PASS** |  |
+| `P5.pi` pi parity: the same batch reaches a pi thread (diff-level, not stream-level) | T5 | **PASS** |  |
+| `P5.ui-comments` UI: the + on any diff line opens a composer under it; the comment shows inline under its line; counts read '2 open comments'; Resolve is manual; Send comments posts one batch and the sent comment stays in the diff, also after a refresh; Escape cancels a draft | T5 | **PASS** |  |
+| `P5.scene.review-comments` Scene: Review with open, resolved and sent comments, one on a line no longer in the diff, and a comment being written | T5 | **PASS** |  |
+| `P5.windowed` Windowed screenshot of diff comments is in evidence/phase2/windowed (recorded; not re-run here) | T5 | **PASS** |  |
+| `P5.real.R16` REAL: a comment on a diff line, sent to a real claude thread as one batch, is addressed in its worktree; the comment stays, marked sent | T5 | **PASS** | one batched message ("1. greeting.txt:1 …") reached the thread; it changed the line from "hello" to "goodbye"; the comment is marked sent and stays open until checked off |
+| `P1.real.R11` REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends | T1 | **PASS** | a real Bash call was named "running python3 -c 'import time; time.sleep(90)'" with its turn start; the list emptied when the turn ended |
 <!-- PHASE2-SCORECARD:END -->
 
 ## Blocked or deferred in phase 2, and why
@@ -315,7 +450,7 @@ Nothing in phase 2 is DEFERRED. The three DEFERRED rows above are phase 1's and 
 cd ~/Developer/Worktrees/loom/phase2-tier1
 scripts/verify.sh p5                 # the ladder up to P5; earlier milestones' real-CLI verdicts are carried and labelled
 scripts/verify.sh all                # everything; real-CLI verdicts carried from the last full real run
-LOOM_REAL=1 scripts/verify.sh all    # reruns all sixteen real-CLI checks (haiku, low effort; roughly a quarter of an hour)
+LOOM_REAL=1 scripts/verify.sh all    # reruns every real-CLI check (haiku, low effort; the final run took 8 minutes)
 python3 scripts/scorecard.py --check # both scorecards in this file match evidence/all/verify.json
 ```
 
