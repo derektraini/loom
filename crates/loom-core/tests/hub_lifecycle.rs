@@ -432,3 +432,57 @@ fn a_keep_awake_assertion_is_held_only_while_a_thread_works() {
     h.wait("turn finished", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1));
     h.wait("caffeinate released", 5.0, |_| !held());
 }
+
+#[test]
+fn pi_threads_and_a_pi_coordinator_work_through_the_same_hub() {
+    let rules = json!([
+        coord("pi job", "Started on pi.", json!([start("Pi job", "do the pi work")])),
+        coord("explicit claude", "Started on claude.", json!([{"type": "start_thread", "title": "Claude job", "prompt": "do the claude work", "repo": "demo", "provider": "claude"}])),
+        quiet_reports(),
+        thread_rule("do the pi work", work_script("pi.txt", "Pi finished")),
+        thread_rule("more pi", json!([{"report": {"status": "done", "summary": "More pi done"}}])),
+        thread_rule("do the claude work", work_script("claude.txt", "Claude finished")),
+    ]);
+    let mut h = H::with_config("pi", rules, |c| c.idle_grace_secs = 0);
+    // Threads on pi, and the coordinator on pi too (no schema output: fenced JSON envelope).
+    let pi = |model: &str| AgentChoice { provider: "pi".into(), model: model.into(), effort: "low".into() };
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: ProjectPatch { threads: Some(pi("haiku")), coordinator: Some(pi("haiku")), ..Default::default() } });
+    h.wait("providers switched", 5.0, |h| h.project().threads.provider == "pi" && h.project().coordinator.provider == "pi");
+    h.send("a pi job please");
+    h.wait("pi thread ready for review", 20.0, |h| h.state("t-0001") == Some(ReadyForReview));
+    let t = h.thread("t-0001").unwrap();
+    assert_eq!(t.provider, "pi");
+    assert_eq!((t.git.ahead, t.last_report.as_str()), (1, "Pi finished"));
+    // The coordinator turn went through pi's JSON mode and its fenced envelope was parsed.
+    let coord_call = h.calls().into_iter().find(|c| c["role"] == "coordinator").unwrap();
+    assert_eq!(coord_call["provider"], "pi");
+    assert!(coord_call["prompt"].as_str().unwrap().contains("fenced block"), "the prompt asks for a fenced envelope when there is no schema output");
+    assert!(h.conv_has("coordinator", "Started on pi."));
+    // The worker ran in pi's RPC mode, in its worktree, with its sessions kept in the thread folder.
+    let call = &h.thread_calls("t-0001")[0];
+    let argv: Vec<String> = call["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    assert_eq!(call["provider"], "pi");
+    assert!(argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc"));
+    assert!(argv.windows(2).any(|w| w[0] == "--session-dir" && w[1].ends_with("threads/t-0001/pi-sessions")));
+    assert!(argv.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1].ends_with("threads/t-0001/brief.md")));
+    // Usage: tokens summed over the turn's assistant messages, cost as a delta.
+    let rows: Vec<_> = h.usage().into_iter().filter(|r| r.scope == "thread").collect();
+    assert_eq!((rows.len(), rows[0].provider.as_str()), (1, "pi"));
+    assert!(rows[0].input > 0 && rows[0].cost_usd.unwrap() > 0.0);
+    // A follow-up after the process closed reopens the same pi session; cost stays a delta.
+    h.wait("process closed", 10.0, |h| h.thread_calls("t-0001").len() == 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.send_thread("t-0001", "more pi please");
+    h.wait("second pi turn", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2));
+    let calls = h.thread_calls("t-0001");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["resume"], true);
+    assert_eq!(calls[0]["session_id"], calls[1]["session_id"]);
+    let rows: Vec<_> = h.usage().into_iter().filter(|r| r.scope == "thread").collect();
+    assert!((rows[1].cost_usd.unwrap() - 0.001).abs() < 1e-9, "the second turn costs its own delta: {:?}", rows[1].cost_usd);
+    // A per-task provider override still routes to claude.
+    h.send("an explicit claude job");
+    h.wait("claude thread done", 20.0, |h| h.state("t-0002") == Some(ReadyForReview));
+    assert_eq!(h.thread("t-0002").unwrap().provider, "claude");
+    assert!(h.thread_calls("t-0002")[0]["provider"].is_null(), "claude invocations are not pi invocations");
+}

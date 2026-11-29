@@ -27,18 +27,19 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let can_merge = r.blocker.is_none() && !r.empty && !landing && !merged;
     let merge = Button::new(if landing { "Merging…".to_owned() } else if merged { "Merged".to_owned() } else { format!("Merge into {base}") })
         .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
         .disabled(!can_merge)
         .on_press(move |s: &mut UiState| s.send(Command::Merge { slug: a.clone(), tid: ta.clone() }))
         .build(k)
         .key("review-merge");
-    let copy = Button::new("Copy merge command").variant(ButtonVariant::Outline).disabled(cmd.is_empty()).on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+    let copy = Button::new("Copy merge command").variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(cmd.is_empty()).on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
         tx.copy(cmd.clone());
         s.toast("Merge command copied");
     })
     .build(k)
     .key("review-copy");
     let conflict = t.is_some_and(|t| t.reason.starts_with("Merge conflict"));
-    let fix = Button::new(if conflict { "Ask thread to rebase" } else { "Ask thread to fix" }).variant(ButtonVariant::Outline).on_press(move |s: &mut UiState| {
+    let fix = Button::new(if conflict { "Ask thread to rebase" } else { "Ask thread to fix" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| {
         if conflict {
             s.send(Command::AskRebase { slug: b.clone(), tid: tb.clone() });
         }
@@ -51,7 +52,18 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
 
     let files = s.diff.files();
     let (adds, dels): (usize, usize) = files.iter().fold((0, 0), |(a, d), f| (a + f.additions(), d + f.deletions()));
-    let summary = row().w_full().px(20.0).py(10.0).gap(10.0).center_y().child(theme::pill(k, state.label(), theme::state_color(k, state))).child(theme::muted(k, format!("{} file{} changed · +{adds} −{dels} · never pushed", files.len(), if files.len() == 1 { "" } else { "s" }))).key("review-summary");
+    let summary = row()
+        .w_full()
+        .px(20.0)
+        .py(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(theme::pill(k, state.label(), theme::state_color(k, state)))
+        .child(theme::muted(k, format!("{} file{} changed · +{adds} −{dels} · never pushed", files.len(), if files.len() == 1 { "" } else { "s" })).grow(1.0).shrink().truncate())
+        .child(fix)
+        .child(copy)
+        .child(merge)
+        .key("review-summary");
 
     let mut body = col().key("review").w_full().h_full().min_h(0.0).child(summary);
     if let Some(why) = &r.blocker {
@@ -69,5 +81,5 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     } else {
         body.child(col().w_full().grow(1.0).min_h(0.0).child(DiffView::new(|s: &UiState| &s.diff, |s: &mut UiState| &mut s.diff).key("review-diff").scroll_bar(true).build(s, k)))
     };
-    Page::new(body).title(format!("Review · {title}")).leading(back).trailing(refresh).trailing(fix).trailing(copy).trailing(merge).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+    Page::new(body).title(format!("Review · {title}")).leading(back).trailing(refresh).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
 }

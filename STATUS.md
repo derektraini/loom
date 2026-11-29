@@ -13,24 +13,30 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 | M5 Standing context | DONE | [scorecard](evidence/m5/scorecard.md) · [scenes](evidence/m5/scenes/) | PASS 55 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M6 Library + review | DONE | [scorecard](evidence/m6/scorecard.md) · [scenes](evidence/m6/scenes/) | PASS 62 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M7 Usage + lifecycle | DONE | [scorecard](evidence/m7/scorecard.md) · [scenes](evidence/m7/scenes/) | PASS 73 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
-| M8 pi | pending | | |
+| M8 pi | DONE | [scorecard](evidence/m8/scorecard.md) · [scenes](evidence/m8/scenes/) | PASS 77 · FAIL 0 · BLOCKED 0 · DEFERRED 0. pi adapter (RPC threads, JSON-mode coordinator), fake pi mode, real pi smoke through the repo-local install. |
 | M9 Schedules + polish | pending | | |
 | M10 Wrap | pending | | |
 
-## Spike answers so far
+## Spikes
 
-- **S1** Rune at rev `7f12372e` builds on macOS 27.3 with Rust 1.99.1 (native Metal backend, no fallback needed). Cold build of the app crate: 1m41s.
-- **S2** `headless_runtime` gives `setup` a no-op waker, but `rt.frame()` calls `poll`, so hub events pushed from another thread are drained by framing. Proven by `ui_smoke::a_typed_message_round_trips…`.
-- **S3** Kit `TextArea`: `Key::Text` types into the focused field; plain Enter calls `on_submit`; Shift+Enter is the newline.
-- **S4** `SplitView` + inspector + streaming `Markdown` + `ScrollSpec::stick_bottom()` compose. `virtual_rows` is not used yet (plain keyed column); revisit if long conversations are slow.
-- **S5** `--script` against live processes was not attempted; dynamic flows are driven through `headless_runtime` tests (the plan's fallback), scripts stay for fixture scenes.
+All twelve are answered in [SPIKES.md](SPIKES.md) (S1–S5 Rune, S6–S10 claude protocol, S11 notifications, S12 pi).
 
 ## Decisions taken without blocking (defaults used)
 
 1. Element keys are flat (`composer-input`), not slash paths; see `docs/keys.md`.
 2. Thread branches are `loom/<project>/<tid>-<slug>` (the plan had `loom/<tid>-<slug>`) so two projects on one repository cannot collide.
 3. Evidence is committed in the repo under `evidence/` (the plan put it under `~/Developer/Results`), per the brief.
+4. The worker ceiling is 2 running threads across the whole app (the brief), not the plan's default of 3. The Settings picker offers 1 or 2.
+5. A coordinator error or timeout retries the same event once; only a reply that is not an envelope gets a "repair" prompt. After the one retry the manual chooser appears (amendment A4).
+6. "Allow for this thread" allows the whole tool for the session and is remembered by Loom across process respawns (the CLI's own session rules die with the process; spike S10).
+7. `AskUserQuestion` from a worker is denied with a message telling it to ask through its report (spike S7). Workers cannot open an interview UI.
+8. The in-app merge is built, guarded as the plan specified (clean checkout on the base branch, `--no-ff`, abort on conflict, never push). The cross-review suggested shipping only "Copy merge command"; both are on the Review page.
+9. Code for M2–M7 was written in one pass ahead of the ladder; each milestone still has its own verify run, commit and tag.
 
 ## Decisions for Derek
 
-(none yet)
+1. **Default permission mode for threads.** It is `auto`, the plan's default. In spike S6 the CLI's own classifier, in `auto`, ran an `rm -rf` on a directory outside the working directory without asking (a scratch directory made for the test, on haiku). Loom cannot make `auto` ask. Options: keep `auto` (least friction), or default new projects to `acceptEdits` (file edits pass, commands ask in the thread). The setting is per project in Settings > General either way.
+2. **pi on PATH.** pi is not installed globally on this Mac. For the build it is installed repo-local at `.tools/pi` and the real smoke uses it through `LOOM_PI_BIN`. The app shows "pi · not installed" until pi is on PATH or `pi_bin` is set in `~/Library/Application Support/Loom/config.json`. Install it globally, or point the config at a copy you choose?
+3. **Keep the in-app merge button?** It only runs in a clean checkout on the base branch and aborts on conflict, but it does write a merge commit into your real repository when you click it. The alternative is copy-command only.
+4. **Hosted inference is the reading of "local" used here** (amendment A6): everything Loom owns stays on this Mac, and prompts go to the model provider through your own signed-in `claude` / `pi`. The New project dialog and Settings say so. Confirm that is what you want.
+5. **Default models.** New projects default to opus/low for the coordinator and opus/medium for threads (the Projects defaults). All real-CLI checks ran on haiku at low effort. Change the defaults in `config.json` if opus everywhere is more than you want to spend.

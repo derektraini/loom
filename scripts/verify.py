@@ -123,6 +123,19 @@ CHECKS = [
     ("M7.scene.paused", 7, "F9", "Scene: paused banner", "scene", "paused"),
     ("M7.scene.cli-missing", 7, "A3", "Scene: CLI-missing banner", "scene", "cli-missing"),
     ("M7.scene.route-choice", 7, "A4", "Scene: manual routing chooser with the stuck banner", "scene", "route-choice"),
+
+    ("M8.pi-parser", 8, "F7", "pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume", "test", "-p loom-engine --lib pi"),
+    ("M8.pi-engine", 8, "F7", "pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope", "test", "-p loom-engine --test fake_pi"),
+    ("M8.pi-hub", 8, "F7", "pi threads and a pi coordinator through the same hub; per-task provider override", "test", "-p loom-core --test hub_lifecycle pi_threads"),
+    ("M8.real.R10", 8, "F7", "REAL: a pi thread streams text, records usage, and resumes its session", "real", "r10"),
+
+    ("M9.cron", 9, "F10", "Cron parser and next-fire computation", "test", "-p loom-core --lib schedule"),
+    ("M9.schedule", 9, "F10", "A schedule fires once under the fake clock, routes like a request, and is skipped while paused", "test", "-p loom-core --test hub_lifecycle a_schedule_fires"),
+    ("M9.scene.scheduled", 9, "F10", "Scene: Scheduled tab", "scene", "scheduled"),
+    ("M9.notify-policy", 9, "F10", "Notification policy per project setting (default / every turn / off)", "test", "-p loom-app --lib notification_policy"),
+    ("M9.dot", 9, "F4", "UI: the attention dot shows when a thread needs you and the Overview is closed", "test", "-p loom-app --test ui_flows the_dot_shows"),
+    ("M9.a11y", 9, "infra", "UI: every control on the live main screen has an accessible name", "test", "-p loom-app --test ui_flows every_control"),
+    ("M9.visual", 9, "infra", "Agent-reviewed visual rubric over every scene (clipping, overlap, contrast, empty states, alignment) >= 90%", "cmd", "python3 scripts/check_visual.py"),
 ]
 
 # Keys each scene must contain (flat, stable; see docs/keys.md).

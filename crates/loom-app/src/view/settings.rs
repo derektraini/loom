@@ -90,6 +90,10 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
     let (cm, ce) = (p.coordinator.clone(), p.coordinator.clone());
     let coord_model = select(s, k, layer, "settings-coord-model", &MODELS, &p.coordinator.model, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { model: v.to_owned(), ..cm.clone() }), ..ProjectPatch::default() }));
     let coord_effort = select(s, k, layer, "settings-coord-effort", &EFFORTS, &p.coordinator.effort, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { effort: v.to_owned(), ..ce.clone() }), ..ProjectPatch::default() }));
+    let cp = p.coordinator.clone();
+    let usable: Vec<&str> = s.probes.iter().filter(|x| x.usable()).map(|x| x.provider.as_str()).collect();
+    let coord_provider_opts: Vec<&str> = if usable.is_empty() { vec!["claude"] } else { usable };
+    let coord_provider = select(s, k, layer, "settings-coord-provider", &coord_provider_opts, &p.coordinator.provider, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { provider: v.to_owned(), ..cp.clone() }), ..ProjectPatch::default() }));
     let (tm, te, tp) = (p.threads.clone(), p.threads.clone(), p.threads.clone());
     let thread_model = select(s, k, layer, "settings-thread-model", &MODELS, &p.threads.model, move |s, v| patch(s, ProjectPatch { threads: Some(AgentChoice { model: v.to_owned(), ..tm.clone() }), ..ProjectPatch::default() }));
     let thread_effort = select(s, k, layer, "settings-thread-effort", &EFFORTS, &p.threads.effort, move |s, v| patch(s, ProjectPatch { threads: Some(AgentChoice { effort: v.to_owned(), ..te.clone() }), ..ProjectPatch::default() }));
@@ -164,10 +168,11 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(goal)
         .child(save_meta)
         .child(section(k, "Coordinator", "The project conversation. It routes work and answers quick questions; it never edits files."))
+        .child(setting(k, "Provider", "claude returns a structured reply; pi replies with a JSON block Loom parses.", coord_provider))
         .child(setting(k, "Model", "", coord_model))
         .child(setting(k, "Effort", "Low keeps routing fast and cheap.", coord_effort))
         .child(section(k, "Threads", "Defaults for new threads. A running thread picks up changes the next time its process starts."))
-        .child(setting(k, "Provider", "Which signed-in CLI runs threads.", thread_provider))
+        .child(setting(k, "Provider", "Which signed-in CLI runs threads. pi threads run unattended: pi has no permission prompts.", thread_provider))
         .child(setting(k, "Model", "", thread_model))
         .child(setting(k, "Effort", "", thread_effort))
         .child(setting(k, "Permission mode", "auto: the CLI's own classifier decides and rarely asks. acceptEdits or manual: commands and writes ask you, in the thread.", perm))
@@ -207,7 +212,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
         files = files.child(theme::muted(k, "Nothing saved yet. Tell Claude \"remember that…\" in the conversation, or let threads report what they learn.").wrap());
     }
 
-    let mut out = col().key("settings-memory").w_full().gap(10.0).child(section(k, "Memory", "")).child(toggle).child(row().w_full().center_y().child(section(k, "Auto memory", "Files Claude keeps for this project. You can read, edit and delete them.")).child(spacer()).child(undo)).child(files);
+    let mut out = col().key("settings-memory").w_full().gap(10.0).child(section(k, "Memory", "")).child(toggle).child(row().w_full().gap(12.0).items_end().child(col().grow(1.0).shrink().child(section(k, "Auto memory", "Files Claude keeps for this project. You can read, edit and delete them."))).child(undo)).child(files);
     if let Some(file) = &s.memory_file {
         let (a, b) = (slug.clone(), slug.clone());
         let (fa, fb) = (file.clone(), file.clone());
@@ -372,7 +377,7 @@ fn usage_tab(s: &UiState, k: &Kit) -> El {
 
     let meter = |label: &str, value: Option<f32>, key: &str| {
         let pct = value.map(|v| if v > 1.0 { v / 100.0 } else { v }.clamp(0.0, 1.0));
-        setting(k, label, &pct.map(|p| format!("{:.0}% used", p * 100.0)).unwrap_or_else(|| "Not reported yet".into()), col().w(180.0).child(Progress::new(Some(pct.unwrap_or(0.0))).label(label.to_owned()).build(k))).key(key.to_owned())
+        setting(k, label, &pct.map(|p| format!("{:.0}% used", p * 100.0)).unwrap_or_else(|| "Not reported yet".into()), col().w(180.0).child(Progress::new(Some(pct.unwrap_or(0.0))).build(k))).key(key.to_owned())
     };
     let mut out = col().key("settings-usage").w_full().gap(10.0).child(section(k, "Usage", "Tokens by thread and by the conversation. Idle threads cost nothing: their processes are closed.")).child(table).child(text("* API-equivalent cost reported by the CLI, as per-turn deltas. A subscription is not billed this amount.").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
     out = out.child(section(k, "Plan limits", "As last reported by the CLI.")).child(meter("Five-hour window", v.meters.five_hour, "settings-usage-5h")).child(meter("Seven-day window", v.meters.seven_day, "settings-usage-7d"));
@@ -423,7 +428,7 @@ fn advanced(s: &UiState, k: &Kit, p: &Project) -> El {
         .child(setting(k, "Restart Claude", "If replies aren't getting through: stops the coordinator's current turn and clears its queue. Threads are not touched.", restart))
         .child(setting(k, "Archive", "Hides the project and stops its threads. Unarchive from the sidebar.", archive))
         .child(setting(k, "Delete", "Removes the project's files from this Mac. Branches are always kept.", delete))
-        .child(row().w_full().center_y().child(section(k, "Command-line tools", "Loom drives your own signed-in CLIs. It finds them through your login shell, so it works when launched from Finder.")).child(spacer()).child(recheck))
+        .child(row().w_full().gap(12.0).items_end().child(col().grow(1.0).shrink().child(section(k, "Command-line tools", "Loom drives your own signed-in CLIs. It finds them through your login shell, so it works when launched from Finder."))).child(recheck))
         .child(cli)
         .child(theme::faint(k, "While any thread is working, Loom holds a keep-awake assertion (caffeinate -i) so the Mac does not idle-sleep.").wrap())
 }

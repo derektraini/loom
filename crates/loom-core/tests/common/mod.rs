@@ -92,9 +92,11 @@ impl H {
     fn spawn(home: &Path, scenario: &Path, log: &Path, clock: &Arc<AtomicI64>) -> (HubHandle, Receiver<UiEvent>) {
         let claude = Arc::new(loom_engine::claude::Claude::at(loom_fakeagent::bin_path()));
         let provider = Arc::new(WithEnv::new(claude, &[("FAKEAGENT_SCENARIO", &scenario.to_string_lossy()), ("FAKEAGENT_LOG", &log.to_string_lossy())]));
+        let env = [("FAKEAGENT_SCENARIO", &*scenario.to_string_lossy()), ("FAKEAGENT_LOG", &*log.to_string_lossy())];
+        let pi: Arc<dyn loom_engine::Provider> = Arc::new(WithEnv::new(Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
         let (sink, rx) = hub::channel_sink();
         let mut opts = HubOptions::new(home, sink);
-        opts.providers = Some(vec![provider]);
+        opts.providers = Some(vec![provider, pi]);
         opts.tick = Duration::from_millis(20);
         let c = clock.clone();
         opts.clock = Some(Arc::new(move || c.load(Ordering::SeqCst)));

@@ -205,3 +205,25 @@ fn every_control_on_the_live_main_screen_has_an_accessible_name() {
     }
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+#[test]
+fn the_dot_shows_when_a_thread_needs_you_and_the_overview_is_closed() {
+    let rules = json!([
+        coord("audit", "Started **Audit**.", json!([{"type": "start_thread", "title": "Audit", "prompt": "audit job", "repo": null, "kind": "research"}])),
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "audit job"}, "script": [{"report": {"status": "needs_input", "summary": "Collected strings", "question": "Which locales?"}}]},
+    ]);
+    let f = Fake::new("dot", rules);
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "overview closed", |rt| !rt.state.inspector.is_open());
+    assert!(!has(&rt, "overview-dot"));
+    send_message(&mut rt, "audit the copy");
+    pump_until(&mut rt, 20.0, "the dot", |rt| has(rt, "overview-dot"));
+    // Opening the Overview clears it and shows the thread waiting with its question.
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "dot cleared, thread listed", |rt| !has(rt, "overview-dot") && inside(rt, "group:waiting_on_you", "thread:t-0001"));
+    assert!(screen_text(&rt).contains("Which locales?"));
+    loom_app::bridge::shutdown(&mut rt.state);
+}

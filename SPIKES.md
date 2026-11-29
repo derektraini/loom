@@ -171,3 +171,40 @@ this thread" button pass `Decision::AllowSession { rule: Some(claude::allow_tool
 Session rules live in the process: they are gone after the idle respawn with `--resume`, so if
 the choice should outlive the process the hub must remember it and re-answer (the planned in-app
 allowlist is still needed for that, just not for the shape).
+
+## S11
+
+**Question.** Do desktop notifications work from an unbundled binary?
+
+**Answer.** No. `rune_notify::available()` is false under `cargo run` (macOS only lets a bundled
+app with a bundle id post). The app therefore falls back to the Overview dot plus an in-app toast
+for the events that need the user (thread error, thread needs input), and posts real
+notifications only when launched from `Loom.app`. `loom --loom-notify-check` prints which case a
+launch is in; the M10 bundle check runs it from inside the bundle.
+
+## S12
+
+**Question.** pi: install, sign-in check, RPC round trip, resume by session id.
+
+**Ran.** `npm i --prefix .tools/pi @earendil-works/pi-coding-agent@1.7.0` (repo-local, ignored by
+git; nothing global). `pi auth check --provider anthropic --json` → `{"status":"ready",
+"authType":"oauth"}` using the existing `~/.pi/agent` login. A live `pi --mode rpc --session-dir
+<dir> --session-id <id> --model anthropic/claude-haiku-5-5 --thinking off` round trip
+(`fixtures/pi/pi-1.7.0-rpc-turn1.capture.txt`), then `scripts/smoke_real.sh r10` through the hub.
+
+**Answer.** Works. Notes that shaped the adapter:
+
+- `--session-id` opens the session with that id for the cwd or creates it (stderr warns on
+  create), so one flag serves both the first spawn and every resume. Sessions live in
+  `threads/<tid>/pi-sessions`.
+- Usage arrives per assistant message (`message_end.message.usage`, with `cost.total` for that
+  message), not per turn: the adapter sums a turn's messages and reports a cumulative cost seeded
+  from `get_session_stats.cost` at startup, so the hub's checkpoint-delta accounting (A2) is the
+  same as for claude.
+- `agent_end` is not the end: only `agent_settled` means pi will not continue by itself.
+- pi has no per-tool permission prompts and no JSON-schema output. Threads on pi are marked
+  "unattended" in the UI; a pi coordinator is asked for a fenced JSON envelope, which the same
+  fallback parser reads (verified live with `loomctl oneshot --provider pi`).
+- The one-shot prompt goes in on stdin (pi prepends piped stdin to the first prompt argument).
+- pi is not on PATH on this Mac. Loom finds it through `LOOM_PI_BIN`, the `pi_bin` config key, or
+  PATH; without one of those the app shows "pi · not installed".

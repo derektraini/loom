@@ -8,6 +8,7 @@ use crate::args::Args;
 use loom_core::hub::{self, Command, HubHandle, HubOptions, PermChoice, ProjectPatch, UiEvent};
 use loom_core::model::*;
 use loom_core::store::Store;
+use loom_engine::Provider;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -315,6 +316,44 @@ fn r9(s: &mut S) -> Check {
     Ok(format!("two threads, distinct worktrees and branches ({} / {}), each with only its own file", a.branch.clone().unwrap_or_default(), b.branch.clone().unwrap_or_default()))
 }
 
+fn r10(s: &mut S) -> Check {
+    let pi = loom_engine::pi::Pi::resolve().probe();
+    if pi.path.is_none() {
+        return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
+    }
+    if !pi.usable() {
+        return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
+    }
+    let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
+    s.hub.send(Command::UpdateProject { slug: "smoke".into(), patch: ProjectPatch { threads: Some(choice), ..ProjectPatch::default() } });
+    s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.provider == "pi"))?;
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Pi ping".into(), prompt: "Do not use any tools. Reply with the single word PONG and remember the word BANANA.".into(), repo: None });
+    s.wait("the pi turn", 240, |s| s.settled("t-0001"))?;
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    if t.provider != "pi" {
+        return Err(format!("the thread ran on {}", t.provider));
+    }
+    let tr = s.store.transcript("smoke", "t-0001");
+    let said: String = tr.iter().filter(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    if !said.to_uppercase().contains("PONG") {
+        return Err(format!("no PONG in the transcript; state {:?} ({}); said {:?}", t.state, t.reason, clip(&said, 200)));
+    }
+    let rows: Vec<UsageRow> = s.store.usage("smoke").into_iter().filter(|r| r.scope == "thread").collect();
+    let Some(u) = rows.first() else { return Err("no usage row for the pi thread".into()) };
+    if u.provider != "pi" || u.input + u.output + u.cache_read + u.cache_write == 0 {
+        return Err(format!("usage row is wrong: provider {} tokens {}", u.provider, u.input + u.output));
+    }
+    // A follow-up reopens the same pi session and still knows the word.
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not use any tools. What word did I ask you to remember? Reply with just that word.".into() });
+    s.wait("the second pi turn", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns >= 2 && x.state != ThreadState::Working))?;
+    let tr = s.store.transcript("smoke", "t-0001");
+    let last = tr.iter().rev().find(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).unwrap_or_default();
+    if !last.to_uppercase().contains("BANANA") {
+        return Err(format!("the second turn did not carry the session context: {:?}", clip(&last, 120)));
+    }
+    Ok(format!("pi {} thread streamed PONG, usage {} in / {} out tokens (cost {:?}), follow-up resumed the session and recalled BANANA", pi.version.unwrap_or_default(), u.input, u.output, u.cost_usd))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -344,7 +383,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r8a" => r8a(&mut s),
         "r8b" => r8b(&mut s),
         "r9" => r9(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9)"),
+        "r10" => r10(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10)"),
     };
     s.hub.shutdown();
     match result {

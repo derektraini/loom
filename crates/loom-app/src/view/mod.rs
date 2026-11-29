@@ -118,7 +118,7 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                         .build(k)
                         .key("confirm-delete"),
                 );
-            Dialog::new("confirm", format!("Delete \"{name}\"?")).open(true).width(460.0).on_close(close).child(body.child(actions)).build(k, layer);
+            Dialog::new("confirm", format!("Delete \"{name}\"?")).open(true).width(460.0).fit().on_close(close).child(body.child(actions)).build(k, layer);
         }
         Some(Confirm::Replace { slug, paths, names }) => {
             let (slug, paths) = (slug.clone(), paths.clone());
@@ -135,7 +135,7 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                         .key("confirm-replace"),
                 ),
             );
-            Dialog::new("confirm", "Replace existing files?").open(!names.is_empty()).width(460.0).on_close(close).child(body).build(k, layer);
+            Dialog::new("confirm", "Replace existing files?").open(!names.is_empty()).width(460.0).fit().on_close(close).child(body).build(k, layer);
         }
         None => {}
     }

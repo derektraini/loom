@@ -62,5 +62,24 @@ pub fn app() -> App<UiState> {
 }
 
 pub fn run() {
-    app().run();
+    // `loom --loom-notify-check`: say whether desktop notifications can be posted from this
+    // launch (only a bundled .app can) and exit. Used by the bundle check in scripts/verify.py.
+    if std::env::args().any(|a| a == "--loom-notify-check") {
+        println!("notifications available: {}", rune_notify::available());
+        return;
+    }
+    let app = app();
+    // Clicking a notification brings Loom forward on the project it was about.
+    let handle = app.handle();
+    rune_notify::on_click(move |click| {
+        let slug = click.get("project").map(str::to_owned);
+        handle.update(move |s, _| {
+            if let Some(slug) = slug.filter(|sl| s.projects.iter().any(|p| &p.slug == sl)) {
+                s.select_project(&slug);
+                s.inspector.set_open(true);
+            }
+        });
+        handle.focus();
+    });
+    app.run();
 }

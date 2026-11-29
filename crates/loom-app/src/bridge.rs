@@ -80,13 +80,7 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
 /// carry the same news.
 pub fn notify(s: &mut UiState, slug: &str, kind: &str, title: &str, body: &str) {
     let mode = s.projects.iter().find(|p| p.slug == slug).map(|p| p.notifications).unwrap_or_default();
-    let wanted = match (mode, kind) {
-        (NotifyMode::Off, _) => false,
-        (NotifyMode::EveryTurn, _) => true,
-        (NotifyMode::Default, "thread_turn") => false,
-        (NotifyMode::Default, _) => true,
-    };
-    if !wanted || s.fixture {
+    if !wants_notification(mode, kind) || s.fixture {
         return;
     }
     if rune_notify::available() {
@@ -100,9 +94,36 @@ pub fn notify(s: &mut UiState, slug: &str, kind: &str, title: &str, body: &str) 
     }
 }
 
+/// The per-project notification policy: by default Claude posted, a thread errored, or a thread
+/// needs input; optionally every thread turn; or nothing.
+pub fn wants_notification(mode: NotifyMode, kind: &str) -> bool {
+    match (mode, kind) {
+        (NotifyMode::Off, _) => false,
+        (NotifyMode::EveryTurn, _) => true,
+        (NotifyMode::Default, "thread_turn") => false,
+        (NotifyMode::Default, _) => true,
+    }
+}
+
 /// Stop the hub (and with it every child process) when the app quits.
 pub fn shutdown(s: &mut UiState) {
     if let Some(h) = s.hub.take() {
         h.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_policy_follows_the_project_setting() {
+        for kind in ["coordinator", "thread_error", "thread_needs_input"] {
+            assert!(wants_notification(NotifyMode::Default, kind));
+            assert!(wants_notification(NotifyMode::EveryTurn, kind));
+            assert!(!wants_notification(NotifyMode::Off, kind));
+        }
+        assert!(!wants_notification(NotifyMode::Default, "thread_turn"));
+        assert!(wants_notification(NotifyMode::EveryTurn, "thread_turn"));
     }
 }

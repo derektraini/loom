@@ -67,6 +67,10 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         _ => "research".to_owned(),
     };
     let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, t.state.label(), ink).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
+    if t.provider != "claude" {
+        // pi has no per-tool permission prompts: its threads run unattended.
+        meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
+    }
     if matches!(t.state, ThreadState::ReadyForReview) || (t.git.ahead > 0 && t.state != ThreadState::Resolved) {
         let (sl, th) = (slug.clone(), tid.to_owned());
         meta = meta.child(
@@ -140,7 +144,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
                 "failed" => Some("not delivered"),
                 _ => None,
             };
-            col().key(key).w_full().items_end().gap(2.0).child(col().max_w(320.0).px(12.0).py(8.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(it.text.clone()).font(k.ty.small).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))).children(note.map(|n| theme::faint(k, n)))
+            col().key(key).w_full().pl(28.0).items_end().gap(2.0).child(col().shrink().max_w(320.0).px(12.0).py(8.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(it.text.clone()).font(k.ty.small).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))).children(note.map(|n| theme::faint(k, n)))
         }
         "assistant" => col().key(key).w_full().child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k)),
         "tool" => {

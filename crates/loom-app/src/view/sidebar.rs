@@ -56,7 +56,8 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
     let (label, detail, bad) = match s.claude() {
         _ if !s.probed => ("Checking claude…".to_owned(), String::new(), false),
         Some(p) if p.usable() => (format!("claude {}", p.version.clone().unwrap_or_default().split_whitespace().next().unwrap_or("")), "signed in".to_owned(), false),
-        Some(p) => ("claude".to_owned(), p.problems.first().cloned().unwrap_or_else(|| "unavailable".into()), true),
+        // The full reason is in the banner and in Settings > Advanced; the footer stays short.
+        Some(p) => ("claude".to_owned(), if p.path.is_none() { "not found" } else if p.signed_in == Some(false) { "not signed in" } else { "unavailable" }.to_owned(), true),
         None => ("claude".to_owned(), "not found".to_owned(), true),
     };
     let mut footer = SidebarRow::new(label).detail(detail).height(30.0).on_select(|s: &mut UiState, _| {

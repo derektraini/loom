@@ -53,7 +53,7 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
 
     let mut main = col().w_full().h_full().min_h(0.0);
     if any_banner {
-        main = main.child(col().w_full().items_center().px(24.0).pt(12.0).child(banners));
+        main = main.child(col().w_full().items_center().px(24.0).pt(12.0).pb(10.0).child(banners));
     }
     main.child(k.scroll_bar(col().key("conv").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(col().w_full().items_center().px(24.0).child(list))))
         .child(col().w_full().items_center().px(24.0).pb(16.0).child(composer(s, k, p, v.busy)))
@@ -93,7 +93,7 @@ fn welcome(p: &Project, k: &Kit) -> El {
 fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
     let key = format!("entry:{}", e.n);
     match e.kind.as_str() {
-        "user" => row().key(key).w_full().justify_end().child(col().max_w(COLUMN * 0.82).px(14.0).py(9.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(e.text.clone()).font(k.ty.body).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))),
+        "user" => row().key(key).w_full().pl(56.0).justify_end().child(col().shrink().max_w(COLUMN * 0.82).px(14.0).py(9.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(e.text.clone()).font(k.ty.body).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))),
         "coordinator" => col().key(key).w_full().child(Markdown::new(e.text.clone()).selectable(true).on_link_tx(|_: &mut UiState, url, tx| drop(tx.open_url(url))).build(k)),
         "thread_card" => thread_card(s, k, key, e),
         "suggestions" => suggestions(k, slug, key, e),

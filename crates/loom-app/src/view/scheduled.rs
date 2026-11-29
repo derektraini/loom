@@ -57,19 +57,31 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
         };
         let last = sc.last_run.map(|t| format!(" · last {}", format_local(t))).unwrap_or_default();
         list = list.child(
-            theme::card(k).key(format!("sched:{}", sc.id)).child(
-                row()
-                    .w_full()
-                    .px(12.0)
-                    .py(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(rune::icon(&theme::CLOCK, 16.0).color(k.c.icon_muted))
-                    .child(col().grow(1.0).shrink().gap(2.0).child(text(sc.title.clone()).font(k.ty.ui).color(k.c.text_base).truncate()).child(theme::faint(k, format!("{} · {next}{last}", sc.cron)).truncate()))
-                    .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).key(format!("sched-run:{}", sc.id)))
-                    .child(Switch::new(sc.enabled).label("Enabled").hide_label().on_toggle(move |s: &mut UiState| s.send(Command::ToggleSchedule { slug: b.clone(), id: ib.clone() })).build(k).key(format!("sched-toggle:{}", sc.id)))
-                    .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).key(format!("sched-delete:{}", sc.id))),
-            ),
+            theme::card(k)
+                .key(format!("sched:{}", sc.id))
+                .child(
+                    row()
+                        .w_full()
+                        .px(12.0)
+                        .pt(10.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(rune::icon(&theme::CLOCK, 16.0).color(k.c.icon_muted))
+                        .child(text(sc.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).shrink())
+                        .child(Switch::new(sc.enabled).label("Enabled").hide_label().on_toggle(move |s: &mut UiState| s.send(Command::ToggleSchedule { slug: b.clone(), id: ib.clone() })).build(k).key(format!("sched-toggle:{}", sc.id))),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .pl(36.0)
+                        .pr(8.0)
+                        .pb(6.0)
+                        .gap(4.0)
+                        .center_y()
+                        .child(theme::faint(k, format!("{} · {next}{last}", sc.cron)).truncate().grow(1.0).shrink())
+                        .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).key(format!("sched-run:{}", sc.id)))
+                        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).key(format!("sched-delete:{}", sc.id))),
+                ),
         );
     }
     col().key("scheduled").w_full().grow(1.0).min_h(0.0).child(head).child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list)))

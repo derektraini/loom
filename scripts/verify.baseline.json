@@ -71,5 +71,9 @@
  "M7.scene.route-choice",
  "M7.scene.settings-advanced",
  "M7.scene.settings-usage",
- "M7.usage-unit"
+ "M7.usage-unit",
+ "M8.pi-engine",
+ "M8.pi-hub",
+ "M8.pi-parser",
+ "M8.real.R10"
 ]

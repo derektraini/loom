@@ -68,7 +68,7 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
     let disclosure = text("Projects, threads and memory stay on this Mac. Prompts and project text are sent to the model provider through your own signed-in CLI.").key("np-disclosure").font(k.ty.text_xsmall).color(k.c.text_faint).wrap();
     let actions = row().w_full().gap(8.0).center_y().child(spacer()).child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).key("np-cancel")).child(Button::new("Create project").variant(ButtonVariant::Contrast).on_press(create).build(k).key("np-create"));
     let body = col().w_full().padding(16.0).gap(14.0).child(name).child(goal).child(context).child(disclosure).child(actions);
-    Dialog::new("new-project", "New project").open(np.open).width(520.0).on_close(close).child(body).build(k, layer);
+    Dialog::new("new-project", "New project").open(np.open).width(520.0).fit().on_close(close).child(body).build(k, layer);
 }
 
 fn chosen(k: &Kit, kind: &str, path: &str, key: String, remove: impl Fn(&mut UiState) + 'static) -> El {
