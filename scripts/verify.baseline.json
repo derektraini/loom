@@ -60,5 +60,16 @@
  "M6.merge",
  "M6.scene.context",
  "M6.scene.review",
- "M6.ui-context"
+ "M6.ui-context",
+ "M7.archive-delete",
+ "M7.keep-awake",
+ "M7.limit",
+ "M7.pause",
+ "M7.restart-claude",
+ "M7.scene.cli-missing",
+ "M7.scene.paused",
+ "M7.scene.route-choice",
+ "M7.scene.settings-advanced",
+ "M7.scene.settings-usage",
+ "M7.usage-unit"
 ]
