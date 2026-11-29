@@ -31,5 +31,20 @@
  "M3.report-guard",
  "M3.stop",
  "M3.thread-composer",
- "M3.ui-thread"
+ "M3.ui-thread",
+ "M4.cap",
+ "M4.crash",
+ "M4.fsm",
+ "M4.needs-input",
+ "M4.quit-recovery",
+ "M4.real.R8",
+ "M4.real.R9",
+ "M4.resolve",
+ "M4.scene.overview-groups",
+ "M4.scene.permission",
+ "M4.scene.suggestions",
+ "M4.scene.thread-open",
+ "M4.suggestions",
+ "M4.ui-suggestions",
+ "M4.uncertain-dispatch"
 ]
