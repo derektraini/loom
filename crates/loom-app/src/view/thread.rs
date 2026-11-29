@@ -155,7 +155,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
     match it.kind.as_str() {
         "user" => {
             let note = match it.status.as_str() {
-                "pending" => Some("waiting to be delivered"),
+                "pending" | "sending" => Some("waiting to be delivered"),
                 "uncertain" => Some("delivery uncertain; not re-sent"),
                 "failed" => Some("not delivered"),
                 _ => None,

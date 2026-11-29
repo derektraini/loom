@@ -36,9 +36,18 @@ impl Hub {
             }
             // Idle grace: a thread's process is closed after sitting idle; the next message resumes it.
             let grace = Duration::from_secs(self.cfg.idle_grace_secs);
-            let idle: Vec<String> = self.projects[slug].live.iter().filter(|(_, l)| !l.in_turn && !l.preparing && l.idle_since.is_some_and(|t| t.elapsed() >= grace)).map(|(t, _)| t.clone()).collect();
+            let idle: Vec<String> = self.projects[slug].live.iter().filter(|(_, l)| !l.holds_slot() && l.idle_since.is_some_and(|t| t.elapsed() >= grace)).map(|(t, _)| t.clone()).collect();
             for tid in idle {
                 self.close_session(slug, &tid);
+            }
+            // A turn that was owed (a message queued mid-turn) but never started within 30 s is
+            // written off, so a provider that dropped it cannot hold a worker slot forever.
+            if let Some(p) = self.projects.get_mut(slug) {
+                for l in p.live.values_mut().filter(|l| !l.in_turn && l.gap_since.is_some_and(|t| t.elapsed() > Duration::from_secs(30))) {
+                    l.pending_turns = 0;
+                    l.gap_since = None;
+                    l.idle_since = Some(Instant::now());
+                }
             }
             // Liveness: a process that vanished without an exit event is treated as lost.
             let dead: Vec<String> = self.projects.get_mut(slug).map(|p| p.live.iter_mut().filter_map(|(t, l)| (l.in_turn && l.last_emit.elapsed() > Duration::from_secs(10) && l.session.as_mut().is_some_and(|s| !s.is_alive())).then(|| t.clone())).collect()).unwrap_or_default();
@@ -77,6 +86,8 @@ impl Hub {
     pub(crate) fn continue_after_limit(&mut self, slug: &str, tid: &str) {
         if let Some(t) = self.thread_mut(slug, tid) {
             t.limit_resets_at = None;
+            // Once per limit: not re-armed until a turn completes normally.
+            t.limit_continued = true;
         }
         self.save_thread(slug, tid);
         self.send_to_thread(slug, tid, "The usage limit has reset. Continue where you left off.");
@@ -98,9 +109,11 @@ impl Hub {
         for (tid, state, pending_prompt) in tids {
             let items = self.store.transcript(slug, &tid);
             let pending: Vec<(u64, String)> = items.iter().filter(|i| i.kind == "user" && i.status == "pending").map(|i| (i.n, i.text.clone())).collect();
+            // A message caught between "about to write" and "written" may have reached the worker.
+            let mid_send = items.iter().any(|i| i.kind == "user" && i.status == "sending");
             match state {
                 // A queued thread whose prompt never left the app is certain-not-dispatched: it may start.
-                ThreadState::Queued if pending_prompt || !pending.is_empty() => {
+                ThreadState::Queued if !mid_send && (pending_prompt || !pending.is_empty()) => {
                     if let Some(p) = self.projects.get_mut(slug) {
                         let rt = p.rt.entry(tid.clone()).or_default();
                         rt.items = items;
@@ -113,12 +126,12 @@ impl Hub {
                     let path = self.store.transcript_path(slug, &tid);
                     let mut items = items;
                     let mut touched = false;
-                    for i in items.iter_mut().filter(|i| i.kind == "user" && i.status == "pending") {
+                    for i in items.iter_mut().filter(|i| i.kind == "user" && (i.status == "pending" || i.status == "sending")) {
                         i.status = "uncertain".into();
                         touched = true;
                     }
                     for i in items.iter_mut().filter(|i| (i.kind == "tool" && i.status == "running") || (i.kind == "permission" && i.status == "open")) {
-                        i.status = "interrupted".into();
+                        i.status = if i.kind == "permission" { "expired".into() } else { "interrupted".into() };
                         touched = true;
                     }
                     if touched {
@@ -133,7 +146,7 @@ impl Hub {
                         let path = self.store.transcript_path(slug, &tid);
                         let mut items = items;
                         for i in items.iter_mut().filter(|i| i.kind == "permission" && i.status == "open") {
-                            i.status = "interrupted".into();
+                            i.status = "expired".into();
                         }
                         let _ = store::write_jsonl(&path, &items);
                         self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
@@ -220,7 +233,7 @@ impl Hub {
 
     /// Hold a `caffeinate -i` assertion while any thread is working (setting, default on).
     pub(crate) fn update_keep_awake(&mut self) {
-        let working = self.cfg.keep_awake && !self.stopping && self.projects.values().any(|p| p.live.values().any(|l| l.in_turn || l.preparing));
+        let working = self.cfg.keep_awake && !self.stopping && self.projects.values().any(|p| p.live.values().any(|l| l.holds_slot()));
         match (working, self.caffeinate.is_some()) {
             (true, false) => {
                 self.caffeinate = std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
@@ -251,15 +264,31 @@ impl Hub {
             if let Some(c) = run.cancel {
                 c.cancel();
             }
+            p.queue.push(run.q);
         }
         p.epoch += 1;
-        p.queue.clear();
-        p.pending_reports.clear();
-        p.reports_due = None;
+        // Say what will not be answered; thread reports are kept and flushed after a resume.
+        let dropped: Vec<String> = p
+            .queue
+            .drain(..)
+            .filter_map(|q| match q.event {
+                Event::UserMessage { text, .. } | Event::Repair { original: text, .. } => Some(clip(&text, 80)),
+                Event::ThreadReports { body } => {
+                    p.pending_reports.push(body);
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        p.reports_due = (!p.pending_reports.is_empty()).then(Instant::now);
         let lives: Vec<(String, Live)> = p.live.drain().collect();
+        if !dropped.is_empty() && !self.stopping {
+            self.note(slug, format!("Paused before the coordinator answered: {}. Send it again after resuming if you still need it.", dropped.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ")));
+        }
         let mut joins = Vec::new();
         for (tid, mut live) in lives {
             let pgid = live.pgid;
+            let had_session = live.session.is_some();
             if let Some(mut s) = live.session.take() {
                 if live.in_turn {
                     let _ = s.interrupt();
@@ -267,7 +296,12 @@ impl Hub {
                 joins.push(std::thread::spawn(move || s.close()));
             }
             self.unregister_child(pgid);
-            if live.in_turn || live.preparing {
+            self.expire_permissions(slug, &tid);
+            if live.preparing && !had_session {
+                // Still creating its worktree: nothing was dispatched, so the thread stays queued
+                // with its prompt pending and starts when the project is active again.
+                self.set_state(slug, &tid, &Ev::Enqueued);
+            } else if live.in_turn || live.pending_turns > 0 {
                 let why = if self.stopping { "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped." } else { "Stopped because the project was paused. Nothing will be re-sent on resume." };
                 self.tr_push(slug, &tid, "system", why, |_| {});
                 self.set_state(slug, &tid, &Ev::Lost(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));

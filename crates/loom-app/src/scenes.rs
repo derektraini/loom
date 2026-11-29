@@ -90,6 +90,8 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
         run_seq: 1,
         pending_prompt: false,
         allowed_tools: Vec::new(),
+        prepared: true,
+        limit_continued: false,
     }
 }
 

@@ -39,7 +39,10 @@ fn field(spec: &str, lo: u32, hi: u32) -> Result<(Vec<bool>, bool)> {
         let mut v = a;
         while v <= b {
             set[v as usize] = true;
-            v += step;
+            match v.checked_add(step) {
+                Some(next) => v = next,
+                None => break,
+            }
         }
     }
     Ok((set, any))
@@ -148,6 +151,12 @@ mod tests {
         assert!((1..=5).contains(&mday) && (hour == 8 || hour == 18) && min == 30);
         let sun = Cron::parse("0 0 * * 7").unwrap();
         assert_eq!(at(sun.next_after(1_800_000_000).unwrap()).0, 0);
+    }
+
+    #[test]
+    fn a_huge_step_does_not_overflow() {
+        let c = Cron::parse("1/4294967295 * * * *").unwrap();
+        assert!(c.next_after(0).is_some());
     }
 
     #[test]

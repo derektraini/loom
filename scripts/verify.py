@@ -125,6 +125,15 @@ CHECKS = [
     ("M7.scene.route-choice", 7, "A4", "Scene: manual routing chooser with the stuck banner", "scene", "route-choice"),
 
     ("M7.thread-model", 7, "F7", "A per-thread model change applies at the next process spawn, same session", "test", "-p loom-core --test hub_lifecycle a_per_thread_model"),
+    ("M4.review-slots", 4, "A1", "Review fix: a queued second turn keeps its worker slot (never three running)", "test", "-p loom-core --test hub_safety a_queued_second_turn"),
+    ("M4.review-prep-pause", 4, "A1", "Review fix: pausing during worktree preparation dispatches nothing; the pinned base survives", "test", "-p loom-core --test hub_safety pausing_during_preparation"),
+    ("M4.review-prep-quit", 4, "A1", "Review fix: quitting during setup leaves the thread queued; it starts later with its prompt", "test", "-p loom-core --test hub_safety quitting_during_setup"),
+    ("M4.review-hop-guard", 4, "A1", "Review fix: only a user-rooted turn may start threads, even through a read_thread hop", "test", "-p loom-core --test hub_safety only_a_user_rooted_turn"),
+    ("M4.review-sending", 4, "A1", "Review fix: a message caught mid-send is uncertain after a crash, never re-sent", "test", "-p loom-core --test hub_safety a_message_caught_mid_send"),
+    ("M4.review-expire", 4, "F3", "Review fix: a permission prompt dies with its turn; memory candidates survive a failed report turn", "test", "-p loom-core --test hub_safety a_prompt_dies"),
+    ("M4.review-pause-note", 4, "A1", "Review fix: pause names the unanswered message; a base that is not a local branch is refused", "test", "-p loom-core --test hub_safety pause_says_which"),
+    ("M7.review-limit-once", 7, "F8", "Review fix: limit auto-continue fires once, and never for a reset already in the past", "test", "-p loom-core --test hub_safety limit_auto_continue"),
+    ("M4.mid-turn-messages", 4, "F3", "Messages sent while a worktree is prepared or a turn runs are delivered once, in order, and the state follows", "test", "-p loom-core --test hub_lifecycle messages_sent_while"),
     ("M4.exploration", 4, "F1", "First-run exploration only proposes (suggestions), and only when asked", "test", "-p loom-core --test hub_routing first_run_exploration"),
     ("M4.read-thread", 4, "A5", "read_thread feeds a bounded digest into a second turn, at most two hops", "test", "-p loom-core --test hub_routing read_thread_feeds"),
     ("M4.coordinator-actions", 4, "F2", "Coordinator can park/resolve/stop threads and change enforced settings; cannot override running work", "test", "-p loom-core --test hub_routing the_coordinator_can_park"),
@@ -325,6 +334,13 @@ def main():
             prev = ROOT / "evidence" / f"m{ms}" / "verify.json"
             r = json.loads(prev.read_text())["results"].get(cid) if prev.exists() else None
             status, detail = (r["status"], f"carried from the m{ms} run: {r['detail']}") if r else ("DEFERRED", f"no m{ms} evidence to carry")
+        elif kind in ("real", "realcmd") and want == "all" and not REAL and (ROOT / "evidence" / "all" / "verify.json").exists() and json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"].get(cid, {}).get("status") in ("PASS", "FAIL", "BLOCKED") and "not run in this pass" not in json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"][cid]["detail"]:
+            # `all` without LOOM_REAL=1 does not spend usage again: it carries the verdict of the
+            # last `all` run that did execute the real check, and says so.
+            prev = json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())
+            r = prev["results"][cid]
+            d = r["detail"]
+            status, detail = r["status"], d if d.startswith("carried from") else f"carried from the real-CLI run of {prev['run']}: {d}"
         elif kind == "real":
             status, detail = real_check(arg, log)
         elif kind == "realcmd":

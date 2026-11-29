@@ -15,7 +15,13 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 | M7 Usage + lifecycle | DONE | [scorecard](evidence/m7/scorecard.md) · [scenes](evidence/m7/scenes/) | PASS 73 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M8 pi | DONE | [scorecard](evidence/m8/scorecard.md) · [scenes](evidence/m8/scenes/) | PASS 77 · FAIL 0 · BLOCKED 0 · DEFERRED 0. pi adapter (RPC threads, JSON-mode coordinator), fake pi mode, real pi smoke through the repo-local install. |
 | M9 Schedules + polish | DONE | [scorecard](evidence/m9/scorecard.md) · [scenes](evidence/m9/scenes/) | PASS 84 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Schedules, notifications policy + dot, visual review pass (see evidence/visual-review.json). |
-| M10 Wrap | pending | | |
+| M10 Wrap | DONE with gaps | [scorecard](evidence/m10/scorecard.md) · [scenes](evidence/m10/scenes/) | PASS 111 · FAIL 0 · BLOCKED 1 · DEFERRED 3 (M10.import-session: DEFERRED). Release bundle at /Volumes/Mini-External/Development/Builds/loom/Loom.app, REPORT.md, full real-CLI smoke in evidence/all (PASS 111, FAIL 0, BLOCKED 1, DEFERRED 3). |
+
+## On first launch (things only Derek can do)
+
+- macOS will ask whether Loom may access a removable volume the first time it touches a repository or worktree on `/Volumes/Mini-External`. Allow it; Loom waits on that prompt.
+- macOS will ask whether Loom may send notifications the first time one is posted. Until it is allowed, the Overview dot and in-app toasts carry the same news.
+- The bundle is ad-hoc signed. If Gatekeeper objects when it is opened from Finder, right-click > Open once.
 
 ## Spikes
 
@@ -32,6 +38,9 @@ All twelve are answered in [SPIKES.md](SPIKES.md) (S1–S5 Rune, S6–S10 claude
 7. `AskUserQuestion` from a worker is denied with a message telling it to ask through its report (spike S7). Workers cannot open an interview UI.
 8. The in-app merge is built, guarded as the plan specified (clean checkout on the base branch, `--no-ff`, abort on conflict, never push). The cross-review suggested shipping only "Copy merge command"; both are on the Review page.
 9. Code for M2–M7 was written in one pass ahead of the ladder; each milestone still has its own verify run, commit and tag.
+10. After M9 an independent read-only review of the hub found twelve defects. All were fixed with regression tests (`crates/loom-core/tests/hub_safety.rs`) before M10; REPORT.md lists them.
+11. First-run exploration and every other app-originated turn are propose-only in the executor, not just in the prompt: a `start_thread` from such a turn becomes a suggestion card.
+12. A `base` named by the coordinator must be an existing local branch; anything else is refused with a note.
 
 ## Decisions for Derek
 
@@ -39,4 +48,5 @@ All twelve are answered in [SPIKES.md](SPIKES.md) (S1–S5 Rune, S6–S10 claude
 2. **pi on PATH.** pi is not installed globally on this Mac. For the build it is installed repo-local at `.tools/pi` and the real smoke uses it through `LOOM_PI_BIN`. The app shows "pi · not installed" until pi is on PATH or `pi_bin` is set in `~/Library/Application Support/Loom/config.json`. Install it globally, or point the config at a copy you choose?
 3. **Keep the in-app merge button?** It only runs in a clean checkout on the base branch and aborts on conflict, but it does write a merge commit into your real repository when you click it. The alternative is copy-command only.
 4. **Hosted inference is the reading of "local" used here** (amendment A6): everything Loom owns stays on this Mac, and prompts go to the model provider through your own signed-in `claude` / `pi`. The New project dialog and Settings say so. Confirm that is what you want.
-5. **Default models.** New projects default to opus/low for the coordinator and opus/medium for threads (the Projects defaults). All real-CLI checks ran on haiku at low effort. Change the defaults in `config.json` if opus everywhere is more than you want to spend.
+5. **The app name, bundle id and icon** are "Loom", `dev.loom.app` and a generated letter-mark (`scripts/make_icon.py`). Say if you want different ones; each is one line to change.
+6. **Default models.** New projects default to opus/low for the coordinator and opus/medium for threads (the Projects defaults). All real-CLI checks ran on haiku at low effort. Change the defaults in `config.json` if opus everywhere is more than you want to spend.

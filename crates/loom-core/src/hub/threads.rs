@@ -8,10 +8,10 @@ use loom_engine::{Delivery, EndReason, SessionSpec};
 impl Hub {
     /// Threads that hold a worker slot right now, across every project (the hard ceiling is per app).
     fn running_total(&self) -> usize {
-        self.projects.values().map(|p| p.live.values().filter(|l| l.in_turn || l.preparing).count()).sum()
+        self.projects.values().map(|p| p.live.values().filter(|l| l.holds_slot()).count()).sum()
     }
     fn running_in(&self, slug: &str) -> usize {
-        self.projects.get(slug).map(|p| p.live.values().filter(|l| l.in_turn || l.preparing).count()).unwrap_or(0)
+        self.projects.get(slug).map(|p| p.live.values().filter(|l| l.holds_slot()).count()).unwrap_or(0)
     }
     fn has_slot(&self, slug: &str) -> bool {
         let cap = self.projects.get(slug).map(|p| p.meta.parallel_cap()).unwrap_or(1);
@@ -35,7 +35,7 @@ impl Hub {
         let now = self.now();
         let Some(t) = self.thread_mut(slug, tid) else { return };
         let before = t.state;
-        let (state, reason) = thread_fsm::step(t.state, ev);
+        let (state, reason) = thread_fsm::apply(t.state, &t.reason, ev);
         t.state = state;
         t.reason = reason;
         t.updated = now;
@@ -134,6 +134,13 @@ impl Hub {
             },
             None => None,
         };
+        if let (Some(r), Some(b)) = (&repo_meta, base.map(str::trim).filter(|b| !b.is_empty())) {
+            if !crate::git::is_local_branch(std::path::Path::new(&r.path), b) {
+                self.note(slug, format!("A thread was not started: `{}` is not a local branch of `{}`.", clip(b, 60), r.name));
+                return None;
+            }
+        }
+        let p = self.projects.get_mut(slug)?;
         // Daily fuse.
         let day = now.div_euclid(86_400);
         if p.meta.fuse_day != day {
@@ -188,6 +195,9 @@ impl Hub {
             run_seq: 0,
             pending_prompt: true,
             allowed_tools: Vec::new(),
+            // Running directly in the repository (worktree off) needs no preparation.
+            prepared: repo_meta.as_ref().is_some_and(|r| !r.use_worktree),
+            limit_continued: false,
         };
         let _ = std::fs::create_dir_all(dir.join("outbox"));
         let _ = std::fs::create_dir_all(dir.join("reports"));
@@ -216,7 +226,7 @@ impl Hub {
                 }
                 for t in p.threads.values().filter(|t| t.state == ThreadState::Queued) {
                     let waiting = p.rt.get(&t.id).is_some_and(|rt| !rt.outbox.is_empty());
-                    let busy = p.live.get(&t.id).is_some_and(|l| l.in_turn || l.preparing);
+                    let busy = p.live.get(&t.id).is_some_and(|l| l.holds_slot());
                     if waiting && !busy && next.as_ref().is_none_or(|n| t.updated < n.2) {
                         next = Some((slug.clone(), t.id.clone(), t.updated));
                     }
@@ -232,8 +242,12 @@ impl Hub {
     fn begin(&mut self, slug: &str, tid: &str) {
         let Some(p) = self.projects.get_mut(slug) else { return };
         let Some(t) = p.threads.get(tid).cloned() else { return };
-        let needs_prep = !std::path::Path::new(&t.cwd).exists();
-        if !needs_prep {
+        // Already creating its worktree: the messages wait in the outbox and are flushed when
+        // preparation finishes. A second preparation would collide with the first.
+        if p.live.get(tid).is_some_and(|l| l.preparing) {
+            return;
+        }
+        if t.prepared {
             self.flush_outbox(slug, tid);
             return;
         }
@@ -243,33 +257,56 @@ impl Hub {
         let env: Vec<(String, String)> = p.meta.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let tx = self.tx.clone();
         let (slug_o, tid_o) = (slug.to_owned(), tid.to_owned());
-        let store = self.store.clone();
         std::thread::Builder::new()
             .name(format!("loom-prep-{tid}"))
             .spawn(move || {
-                let result = prepare(&store, &slug_o, &t, repo.as_ref(), &env).map_err(|e| format!("{e:#}"));
+                let result = prepare(&t, repo.as_ref(), &env).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(HubMsg::Prepared { slug: slug_o, tid: tid_o, result });
             })
             .expect("spawn prepare");
     }
 
-    pub(crate) fn on_prepared(&mut self, slug: &str, tid: &str, result: Result<(), String>) {
+    pub(crate) fn on_prepared(&mut self, slug: &str, tid: &str, result: Result<Option<(String, String)>, String>) {
         let Some(p) = self.projects.get_mut(slug) else { return };
+        // Fenced: the preparation must still be the one this thread is waiting on. A pause or
+        // quit in the meantime drained the `Live`; the thread then simply stays queued.
+        let still_wanted = p.live.get(tid).is_some_and(|l| l.preparing);
         if let Some(l) = p.live.get_mut(tid) {
             l.preparing = false;
         }
         match result {
-            Ok(()) => {
-                // The worker thread pinned the base commit; pick it up from disk.
-                if let (Ok(saved), Some(t)) = (self.store.load_thread(slug, tid), p.threads.get_mut(tid)) {
-                    t.base_oid = saved.base_oid;
+            Ok(pinned) => {
+                if let Some(t) = p.threads.get_mut(tid) {
+                    t.prepared = true;
+                    if let Some((oid, base)) = pinned {
+                        t.base_oid = Some(oid);
+                        t.base = Some(base);
+                    }
                 }
-                self.flush_outbox(slug, tid);
+                let active = p.meta.status == ProjectStatus::Active;
+                self.save_thread(slug, tid);
+                if still_wanted && active {
+                    self.flush_outbox(slug, tid);
+                } else {
+                    // Nothing was dispatched: the first prompt is still pending and will start
+                    // when the project resumes and a slot is free.
+                    if let Some(p) = self.projects.get_mut(slug) {
+                        if p.live.get(tid).is_some_and(|l| l.session.is_none()) {
+                            p.live.remove(tid);
+                        }
+                    }
+                    self.set_state(slug, tid, &Ev::Enqueued);
+                }
             }
             Err(e) => {
-                p.live.remove(tid);
-                self.tr_push(slug, tid, "system", format!("Could not prepare the workspace: {e}"), |_| {});
-                self.set_state(slug, tid, &Ev::TurnError(format!("workspace could not be created: {}", clip(&e, 200))));
+                // Never drop a live worker because a stray preparation failed.
+                if p.live.get(tid).is_some_and(|l| l.session.is_none()) {
+                    p.live.remove(tid);
+                }
+                if still_wanted {
+                    self.tr_push(slug, tid, "system", format!("Could not prepare the workspace: {e}"), |_| {});
+                    self.set_state(slug, tid, &Ev::TurnError(format!("workspace could not be created: {}", clip(&e, 200))));
+                }
                 self.start_queued();
             }
         }
@@ -334,18 +371,33 @@ impl Hub {
                     t.memory_rev = rev;
                 }
             }
+            // Durable before the write: if the app dies between here and the status update below,
+            // recovery sees "sending" and treats the delivery as uncertain instead of re-sending.
+            self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sending".into());
+            let separate_turns = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| steer_runs_as_its_own_turn(&t.provider));
             let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { break };
-            let mode = if live.in_turn { Delivery::Steer } else { Delivery::Now };
+            let mid_turn = live.in_turn;
+            let mode = if mid_turn { Delivery::Steer } else { Delivery::Now };
             let sent = live.session.as_mut().map(|s| s.send(&body, mode)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
             match sent {
                 Ok(()) => {
+                    // One more turn is owed, unless the provider folds a steer into the running one.
+                    if !mid_turn || separate_turns {
+                        live.pending_turns += 1;
+                    }
+                    live.gap_since = None;
                     live.in_turn = true;
                     live.idle_since = None;
+                    // A message steered in while a permission prompt is open does not answer it:
+                    // the thread is still waiting on the user.
+                    let waiting_on_prompt = !live.rules.is_empty();
                     self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sent".into());
                     if let Some(t) = self.thread_mut(slug, tid) {
                         t.pending_prompt = false;
                     }
-                    self.set_state(slug, tid, &Ev::TurnStarted);
+                    if !waiting_on_prompt {
+                        self.set_state(slug, tid, &Ev::TurnStarted);
+                    }
                 }
                 Err(e) => {
                     // The write may or may not have reached the process: mark it, never resend it.
@@ -455,7 +507,27 @@ impl Hub {
                 let _ = tx.send(HubMsg::SessionClosed { pgid });
             });
         }
+        self.expire_permissions(slug, tid);
         self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text: String::new() });
+    }
+
+    /// A permission prompt dies with its turn or its process: mark any still shown as open so the
+    /// card stops offering buttons and a later launch does not mistake it for a live request.
+    pub(crate) fn expire_permissions(&mut self, slug: &str, tid: &str) {
+        let path = self.store.transcript_path(slug, tid);
+        let Some(rt) = self.rt(slug, tid) else { return };
+        let mut changed = Vec::new();
+        for i in rt.items.iter_mut().filter(|i| i.kind == "permission" && i.status == "open") {
+            i.status = "expired".into();
+            changed.push(i.clone());
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let _ = store::write_jsonl(&path, &rt.items);
+        for item in changed {
+            self.emit(UiEvent::TranscriptItem { slug: slug.to_owned(), tid: tid.to_owned(), item });
+        }
     }
 
     pub(crate) fn answer_permission(&mut self, slug: &str, tid: &str, req: &str, choice: PermChoice) {
@@ -525,6 +597,13 @@ impl Hub {
             AgentEvent::TurnStarted => {
                 live.in_turn = true;
                 live.idle_since = None;
+                live.gap_since = None;
+                // A message queued mid-turn runs as its own turn after the first one reported:
+                // the thread is working again, whatever the first report said.
+                let stale = live.rules.is_empty() && p.threads.get(tid).is_some_and(|t| t.state != ThreadState::Working);
+                if stale {
+                    self.set_state(slug, tid, &Ev::TurnStarted);
+                }
             }
             AgentEvent::TextDelta { text, .. } => {
                 live.stream.push_str(&text);
@@ -621,9 +700,17 @@ impl Hub {
             }
             AgentEvent::TurnEnded { reason, final_text, .. } => {
                 live.in_turn = false;
-                live.idle_since = Some(Instant::now());
+                // An interrupt cancels what was queued behind it; otherwise one owed turn is paid.
+                live.pending_turns = if matches!(reason, EndReason::Interrupted) { 0 } else { live.pending_turns.saturating_sub(1) };
+                live.gap_since = (live.pending_turns > 0).then(Instant::now);
+                live.idle_since = (live.pending_turns == 0).then(Instant::now);
                 live.stream.clear();
+                let had_prompt = !live.rules.is_empty();
                 live.rules.clear();
+                if had_prompt {
+                    self.expire_permissions(slug, tid);
+                }
+                let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { return };
                 let stderr = live.stderr_tail.iter().cloned().collect::<Vec<_>>().join("\n");
                 self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text: String::new() });
                 self.on_turn_ended(slug, tid, reason, &final_text, &stderr);
@@ -633,6 +720,7 @@ impl Hub {
                 let was_in_turn = live.in_turn;
                 p.live.remove(tid);
                 self.unregister_child(pgid);
+                self.expire_permissions(slug, tid);
                 if was_in_turn {
                     // The engine synthesizes an error end before `Exited`; this is the backstop.
                     self.set_state(slug, tid, &Ev::Lost("The worker process exited unexpectedly".into()));
@@ -662,6 +750,10 @@ impl Hub {
         let Some(t) = self.thread_mut(slug, tid) else { return };
         t.turns += 1;
         t.limit_resets_at = None;
+        if matches!(reason, EndReason::Completed) {
+            t.limit_continued = false;
+        }
+        let already_continued = t.limit_continued;
         let turn = t.turns;
         let meta = t.clone();
         match reason {
@@ -751,20 +843,17 @@ impl Hub {
             }
             EndReason::UsageLimit { resets_at } => {
                 let auto = self.projects.get(slug).is_some_and(|p| p.meta.auto_continue_on_limit);
+                // Auto-continue is armed once, and only for a reset that is still ahead: a limit
+                // that keeps rejecting must not loop unattended.
+                let armed = resets_at.filter(|r| auto && !already_continued && *r > now);
                 let when = resets_at.map(|t| format!(" It resets {}.", crate::schedule::format_local(t))).unwrap_or_default();
-                let tail = match (auto, resets_at) {
-                    (true, Some(_)) => " Loom will continue this thread then.",
-                    _ => " Continue it manually when you are ready.",
-                };
+                let tail = if armed.is_some() { " Loom will continue this thread then." } else { " Continue it manually when you are ready." };
                 self.tr_push(slug, tid, "system", format!("Usage limit reached.{when}{tail}"), |_| {});
+                // Set before the state change so no reader ever sees the limit without its reset time.
                 if let Some(t) = self.thread_mut(slug, tid) {
-                    t.limit_resets_at = resets_at;
+                    t.limit_resets_at = armed;
                 }
                 self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
-                if let Some(t) = self.thread_mut(slug, tid) {
-                    t.limit_resets_at = resets_at;
-                }
-                self.save_thread(slug, tid);
             }
         }
         self.save_thread(slug, tid);
@@ -783,31 +872,52 @@ impl Hub {
 }
 
 fn new_live(run: u64) -> Live {
-    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false }
+    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None }
 }
 
-/// Runs on a worker thread: create the worktree (or work folder) and run the repo's setup command.
-fn prepare(store: &Store, slug: &str, t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> anyhow::Result<()> {
+/// claude runs a message that arrives mid-turn as a separate turn afterwards (one more
+/// `TurnEnded`); pi folds a steer into the run in flight (one `agent_settled` for both).
+fn steer_runs_as_its_own_turn(provider: &str) -> bool {
+    provider == "claude"
+}
+
+/// Runs on a worker thread: create the worktree (or work folder) and run the repo's setup
+/// command. Returns the pinned base for the hub to persist; this thread writes no project files.
+fn prepare(t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> anyhow::Result<Option<(String, String)>> {
     let cwd = PathBuf::from(&t.cwd);
     match (repo, &t.branch) {
         (Some(r), Some(branch)) => {
             let repo_path = PathBuf::from(&r.path);
             let base = t.base.clone().filter(|b| !b.is_empty()).map(Ok).unwrap_or_else(|| crate::git::current_branch(&repo_path))?;
-            // Pin the base to a commit once. No fetch.
-            let oid = crate::git::resolve_oid(&repo_path, &base)?;
-            crate::git::worktree_add(&repo_path, branch, &cwd, &oid)?;
-            let mut saved = store.load_thread(slug, &t.id)?;
-            saved.base_oid = Some(oid);
-            saved.base = Some(base);
-            store.save_thread(slug, &saved)?;
+            // A preparation interrupted after the worktree was created (a quit during setup)
+            // picks the same worktree up again rather than failing on "already exists".
+            let resumed = cwd.join(".git").exists() && crate::git::current_branch(&cwd).is_ok_and(|b| &b == branch);
+            let oid = match (&t.base_oid, resumed) {
+                (Some(oid), true) => oid.clone(),
+                // Pin the base to a commit once. No fetch.
+                _ => crate::git::resolve_oid(&repo_path, &base)?,
+            };
+            if !resumed {
+                if let Err(e) = crate::git::worktree_add(&repo_path, branch, &cwd, &oid) {
+                    // Lost a race with an earlier preparation of this same thread: fine if the
+                    // worktree is now there on the right branch, an error otherwise.
+                    let there = cwd.join(".git").exists() && crate::git::current_branch(&cwd).is_ok_and(|b| &b == branch);
+                    if !there {
+                        return Err(e);
+                    }
+                }
+            }
             if !r.setup_cmd.trim().is_empty() {
                 let out = std::process::Command::new("/bin/sh").arg("-c").arg(&r.setup_cmd).current_dir(&cwd).envs(env.iter().cloned()).output()?;
                 anyhow::ensure!(out.status.success(), "setup command failed: {}", clip(String::from_utf8_lossy(&out.stderr).trim(), 300));
             }
+            Ok(Some((oid, base)))
         }
-        _ => std::fs::create_dir_all(&cwd)?,
+        _ => {
+            std::fs::create_dir_all(&cwd)?;
+            Ok(None)
+        }
     }
-    Ok(())
 }
 
 /// The standing context every new thread starts with.

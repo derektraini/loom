@@ -35,11 +35,22 @@ impl Hub {
     }
 
     pub(crate) fn enqueue(&mut self, slug: &str, event: Event, id: Option<String>, hop: u8, attempt: u8) {
+        let origin = match &event {
+            Event::UserMessage { .. } | Event::Repair { .. } => Origin::User,
+            Event::ScheduleFired { .. } => Origin::Schedule,
+            _ => Origin::App,
+        };
+        self.queue_push(slug, event, id, hop, attempt, origin, 0);
+        self.pump(slug);
+    }
+
+    /// Add an event to the queue without starting a turn (used from inside the executor, so the
+    /// next turn is assembled only after every action of the current envelope has run).
+    pub(crate) fn queue_push(&mut self, slug: &str, event: Event, id: Option<String>, hop: u8, attempt: u8, origin: Origin, inbox_taken: usize) {
         let Some(p) = self.projects.get_mut(slug) else { return };
         p.seq += 1;
         let id = id.unwrap_or_else(|| format!("r-{}-{}", p.turn_seq, p.seq));
-        p.queue.push(QueuedEvent { seq: p.seq, event, id, hop, attempt });
-        self.pump(slug);
+        p.queue.push(QueuedEvent { seq: p.seq, event, id, hop, attempt, origin, inbox_taken });
     }
 
     /// Start the next coordinator turn if none is running. User messages go ahead of reports.
@@ -206,6 +217,10 @@ impl Hub {
         if let Some(p) = self.projects.get_mut(slug) {
             p.stuck = None;
         }
+        // The report turn succeeded: only now do the memory candidates it carried leave the inbox.
+        if run.q.inbox_taken > 0 {
+            self.memory(slug).drop_inbox(run.q.inbox_taken);
+        }
         let turn = run.turn;
         if !env.say.trim().is_empty() {
             self.conv_push(slug, "coordinator", env.say.trim(), |e| e.turn = Some(turn));
@@ -244,9 +259,7 @@ impl Hub {
             // gets the same event once more (nothing was dispatched, so this is not a replay).
             let invalid = problem.contains("not a valid envelope");
             let event = if is_user && invalid { Event::Repair { original, problem: problem.to_owned() } } else { run.q.event };
-            let Some(p) = self.projects.get_mut(slug) else { return };
-            p.seq += 1;
-            p.queue.push(QueuedEvent { seq: p.seq, event, id: run.q.id, hop: run.q.hop, attempt: 1 });
+            self.queue_push(slug, event, Some(run.q.id), run.q.hop, 1, run.q.origin, run.q.inbox_taken);
             self.pump(slug);
             return;
         }
@@ -332,7 +345,10 @@ impl Hub {
     fn execute(&mut self, slug: &str, q: &QueuedEvent, actions: &[Action]) -> Vec<serde_json::Value> {
         let now = self.now();
         let seen: Vec<DispatchRow> = store::read_jsonl(&self.ledger_path(slug));
-        let is_report_turn = matches!(q.event, Event::ThreadReports { .. });
+        // Only a turn rooted in something the user (or a schedule the user made) asked for may
+        // start threads. Repair and digest hops inherit their origin, so a report cannot reach
+        // `start_thread` through a `read_thread` detour.
+        let is_report_turn = q.origin == Origin::App;
         let mut journal = Vec::new();
         let mut digest_requested = false;
         for (i, action) in actions.iter().enumerate() {
@@ -357,7 +373,7 @@ impl Hub {
             Action::StartThread { title, prompt, repo, base, kind, provider, model, effort } => {
                 // Report-turn guard: a thread's report can never spawn more threads by itself.
                 let downgrade = if is_report_turn {
-                    Some("follow-up work from a thread report needs your go-ahead")
+                    Some("work the app proposed on its own needs your go-ahead")
                 } else if p.meta.require_go_ahead {
                     Some("this project asks for a go-ahead before starting threads")
                 } else {
@@ -463,7 +479,7 @@ impl Hub {
                     Event::ScheduleFired { prompt, .. } => prompt.clone(),
                     Event::ProjectCreated => String::new(),
                 };
-                self.enqueue(slug, Event::ThreadDigest { thread: thread.clone(), digest, original }, Some(q.id.clone()), q.hop + 1, 0);
+                self.queue_push(slug, Event::ThreadDigest { thread: thread.clone(), digest, original }, Some(q.id.clone()), q.hop + 1, 0, q.origin, 0);
                 format!("digest of {thread} queued")
             }
             Action::ProposeInstructions { content } => {
@@ -568,15 +584,19 @@ impl Hub {
         }
         let mut body = std::mem::take(&mut p.pending_reports).join("\n\n");
         p.reports_due = None;
+        let mut taken = 0;
         if p.meta.memory_enabled {
-            let cands = self.memory(slug).drain_inbox();
+            // Candidates stay in the inbox until this turn succeeds; a dropped turn loses none.
+            let cands = self.memory(slug).peek_inbox(20);
+            taken = cands.len();
             if !cands.is_empty() {
                 body.push_str("\n\nMemory candidates proposed by threads (accept the worthwhile ones with \"remember\", ignore the rest):\n");
-                for c in cands.iter().take(20) {
+                for c in &cands {
                     body.push_str(&format!("- from {} [{}] {}: {}\n", c.thread, c.kind, c.title, clip(&c.content, 400)));
                 }
             }
         }
-        self.enqueue(slug, Event::ThreadReports { body }, None, 0, 0);
+        self.queue_push(slug, Event::ThreadReports { body }, None, 0, 0, Origin::App, taken);
+        self.pump(slug);
     }
 }

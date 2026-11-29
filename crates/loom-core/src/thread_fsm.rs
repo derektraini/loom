@@ -32,6 +32,18 @@ pub enum Ev {
     Woken,
 }
 
+/// [`step`], except that an event the current state ignores leaves the reason as it was (a
+/// coordinator's invalid `set_thread_state` must not wipe "Merged" or a pending question).
+pub fn apply(state: ThreadState, reason: &str, ev: &Ev) -> (ThreadState, String) {
+    let ignored = match ev {
+        Ev::PermissionAnswered => state != WaitingOnYou,
+        Ev::Reopen | Ev::Woken => state != Resolved,
+        Ev::Set(to, _) => !matches!(to, WaitingOnYou | Idle | Resolved) || matches!(state, Working | Queued | Landing),
+        _ => false,
+    };
+    if ignored { (state, reason.to_owned()) } else { step(state, ev) }
+}
+
 /// Returns the next state and the human-readable reason shown under the thread title.
 pub fn step(state: ThreadState, ev: &Ev) -> (ThreadState, String) {
     let keep = |s: ThreadState| (s, String::new());
@@ -138,6 +150,17 @@ mod tests {
         assert_eq!(step(Idle, &Ev::Set(ReadyForReview, "x".into())).0, Idle);
         assert_eq!(step(ReadyForReview, &Ev::Set(Resolved, "done".into())), (Resolved, "done".into()));
         assert_eq!(step(Idle, &Ev::Set(WaitingOnYou, "asked which DB".into())).0, WaitingOnYou);
+    }
+
+    #[test]
+    fn an_ignored_event_keeps_the_reason() {
+        assert_eq!(apply(Resolved, "Merged", &Ev::Set(Working, "x".into())), (Resolved, "Merged".into()));
+        assert_eq!(apply(WaitingOnYou, "Which DB?", &Ev::Woken), (WaitingOnYou, "Which DB?".into()));
+        assert_eq!(apply(Idle, "Stopped", &Ev::PermissionAnswered), (Idle, "Stopped".into()));
+        assert_eq!(apply(Working, "", &Ev::Set(Resolved, "done".into())), (Working, String::new()));
+        // An accepted event still replaces it.
+        assert_eq!(apply(Idle, "Stopped", &Ev::Set(Resolved, "done".into())), (Resolved, "done".into()));
+        assert_eq!(apply(Resolved, "Merged", &Ev::Reopen), (Idle, String::new()));
     }
 
     #[test]

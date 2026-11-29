@@ -150,7 +150,8 @@ pub(crate) enum HubMsg {
     Coord { slug: String, epoch: u64, ev: AgentEvent },
     CoordSpawned { slug: String, epoch: u64, cancel: Arc<dyn Cancel> },
     CoordDone { slug: String, epoch: u64, result: Result<TurnEnd, String> },
-    Prepared { slug: String, tid: String, result: Result<(), String> },
+    /// `Ok(Some((base_oid, base)))` for a new worktree: the hub, not the worker thread, persists it.
+    Prepared { slug: String, tid: String, result: Result<Option<(String, String)>, String> },
     Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
     Curated { slug: String, result: Result<TurnEnd, String> },
     SessionClosed { pgid: i32 },
@@ -236,6 +237,29 @@ pub(crate) struct Live {
     pub stderr_tail: VecDeque<String>,
     /// The worktree is still being created; messages wait in `ThreadRt::outbox`.
     pub preparing: bool,
+    /// Turns the process still owes: +1 per delivered message, -1 per ended turn. claude runs a
+    /// message that arrives mid-turn as its own turn afterwards, so the first `TurnEnded` is not
+    /// the end of the work and the worker slot is held until this reaches zero.
+    pub pending_turns: u32,
+    /// When the last turn ended with turns still owed (a bounded wait for the next to start).
+    pub gap_since: Option<Instant>,
+}
+
+impl Live {
+    /// Does this thread occupy one of the worker slots?
+    pub fn holds_slot(&self) -> bool {
+        self.in_turn || self.preparing || self.pending_turns > 0
+    }
+}
+
+/// Where a coordinator event came from. It is inherited by repair and digest hops, and decides
+/// whether a `start_thread` may run without the user's go-ahead (bounded fan-out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    User,
+    Schedule,
+    /// Thread reports, first-run exploration: the app, not the user, asked for this turn.
+    App,
 }
 
 /// Per-thread runtime state that is not persisted in `thread.json`.
@@ -254,6 +278,9 @@ pub(crate) struct QueuedEvent {
     pub id: String,
     pub hop: u8,
     pub attempt: u8,
+    pub origin: Origin,
+    /// Memory candidates this event carries from the inbox; dropped from it once the turn succeeds.
+    pub inbox_taken: usize,
 }
 
 pub(crate) struct CoordRun {

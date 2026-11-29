@@ -235,9 +235,20 @@ fn r6(s: &mut S) -> Check {
     Ok(format!("{tool} asked through the prompt channel, thread went Waiting on you, allow -> perm.txt written"))
 }
 
+/// A turn that stays busy for about 90 s. Not a bare `sleep 90`: the CLI's Bash tool sometimes
+/// refuses a standalone long sleep, and the thread then (correctly) reports itself blocked.
+const LONG_COMMAND: &str = "python3 -c 'import time; time.sleep(90)'";
+
 fn long_running(s: &mut S) -> Result<(), String> {
-    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Long task".into(), prompt: "Run the shell command `sleep 90` with the Bash tool, then reply DONE.".into(), repo: Some("demo".into()) });
-    s.wait("the thread working on its tool call", 180, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working && t.started) && s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "tool" && i.status == "running"))
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Long task".into(), prompt: format!("Run exactly this shell command with the Bash tool, in the foreground, and nothing else: `{LONG_COMMAND}`. When it finishes reply DONE."), repo: Some("demo".into()) });
+    let running = |s: &S| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working && t.started) && s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "tool" && i.status == "running");
+    s.wait("the thread working on its tool call", 180, |s| running(s) || s.settled("t-0001"))?;
+    if !running(s) {
+        // The model did not start the long command (declined it, or answered without it): this
+        // check cannot measure an interrupt, which is a precondition failure, not a verdict.
+        return Err(format!("BLOCKED the worker did not run the long command, so there was no turn to interrupt; {}", s.dump()));
+    }
+    Ok(())
 }
 
 fn r7(s: &mut S) -> Check {
@@ -275,7 +286,7 @@ fn r8b(s: &mut S) -> Check {
     if children.contains("\"pgid\"") {
         return Err(format!("stale children are still registered: {children}"));
     }
-    let asleep = std::process::Command::new("pgrep").args(["-f", "sleep 90"]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
+    let asleep = std::process::Command::new("pgrep").args(["-f", "time.sleep(90)"]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
     let turns = t.turns;
     s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not run anything. Reply with the single word BACK.".into() });
     s.wait("the resumed turn", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
@@ -289,7 +300,7 @@ fn r8b(s: &mut S) -> Check {
     if !recovered {
         return Err("the transcript has no recovery note".into());
     }
-    Ok(format!("after a kill mid-turn the thread came back Idle with a \"nothing was re-sent\" note{}{}, and a message resumed the same session", "",  if asleep { "; a `sleep 90` from the tool call was still visible to pgrep" } else { "; the orphaned worker group was reaped" }))
+    Ok(format!("after a kill mid-turn the thread came back Idle with a \"nothing was re-sent\" note{}{}, and a message resumed the same session", "",  if asleep { "; the tool call's own child process was still visible to pgrep" } else { "; the orphaned worker group was reaped" }))
 }
 
 fn r9(s: &mut S) -> Check {

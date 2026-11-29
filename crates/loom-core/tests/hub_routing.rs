@@ -293,10 +293,10 @@ fn first_run_exploration_only_proposes() {
     let sug = h.conv().into_iter().find(|e| e.kind == "suggestions").unwrap();
     assert_eq!(sug.items.len(), 2);
     assert_eq!(sug.items[1].repo, None, "a repository the project does not have is dropped from the suggestion");
-    // Whatever the model returned, the app starts nothing the user did not ask for... except a
-    // start_thread is honoured on a non-report turn, so the system prompt forbids it and the
-    // executor still validates it: here it is a legitimate (if unwanted) start.
-    h.wait("turn finished", 10.0, |h| h.conv_has("coordinator", "Three places to start."));
+    // Propose-only is enforced by the executor, not just asked for in the prompt: the
+    // start_thread the model slipped in became a suggestion too.
+    h.wait("turn finished", 10.0, |h| h.conv_has("coordinator", "Three places to start.") && h.conv().iter().filter(|e| e.kind == "suggestions").count() == 2);
+    assert!(h.threads().is_empty(), "first-run exploration starts nothing");
     // Without the explore flag (the default in tests) no turn runs at all.
     assert_eq!(h.store.conversation("demo").len(), 0);
 }

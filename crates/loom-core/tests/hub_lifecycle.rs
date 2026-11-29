@@ -522,8 +522,7 @@ fn memory_past_its_budget_is_tidied_once_and_can_be_undone() {
     h.cmd(Command::SaveMemoryFile { slug: "demo".into(), file: "pitfalls.md".into(), text: big.clone() });
     h.wait("the big file", 5.0, |h| h.memory().over_budget());
     h.send("remember one more thing");
-    h.wait("tidied", 15.0, |h| h.memory().read("pitfalls.md") == tidy);
-    assert!(!h.memory().over_budget());
+    h.wait("tidied and re-indexed", 15.0, |h| h.memory().read("pitfalls.md") == tidy && !h.memory().over_budget());
     assert!(h.memory().read("decisions.md").contains("Another decision."), "an empty rewrite is refused");
     assert!(h.store.load_project("demo").unwrap().name == "Demo", "a file name outside memory is confined, not followed");
     h.wait("the toast", 5.0, |h| h.toasts().iter().any(|t| t.contains("Memory was tidied")));
@@ -549,4 +548,33 @@ fn window_layout_and_the_open_project_are_remembered_across_launches() {
     let first = h.events.iter().position(|e| matches!(e, loom_core::hub::UiEvent::UiPrefs(_))).unwrap();
     let projects = h.events.iter().position(|e| matches!(e, loom_core::hub::UiEvent::Projects { .. })).unwrap();
     assert!(first < projects, "prefs arrive before the project list so the right project opens");
+}
+
+#[test]
+fn messages_sent_while_a_worktree_is_being_prepared_or_a_turn_runs_are_not_lost_or_doubled() {
+    let rules = json!([
+        coord("job", "Started.", json!([start("Job", "first message")])),
+        quiet_reports(),
+        thread_rule("first message", json!([{"text": "working ", "repeat": 40, "delay_ms": 10}, {"fs": {"write": "a.txt", "content": "a"}}, {"git_commit": "a"}, {"report": {"status": "done", "summary": "first done"}}])),
+        thread_rule("second message", json!([{"sleep_ms": 300}, {"report": {"status": "done", "summary": "second done"}}])),
+        thread_rule("third message", json!([{"report": {"status": "done", "summary": "third done"}}])),
+    ]);
+    let mut h = H::new("midturn", rules);
+    h.send("a job please");
+    // As soon as the thread exists (its worktree may still be being created), pile on.
+    h.wait("thread exists", 10.0, |h| h.thread("t-0001").is_some());
+    h.send_thread("t-0001", "second message");
+    h.wait("first turn running", 10.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started);
+    h.send_thread("t-0001", "third message");
+    h.wait("all three turns", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 3));
+    // While the queued second turn ran, the thread showed as working again, not as finished.
+    assert!(h.events.iter().any(|e| matches!(e, loom_core::hub::UiEvent::Threads { threads, .. } if threads.iter().any(|t| t.id == "t-0001" && t.turns == 1 && t.state == Working))), "the thread was Working during its queued second turn");
+    let t = h.thread("t-0001").unwrap();
+    assert_eq!(t.state, ReadyForReview);
+    assert_eq!(t.last_report, "third done");
+    assert_eq!(h.thread_calls("t-0001").len(), 1, "one process, one worktree");
+    let sent: Vec<(String, String)> = h.transcript("t-0001").into_iter().filter(|i| i.kind == "user").map(|i| (i.text, i.status)).collect();
+    assert_eq!(sent.len(), 3);
+    assert!(sent.iter().all(|(_, s)| s == "sent"), "{sent:?}");
+    assert!(!h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.contains("Could not")), "no workspace error from a double preparation");
 }

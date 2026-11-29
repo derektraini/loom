@@ -103,7 +103,8 @@ fn parse_sections(text: &str) -> Vec<Section> {
 
 fn render_sections(file: &str, sections: &[Section]) -> String {
     let heading = file.strip_suffix(".md").unwrap_or(file);
-    let mut out = format!("# {}{}\n", heading[..1].to_uppercase(), &heading[1..]);
+    let mut chars = heading.chars();
+    let mut out = format!("# {}{}\n", chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(), chars.as_str());
     for s in sections {
         let hook = s.hook.replace("-->", "").replace(';', ",").replace('\n', " ");
         out.push_str(&format!("\n## {}\n<!-- loom: kind={}; hook={} -->\n\n{}\n", s.title.trim(), s.kind, hook, s.content.trim()));
@@ -275,12 +276,30 @@ impl Memory {
         append_jsonl(&self.dir.join("inbox.jsonl"), c)
     }
 
-    /// Take every pending candidate (they ride along in the next `thread_reports` turn exactly once).
+    /// Take every pending candidate.
     pub fn drain_inbox(&self) -> Vec<Candidate> {
         let path = self.dir.join("inbox.jsonl");
         let all = read_jsonl(&path);
         let _ = fs::remove_file(&path);
         all
+    }
+
+    /// The first `n` pending candidates, left in place: they ride along in a `thread_reports`
+    /// turn and are only removed with [`Memory::drop_inbox`] once that turn has succeeded.
+    pub fn peek_inbox(&self, n: usize) -> Vec<Candidate> {
+        read_jsonl::<Candidate>(&self.dir.join("inbox.jsonl")).into_iter().take(n).collect()
+    }
+
+    /// Remove the first `n` candidates (the ones a successful report turn has seen).
+    pub fn drop_inbox(&self, n: usize) {
+        let path = self.dir.join("inbox.jsonl");
+        let all: Vec<Candidate> = read_jsonl(&path);
+        let rest: Vec<&Candidate> = all.iter().skip(n).collect();
+        if rest.is_empty() {
+            let _ = fs::remove_file(&path);
+        } else {
+            let _ = crate::store::write_jsonl(&path, &rest);
+        }
     }
 
     pub fn over_budget(&self) -> bool {
@@ -371,6 +390,23 @@ mod tests {
         // ...but an explicit remember clears the tombstone.
         m.remember("decisions.md", "Friday", None, "back", "decision", 4).unwrap();
         assert!(!m.is_tombstoned("Friday"));
+    }
+
+    #[test]
+    fn non_ascii_file_names_do_not_panic_and_inbox_peek_leaves_candidates_in_place() {
+        let m = mem("mem6");
+        std::fs::write(m.dir.join("ñotes.md"), "## Uno\n\ncontenido\n").unwrap();
+        assert_eq!(m.forget(Some("ñotes.md"), "Dos", 1).unwrap(), 0);
+        assert_eq!(m.forget(Some("ñotes.md"), "Uno", 2).unwrap(), 1);
+        for t in ["A", "B", "C"] {
+            m.push_candidate(&Candidate { thread: "t-0001".into(), title: t.into(), kind: "pitfall".into(), content: "x".into(), ts: 1 }).unwrap();
+        }
+        assert_eq!(m.peek_inbox(2).len(), 2);
+        assert_eq!(m.peek_inbox(9).len(), 3, "peeking removes nothing");
+        m.drop_inbox(2);
+        assert_eq!(m.peek_inbox(9).iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["C"]);
+        m.drop_inbox(5);
+        assert!(m.peek_inbox(9).is_empty());
     }
 
     #[test]

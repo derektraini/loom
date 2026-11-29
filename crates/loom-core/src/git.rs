@@ -146,8 +146,20 @@ pub fn merge(repo: &Path, base: &str, branch: &str) -> Result<MergeOutcome> {
     Ok(MergeOutcome::Conflict(conflicts))
 }
 
+/// Is `name` an existing local branch with a well-formed name? A base supplied by the model must
+/// pass this: a bare `rev-parse` would also accept revision expressions.
+pub fn is_local_branch(repo: &Path, name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && git(repo, &["check-ref-format", "--branch", name]).map(|o| o.ok).unwrap_or(false) && branch_exists(repo, name)
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A command the user can paste into a terminal. Every argument is single-quoted.
 pub fn merge_command(repo: &Path, base: &str, branch: &str) -> String {
-    format!("git -C '{}' checkout {base} && git -C '{}' merge --no-ff {branch}", repo.display(), repo.display())
+    let r = sh_quote(&repo.to_string_lossy());
+    format!("git -C {r} checkout {} && git -C {r} merge --no-ff {}", sh_quote(base), sh_quote(branch))
 }
 
 #[cfg(test)]
@@ -232,6 +244,19 @@ pub(crate) mod tests {
         assert!(matches!(merge(&repo, "main", "loom/b").unwrap(), MergeOutcome::Merged));
         assert!(facts(&wt2, &base2, &repo, "main").landed);
         assert!(branch_exists(&repo, "loom/b"), "branches are never deleted");
+    }
+
+    #[test]
+    fn a_base_must_be_a_real_branch_and_the_merge_command_is_quoted() {
+        let home = temp_home("git4");
+        let repo = home.join("repo");
+        init_repo(&repo);
+        assert!(is_local_branch(&repo, "main"));
+        for bad in ["", "-x", "HEAD~1", "main^{/.*$(touch pwned)*}", "nope", "main; rm -rf /"] {
+            assert!(!is_local_branch(&repo, bad), "{bad:?} must not be accepted as a base");
+        }
+        let cmd = merge_command(Path::new("/tmp/it's here"), "main", "loom/x/$(evil)");
+        assert!(cmd.contains("'/tmp/it'\\''s here'") && cmd.contains("'loom/x/$(evil)'"), "{cmd}");
     }
 
     #[test]

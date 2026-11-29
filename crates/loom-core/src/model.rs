@@ -248,6 +248,14 @@ pub struct ThreadMeta {
     /// so the hub remembers the choice and answers matching prompts itself after a respawn.
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// The workspace is ready (worktree created, setup command run). Tracked explicitly: a
+    /// worktree folder existing does not mean its setup finished.
+    #[serde(default)]
+    pub prepared: bool,
+    /// Auto-continue after a usage limit already fired once; it is not re-armed until a turn
+    /// completes normally, so a limit that keeps rejecting cannot loop unattended.
+    #[serde(default)]
+    pub limit_continued: bool,
 }
 
 /// One row of `conversation.jsonl`.
