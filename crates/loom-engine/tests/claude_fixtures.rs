@@ -73,7 +73,7 @@ fn oneshot_pong_maps_to_the_exact_event_sequence() {
             AgentEvent::TurnStarted,
             AgentEvent::TextDelta { block: 0, text: "PONG".into() },
             AgentEvent::Message { blocks: vec![Block::Text { text: "PONG".into() }] },
-            AgentEvent::RateLimit { status: "allowed".into(), resets_at: Some(1795956000), five_hour: Some(0.02), seven_day: Some(0.06) },
+            AgentEvent::RateLimit { status: "allowed".into(), resets_at: Some(1795956000), five_hour: Some(0.02), seven_day: Some(0.06), five_hour_resets_at: Some(1795956000), seven_day_resets_at: Some(1796328000) },
             AgentEvent::Usage(loom_engine::TurnUsage {
                 input: 2,
                 output: 5,
@@ -257,7 +257,7 @@ fn usage_limit_is_detected_from_the_rate_limit_event_or_the_text() {
     feed(&mut p, init());
     let rl = feed(&mut p, json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1800000000i64,
         "unifiedWindows": {"five_hour": {"utilization": 1.0}, "seven_day": {"utilization": 0.4}}}}));
-    assert_eq!(rl, vec![AgentEvent::RateLimit { status: "rejected".into(), resets_at: Some(1800000000), five_hour: Some(1.0), seven_day: Some(0.4) }]);
+    assert_eq!(rl, vec![AgentEvent::RateLimit { status: "rejected".into(), resets_at: Some(1800000000), five_hour: Some(1.0), seven_day: Some(0.4), five_hour_resets_at: None, seven_day_resets_at: None }]);
     let ev = feed(&mut p, json!({"type": "result", "subtype": "success", "is_error": true, "result": "something went wrong", "total_cost_usd": 0.5}));
     assert!(matches!(ev.last().unwrap(), AgentEvent::TurnEnded { reason: EndReason::UsageLimit { resets_at: Some(1800000000) }, .. }));
 

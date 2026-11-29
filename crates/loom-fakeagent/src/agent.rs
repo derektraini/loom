@@ -433,10 +433,14 @@ impl Agent {
         }
         if let Some(limit) = step.get("rate_limit") {
             let status = limit["status"].as_str().unwrap_or("rejected");
-            let resets_at = now_secs() + limit["resets_in_secs"].as_i64().unwrap_or(60);
+            // `no_reset`: the limit stop carries no reset time anywhere (manual-resume path).
+            let resets_at = (limit["no_reset"].as_bool() != Some(true)).then(|| now_secs() + limit["resets_in_secs"].as_i64().unwrap_or(60));
             self.out.rate_limit(status, resets_at);
             if status == "rejected" {
-                return Flow::Stop(Outcome::RateLimited(format!("You've hit your usage limit. It resets at {resets_at} (unix seconds).")));
+                return Flow::Stop(Outcome::RateLimited(match resets_at {
+                    Some(t) => format!("You've hit your usage limit. It resets at {t} (unix seconds)."),
+                    None => "You've hit your usage limit.".to_owned(),
+                }));
             }
             return Flow::Continue;
         }

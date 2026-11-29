@@ -32,6 +32,8 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("strip-waiting", strip_waiting),
     ("strip-parked", strip_parked),
     ("strip-finished", strip_finished),
+    // A parked thread, opened: its park line and Resume now.
+    ("thread-parked", thread_parked),
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -174,7 +176,8 @@ fn base(s: &mut UiState) {
         UsageRow { ts: NOW - 2000, scope: "thread".into(), thread: Some("t-0001".into()), provider: "claude".into(), model: "opus".into(), input: 18_300, output: 6_120, cache_read: 412_000, cache_write: 38_000, cost_usd: Some(0.8731) },
         UsageRow { ts: NOW - 1000, scope: "thread".into(), thread: Some("t-0003".into()), provider: "claude".into(), model: "opus".into(), input: 9_800, output: 2_240, cache_read: 133_000, cache_write: 12_500, cost_usd: Some(0.3122) },
     ];
-    v.meters = RateMeters { status: "allowed".into(), resets_at: Some(NOW + 7_200), five_hour: Some(0.37), seven_day: Some(0.12), seen_at: NOW };
+    v.meters = RateMeters { status: "allowed".into(), resets_at: Some(NOW + 7_200), five_hour: Some(0.37), seven_day: Some(0.12), seen_at: NOW - 180, provider: "claude".into(), five_hour_resets_at: Some(NOW + 7_200), seven_day_resets_at: Some(NOW + 352_800) };
+    s.limits = vec![v.meters.clone()];
     v.schedules = vec![Schedule { id: "s-001".into(), title: "Weekly dependency report".into(), prompt: "List outdated dependencies in storefront and say which are safe to bump.".into(), cron: "0 9 * * 1".into(), enabled: true, last_run: Some(NOW - 400_000), next_run: Some(NOW + 200_000) }];
     v.transcripts.insert(
         "t-0001".into(),
@@ -261,10 +264,24 @@ fn strip_parked(s: &mut UiState) {
     strip_base(s);
     let v = s.view_mut().unwrap();
     v.threads[1].state = ThreadState::WaitingOnYou;
-    v.threads[1].reason = "Parked on the usage limit".into();
+    v.threads[1].reason = "Usage limit reached".into();
     v.threads[1].limit_park = Some(LimitPark { since: NOW - 4_500, resets_at: Some(NOW + 2_700), auto: true });
     v.threads[1].limit_resets_at = Some(NOW + 2_700);
+    v.transcripts.insert(
+        "t-0002".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.") },
+            tool(2, "Edit", "/src/cart/ApplePayButton.tsx", "ok"),
+            item(3, "system", "Usage limit reached. It resets Nov 29 at 3:40 PM. This thread is parked; Loom will resume it shortly after the reset, and nothing will be re-sent."),
+        ],
+    );
+    s.limits = vec![RateMeters { status: "rejected".into(), resets_at: Some(NOW + 2_700), five_hour: Some(1.0), seven_day: Some(0.46), seen_at: NOW - 4_500, provider: "claude".into(), five_hour_resets_at: Some(NOW + 2_700), seven_day_resets_at: Some(NOW + 352_800) }];
     settle_field(s);
+}
+
+fn thread_parked(s: &mut UiState) {
+    strip_parked(s);
+    s.open_thread = Some("t-0002".into());
 }
 
 fn strip_finished(s: &mut UiState) {

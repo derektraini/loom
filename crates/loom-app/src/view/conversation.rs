@@ -163,7 +163,10 @@ fn thread_card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
                     .center_y()
                     .child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted))
                     .child(col().grow(1.0).shrink().gap(2.0).child(text(e.text.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate()).child(theme::faint(k, format!("{tid} · {place}")).truncate()))
-                    .child(theme::pill(k, if state == ThreadState::Queued { "Queued" } else { state.label() }, ink)),
+                    .child(match t {
+                        Some(t) if t.limit_park.is_some() => theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1),
+                        _ => theme::pill(k, if state == ThreadState::Queued { "Queued" } else { state.label() }, ink),
+                    }),
             ),
     );
     col().key(key).w_full().child(card)

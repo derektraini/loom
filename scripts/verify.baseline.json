@@ -126,5 +126,14 @@
  "P1.ui-first-project",
  "P1.ui-launch",
  "P1.ui-strip",
- "P1.windowed"
+ "P1.windowed",
+ "P2.engine-windows",
+ "P2.manual-only",
+ "P2.meters",
+ "P2.park-resume",
+ "P2.pi-limit",
+ "P2.real.R12",
+ "P2.scene.thread-parked",
+ "P2.ui-manual",
+ "P2.ui-park"
 ]

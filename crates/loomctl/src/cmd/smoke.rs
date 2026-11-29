@@ -380,6 +380,29 @@ fn r11(s: &mut S) -> Check {
     Ok(format!("a real Bash call was named {:?} with its turn start; the list emptied when the turn ended", a.action))
 }
 
+/// P2: the plan-limit meters behind the Overview's limits strip, from a real `claude` turn.
+fn r12(s: &mut S) -> Check {
+    let before = s.conv().len();
+    s.send("What is 2+2? Answer with just the number.");
+    s.wait("the coordinator's reply", 180, |s| s.replied(before))?;
+    if let Some(why) = s.route_failed() {
+        return Err(why);
+    }
+    let limits = |s: &S| s.events.iter().rev().find_map(|e| if let UiEvent::Limits(l) = e { l.iter().find(|m| m.provider == "claude").cloned() } else { None });
+    s.wait("the limits event", 20, |s| limits(s).is_some())?;
+    let m = limits(s).unwrap();
+    let now = loom_core::now();
+    let (Some(five), Some(seven)) = (m.five_hour, m.seven_day) else { return Err(format!("the CLI reported no window utilisation: {m:?}")) };
+    let (Some(r5), Some(r7)) = (m.five_hour_resets_at, m.seven_day_resets_at) else { return Err(format!("the CLI reported no per-window reset times: {m:?}")) };
+    if r5 <= now || r7 <= now || r7 < r5 {
+        return Err(format!("reset times are not in the future or out of order: 5h {r5}, 7d {r7}, now {now}"));
+    }
+    if !s.store.home.join("limits.json").exists() {
+        return Err("limits.json was not written".into());
+    }
+    Ok(format!("claude reported 5h {:.0}% (resets in {} min) and 7d {:.0}% (resets in {:.1} d), status {}; persisted to limits.json", five * 100.0, (r5 - now) / 60, seven * 100.0, (r7 - now) as f64 / 86_400.0, m.status))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -411,7 +434,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r9" => r9(&mut s),
         "r10" => r10(&mut s),
         "r11" => r11(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11)"),
+        "r12" => r12(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12)"),
     };
     s.hub.shutdown();
     match result {

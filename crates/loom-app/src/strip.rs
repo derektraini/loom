@@ -14,6 +14,8 @@ use loom_core::model::{ThreadMeta, ThreadState, clip};
 pub const OUTCOME_SECS: f64 = 7.0;
 /// How long "finished" and "resumed" stay on a thread's chip.
 pub const FINISHED_SECS: f64 = 6.0;
+/// How long a named event ("Resumed after the limit reset") stays on a thread's chip.
+pub const NOTE_SECS: f64 = 8.0;
 /// How long the field holds its solid band for a completion before it dissolves.
 pub const FINISHED_BAND_SECS: f64 = 1.1;
 /// Past this long on one action the words say "Still working: …".
@@ -106,7 +108,8 @@ pub fn countdown(secs: i64) -> String {
     match secs.max(0) {
         s @ 0..=59 => format!("{s}s"),
         s @ 60..=3599 => format!("{} min", (s + 59) / 60),
-        s => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+        s @ 3600..=86_399 => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+        s => format!("{}d {:02}h", s / 86_400, (s % 86_400) / 3600),
     }
 }
 

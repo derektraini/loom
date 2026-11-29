@@ -191,6 +191,16 @@ CHECKS = [
     ("P1.scene.strip-parked", P1, "T1", "Scene: strip, parked on a limit", "scene", "strip-parked"),
     ("P1.scene.strip-finished", P1, "T1", "Scene: strip, finished", "scene", "strip-finished"),
     ("P1.windowed", P1, "T1", "Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here)", "cmd", "for s in quiet thinking tool waiting parked finished; do test -s evidence/phase2/windowed/strip-$s.png || exit 1; done"),
+    ("P2.engine-windows", P2, "T2", "Engine: each limit window's own reset time is parsed from the real captures (five-hour and seven-day)", "test", "-p loom-engine --test claude_fixtures"),
+    ("P2.park-resume", P2, "T2", "A usage-limit stop parks the thread; the park survives a restart; it resumes once at reset + grace, says so in the thread and to the strip, and the user's message reaches the CLI exactly once", "test", "-p loom-core --test hub_phase2 a_limit_parks_the_thread"),
+    ("P2.manual-only", P2, "T2", "No reset time (or auto-resume off): parked for manual resume only, said in those words; no wait resumes it; Resume does", "test", "-p loom-core --test hub_phase2 a_limit_without_a_reset_time turning_auto_resume_off"),
+    ("P2.pi-limit", P2, "T2", "pi parity: a pi limit stop parks for manual resume (pi reports no reset time) and no pi meters are invented", "test", "-p loom-core --test hub_phase2 a_pi_thread_that_hits"),
+    ("P2.meters", P2, "T2", "Plan-limit meters are kept per window for the account, announced on change, and survive a restart (limits.json)", "test", "-p loom-core --test hub_phase2 plan_limit_meters"),
+    ("P2.ui-park", P2, "T2", "UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread", "test", "-p loom-app --test ui_phase2 a_limit_park_is_a_countdown"),
+    ("P2.ui-manual", P2, "T2", "UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it", "test", "-p loom-app --test ui_phase2 a_limit_with_no_reset_time"),
+    ("P2.scene.thread-parked", P2, "T2", "Scene: a parked thread with its park line and Resume now", "scene", "thread-parked"),
+    ("P2.real.R12", P2, "T2", "REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted", "real", "r12"),
+    ("P2.limit-real", P2, "T2", "REAL: a genuine usage-limit stop parks and resumes a thread", "note", ""),
     ("P1.real.R11", P1, "T1", "REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends", "real", "r11"),
 ]
 
@@ -200,7 +210,7 @@ SCENE_KEYS = {
     "new-project": ["np-name", "np-goal", "np-create", "np-add-repo", "np-disclosure"],
     "conversation": ["composer-input", "composer-send", "conv-list", "entry:1", "entry:2", "thread-card:t-0001", "sidebar-new", "project:checkout-redesign", "overview-toggle"],
     "suggestions": ["suggest:3:start:1", "suggest:3:start-all", "proposal:4:apply", "proposal:4:dismiss"],
-    "overview-groups": ["overview-tabs", "group:ready_for_review", "group:waiting_on_you", "group:working", "group:landing", "group:idle", "group:resolved", "thread:t-0001"],
+    "overview-groups": ["limits", "limits-5h", "limits-7d", "overview-tabs", "group:ready_for_review", "group:waiting_on_you", "group:working", "group:landing", "group:idle", "group:resolved", "thread:t-0001"],
     "thread-open": ["thread-back", "thread-menu", "thread-composer-input", "thread-list", "item:1", "thread-review", "thread-state"],
     "permission": ["perm:req-1:allow", "perm:req-1:allow-session", "perm:req-1:deny", "thread-reason"],
     "context": ["context-add", "context-add-folder", "context-item:f-1", "context-item:f-3"],
@@ -217,7 +227,8 @@ SCENE_KEYS = {
     "strip-thinking": ["strip", "strip-field", "strip-coordinator", "conv-stream"],
     "strip-tool": ["strip", "strip-field", "strip-chip:t-0002", "strip-chip:t-0004"],
     "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "cperm:req-1:allow", "cperm:req-1:deny"],
-    "strip-parked": ["strip", "strip-field", "strip-chip:t-0002"],
+    "strip-parked": ["strip", "strip-field", "strip-chip:t-0002", "limits", "limits-5h", "limits-7d", "limits-5h-reset"],
+    "thread-parked": ["thread-park", "thread-continue", "thread-state", "strip-chip:t-0002"],
     "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
 }
 

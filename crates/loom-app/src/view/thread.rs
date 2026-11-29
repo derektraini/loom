@@ -11,7 +11,6 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let (Some(t), Some(v), Some(p)) = (s.thread(tid), s.view(), s.project()) else { return col() };
     let slug = p.slug.clone();
-    let ink = theme::state_color(k, t.state);
     let working = t.state == ThreadState::Working;
 
     let back = IconButton::new(&theme::BACK).variant(IconButtonVariant::GhostMuted).label("Back to threads").on_press_tx(|s: &mut UiState, tx: &mut Tx| {
@@ -83,7 +82,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         (Some(r), None) => format!("{r} · no worktree"),
         _ => "research".to_owned(),
     };
-    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, t.state.label(), ink).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
+    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
     if t.provider != "claude" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
@@ -104,12 +103,26 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         );
     }
     let mut top = col().w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(head).child(meta);
-    if !t.reason.is_empty() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
+    // A park has its own, fuller line below; the bare reason would only repeat it.
+    if !t.reason.is_empty() && t.limit_park.is_none() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
         top = top.child(row().w_full().px(14.0).pb(8.0).child(text(t.reason.clone()).key("thread-reason").font(k.ty.small).color(if t.state == ThreadState::WaitingOnYou { k.c.warning.icon } else { k.c.text_muted }).wrap()));
     }
-    if t.state == ThreadState::WaitingOnYou && t.limit_resets_at.is_some() {
+    if let Some(park) = t.limit_park.as_ref().filter(|_| t.state == ThreadState::WaitingOnYou) {
+        // Parked on a usage limit: say when it resumes, or exactly that it will not by itself.
+        let now = s.now();
+        let mut words = match (park.resets_at, park.auto) {
+            (Some(r), true) if r > now => format!("Parked on the usage limit. Loom resumes it automatically shortly after {} (in {}).", loom_core::schedule::format_local(r), crate::strip::countdown(r - now)),
+            (Some(_), true) => "Parked on the usage limit. The limit has reset: resuming now.".to_owned(),
+            (Some(r), false) => format!("Parked on the usage limit, which resets {}. Manual resume only: press Resume when you are ready.", loom_core::schedule::format_local(r)),
+            (None, _) => "Parked on the usage limit. No reset time was reported, so this is manual resume only: press Resume once your limit has reset.".to_owned(),
+        };
+        if t.provider != "claude" && park.resets_at.is_none() {
+            words.push_str(&format!(" ({} does not report when its limit resets.)", t.provider));
+        }
         let (sl, th) = (slug.clone(), tid.to_owned());
-        top = top.child(row().w_full().px(14.0).pb(8.0).child(Button::new("Continue now").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ContinueAfterLimit { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-continue")));
+        top = top.child(
+            row().w_full().px(14.0).pb(8.0).gap(10.0).center_y().child(text(words).key("thread-park").font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).shrink()).child(Button::new("Resume now").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ContinueAfterLimit { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-continue")),
+        );
     }
 
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
@@ -217,7 +230,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
             }
             c
         }
-        _ => row().key(key).w_full().child(text(it.text.clone()).font(k.ty.text_xsmall).color(k.c.text_faint).wrap()),
+        _ => col().key(key).w_full().child(text(it.text.clone()).font(k.ty.text_xsmall).color(k.c.text_faint).wrap()),
     }
 }
 

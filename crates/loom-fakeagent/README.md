@@ -93,7 +93,7 @@ Steps run in order; the stream is shaped like the real CLI's.
 | `{"outbox":{"name":"notes.md","content":"..."}}` | write into `$LOOM_OUTBOX` |
 | `{"report":{...}}` | a final text block containing a fenced ```` ```loom-report ```` JSON block |
 | `{"sleep_ms":n}` | wait (interruptible) |
-| `{"rate_limit":{"status":"rejected","resets_in_secs":2}}` | emit a `rate_limit_event`; `rejected` ends the turn as an `is_error` result that mentions the usage limit (`api_error_status: 429`) |
+| `{"rate_limit":{"status":"rejected","resets_in_secs":2}}` | emit a `rate_limit_event`; `rejected` ends the turn as an `is_error` result that mentions the usage limit (`api_error_status: 429`). `"no_reset": true` leaves every reset time out (the event's and the text's), for the manual-resume path. |
 | `{"result_error":"text"}` | end the turn with `is_error:true` and this text |
 | `{"exit":3}` | die immediately, mid-turn, without a `result` |
 

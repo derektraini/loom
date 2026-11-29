@@ -123,11 +123,18 @@ impl Out {
                          "parent_tool_use_id": null, "session_id": self.session_id}));
     }
 
-    pub fn rate_limit(&self, status: &str, resets_at: i64) {
-        let window = |util: f64| json!({"utilization": util, "resetsAt": resets_at, "status": status});
-        self.line(json!({"type": "rate_limit_event", "session_id": self.session_id, "rate_limit_info": {
-            "status": status, "resetsAt": resets_at, "rateLimitType": "five_hour", "overageStatus": "rejected", "isUsingOverage": false,
-            "unifiedWindows": {"five_hour": window(if status == "allowed" { 0.25 } else { 1.0 }), "seven_day": window(0.5)}}}));
+    pub fn rate_limit(&self, status: &str, resets_at: Option<i64>) {
+        // The seven-day window resets later than the five-hour one, as in the real captures.
+        let window = |util: f64, later: i64| match resets_at {
+            Some(t) => json!({"utilization": util, "resetsAt": t + later, "status": status}),
+            None => json!({"utilization": util, "status": status}),
+        };
+        let mut info = json!({"status": status, "rateLimitType": "five_hour", "overageStatus": "rejected", "isUsingOverage": false,
+            "unifiedWindows": {"five_hour": window(if status == "allowed" { 0.25 } else { 1.0 }, 0), "seven_day": window(0.5, 372_000)}});
+        if let Some(t) = resets_at {
+            info["resetsAt"] = json!(t);
+        }
+        self.line(json!({"type": "rate_limit_event", "session_id": self.session_id, "rate_limit_info": info}));
     }
 
     pub fn permission_request(&self, request_id: &str, tool: &str, input: &Value, tool_use_id: &str) {

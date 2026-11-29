@@ -62,13 +62,13 @@ impl Hub {
             let resume: Vec<String> = self.projects[slug]
                 .threads
                 .values()
-                .filter(|t| t.state == ThreadState::WaitingOnYou && t.limit_resets_at.is_some_and(|r| now >= r))
+                .filter(|t| t.state == ThreadState::WaitingOnYou && t.limit_resets_at.is_some_and(|r| now >= r + self.cfg.limit_grace_secs))
                 .map(|t| t.id.clone())
                 .collect();
             let (auto, active) = (self.projects[slug].meta.auto_continue_on_limit, self.projects[slug].meta.status == ProjectStatus::Active);
             for tid in resume {
                 if auto && active {
-                    self.continue_after_limit(slug, &tid);
+                    self.continue_after_limit(slug, &tid, true);
                 }
             }
             self.run_schedules(slug, now);
@@ -104,13 +104,23 @@ impl Hub {
         self.emit(UiEvent::Activity { slug: slug.to_owned(), items });
     }
 
-    pub(crate) fn continue_after_limit(&mut self, slug: &str, tid: &str) {
-        if let Some(t) = self.thread_mut(slug, tid) {
-            t.limit_resets_at = None;
-            // Once per limit: not re-armed until a turn completes normally.
-            t.limit_continued = true;
+    /// Resume a thread parked on a usage limit: `auto` when the reset (plus grace) arrived,
+    /// otherwise the user pressed Resume. The provider session continues from the turn the limit
+    /// stopped; only this app-written nudge is sent, never the user's message again.
+    pub(crate) fn continue_after_limit(&mut self, slug: &str, tid: &str, auto: bool) {
+        let Some(t) = self.thread_mut(slug, tid) else { return };
+        let parked = t.state == ThreadState::WaitingOnYou && (t.limit_park.is_some() || t.limit_resets_at.is_some() || t.reason.starts_with("Usage limit"));
+        if !parked {
+            return;
         }
+        t.limit_resets_at = None;
+        t.limit_park = None;
+        // Once per limit: not re-armed until a turn completes normally.
+        t.limit_continued = true;
         self.save_thread(slug, tid);
+        let text = if auto { "Resumed after the limit reset" } else { "Resumed by you" };
+        self.tr_push(slug, tid, "system", format!("{text}."), |_| {});
+        self.emit(UiEvent::ThreadNote { slug: slug.to_owned(), tid: tid.to_owned(), text: text.to_owned() });
         self.send_to_thread(slug, tid, "The usage limit has reset. Continue where you left off.");
     }
 

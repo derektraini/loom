@@ -135,7 +135,6 @@ impl Hub {
     }
 
     pub(crate) fn on_coord_event(&mut self, slug: &str, epoch: u64, ev: AgentEvent) {
-        let now = self.now();
         let Some(p) = self.projects.get_mut(slug) else { return };
         // Run fencing: a restarted or stopped turn's late events are dropped.
         let Some(run) = p.coord.as_mut().filter(|r| r.epoch == epoch) else { return };
@@ -151,8 +150,9 @@ impl Hub {
                     run.dirty = true;
                 }
             }
-            AgentEvent::RateLimit { status, resets_at, five_hour, seven_day } => {
-                p.meters = RateMeters { status, resets_at, five_hour: five_hour.or(p.meters.five_hour), seven_day: seven_day.or(p.meters.seven_day), seen_at: now };
+            AgentEvent::RateLimit { status, resets_at, five_hour, seven_day, five_hour_resets_at, seven_day_resets_at } => {
+                let provider = run.provider.clone();
+                self.record_limits(&provider, status, resets_at, five_hour, seven_day, five_hour_resets_at, seven_day_resets_at);
                 return;
             }
             _ => return,

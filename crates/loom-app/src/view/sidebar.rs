@@ -25,7 +25,8 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
         let slug = p.slug.clone();
         let v = s.views.get(&p.slug);
         let working = v.is_some_and(|v| v.busy || v.threads.iter().any(|t| t.state == ThreadState::Working));
-        let waiting = v.is_some_and(|v| v.threads.iter().any(|t| t.state == ThreadState::WaitingOnYou));
+        // A thread Loom will resume by itself after a limit reset is not waiting on the user.
+        let waiting = v.is_some_and(|v| v.threads.iter().any(|t| t.state == ThreadState::WaitingOnYou && !t.limit_park.as_ref().is_some_and(|p| p.auto)));
         let running = v.map(|v| v.threads.iter().filter(|t| t.state == ThreadState::Working).count()).unwrap_or(0);
         let subtitle = match p.status {
             ProjectStatus::Paused => "Paused".to_owned(),

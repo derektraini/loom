@@ -222,5 +222,7 @@ fn limit_auto_continue_fires_once_and_never_for_a_reset_in_the_past() {
     h.advance(600);
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(h.thread("t-0002").unwrap().turns, 2, "no unattended loop");
-    assert!(h.transcript("t-0002").iter().any(|i| i.text.contains("Continue it manually")));
+    // Phase 2 reworded the park line; the guarantee is the same and now also carried as data.
+    assert!(h.transcript("t-0002").iter().any(|i| i.text.contains("manual resume only (it already resumed once for this limit")));
+    assert!(h.thread("t-0002").unwrap().limit_park.is_some_and(|p| !p.auto), "the second park is manual");
 }

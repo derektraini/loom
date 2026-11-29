@@ -707,8 +707,9 @@ impl Hub {
                 self.save_thread(slug, tid);
                 self.emit_usage(slug);
             }
-            AgentEvent::RateLimit { status, resets_at, five_hour, seven_day } => {
-                p.meters = RateMeters { status, resets_at, five_hour: five_hour.or(p.meters.five_hour), seven_day: seven_day.or(p.meters.seven_day), seen_at: now };
+            AgentEvent::RateLimit { status, resets_at, five_hour, seven_day, five_hour_resets_at, seven_day_resets_at } => {
+                let provider = p.threads.get(tid).map(|t| t.provider.clone()).unwrap_or_default();
+                self.record_limits(&provider, status, resets_at, five_hour, seven_day, five_hour_resets_at, seven_day_resets_at);
             }
             AgentEvent::Stderr { line } => {
                 live.stderr_tail.push_back(line);
@@ -785,6 +786,7 @@ impl Hub {
         let Some(t) = self.thread_mut(slug, tid) else { return };
         t.turns += 1;
         t.limit_resets_at = None;
+        t.limit_park = None;
         if matches!(reason, EndReason::Completed) {
             t.limit_continued = false;
         }
@@ -878,15 +880,17 @@ impl Hub {
             }
             EndReason::UsageLimit { resets_at } => {
                 let auto = self.projects.get(slug).is_some_and(|p| p.meta.auto_continue_on_limit);
-                // Auto-continue is armed once, and only for a reset that is still ahead: a limit
+                // Auto-resume is armed once, and only for a reset that is still ahead: a limit
                 // that keeps rejecting must not loop unattended.
                 let armed = resets_at.filter(|r| auto && !already_continued && *r > now);
-                let when = resets_at.map(|t| format!(" It resets {}.", crate::schedule::format_local(t))).unwrap_or_default();
-                let tail = if armed.is_some() { " Loom will continue this thread then." } else { " Continue it manually when you are ready." };
-                self.tr_push(slug, tid, "system", format!("Usage limit reached.{when}{tail}"), |_| {});
-                // Set before the state change so no reader ever sees the limit without its reset time.
+                // Park: the turn that hit the limit stays in the provider's session. Resuming
+                // continues that session; the user's message is never sent a second time.
+                let park = LimitPark { since: now, resets_at, auto: armed.is_some() };
+                self.tr_push(slug, tid, "system", park_text(&park, auto, already_continued), |_| {});
+                // Set before the state change so no reader ever sees the limit without its park.
                 if let Some(t) = self.thread_mut(slug, tid) {
                     t.limit_resets_at = armed;
+                    t.limit_park = Some(park);
                 }
                 self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
             }
@@ -903,6 +907,24 @@ impl Hub {
             return GitFacts::default();
         }
         crate::git::facts(std::path::Path::new(&t.cwd), oid, std::path::Path::new(&r.path), base)
+    }
+}
+
+/// What the thread says when a usage limit parks it. Manual-only parks say exactly that, and why.
+pub(crate) fn park_text(park: &LimitPark, auto_setting: bool, already_continued: bool) -> String {
+    match (park.resets_at, park.auto) {
+        (Some(t), true) => format!("Usage limit reached. It resets {}. This thread is parked; Loom will resume it shortly after the reset, and nothing will be re-sent.", crate::schedule::format_local(t)),
+        (Some(t), false) => {
+            let why = if !auto_setting {
+                "auto-resume is off for this project"
+            } else if already_continued {
+                "it already resumed once for this limit and was stopped again"
+            } else {
+                "that time has already passed"
+            };
+            format!("Usage limit reached. It resets {}. This thread is parked for manual resume only ({why}): press Resume when you are ready. Nothing will be re-sent.", crate::schedule::format_local(t))
+        }
+        (None, _) => "Usage limit reached. The CLI did not report a reset time, so this thread is parked for manual resume only: press Resume once your limit has reset. Nothing will be re-sent.".to_owned(),
     }
 }
 

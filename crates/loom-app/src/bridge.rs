@@ -192,6 +192,15 @@ fn strip_tick(s: &mut UiState, clock: f64, dt: f64, tx: &mut Tx) -> bool {
         }
         tx.wake_at(clock + 0.5);
     }
+    // The limits strip counts down in minutes.
+    if !s.limits.is_empty() && !s.fixture {
+        let minute = s.now() / 60;
+        if minute != s.limits_minute {
+            s.limits_minute = minute;
+            changed = true;
+        }
+        tx.wake_at(clock + 15.0);
+    }
     let next = s.notes.iter().flat_map(|n| [n.until, n.at + crate::strip::FINISHED_BAND_SECS]).chain(s.views.values().filter_map(|v| v.outcome.as_ref().map(|(_, u)| *u))).filter(|t| *t > clock && *t < clock + 3600.0).reduce(f64::min);
     if let Some(next) = next {
         tx.wake_at(next + 0.01);

@@ -390,6 +390,14 @@ pub struct RateMeters {
     pub five_hour: Option<f32>,
     pub seven_day: Option<f32>,
     pub seen_at: i64,
+    /// Which CLI reported it (`claude`). Limits belong to the signed-in account, not a project.
+    #[serde(default)]
+    pub provider: String,
+    /// When each window resets (unix seconds), when reported per window.
+    #[serde(default)]
+    pub five_hour_resets_at: Option<i64>,
+    #[serde(default)]
+    pub seven_day_resets_at: Option<i64>,
 }
 
 /// What the window remembers between launches (`state.json`). Written by the hub, never by the UI thread.
@@ -434,6 +442,9 @@ pub struct Config {
     /// Optional per-call budget passed to the CLI (`--max-budget-usd`); used by smoke tests.
     #[serde(default)]
     pub max_budget_usd: Option<f64>,
+    /// How long after a usage limit's reported reset a parked thread is resumed.
+    #[serde(default = "default_limit_grace")]
+    pub limit_grace_secs: i64,
 }
 
 fn default_coordinator() -> AgentChoice {
@@ -448,6 +459,9 @@ fn default_grace() -> u64 {
 fn default_coord_timeout() -> u64 {
     120
 }
+fn default_limit_grace() -> i64 {
+    30
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -461,6 +475,7 @@ impl Default for Config {
             idle_grace_secs: default_grace(),
             coordinator_timeout_secs: default_coord_timeout(),
             max_budget_usd: None,
+            limit_grace_secs: default_limit_grace(),
         }
     }
 }

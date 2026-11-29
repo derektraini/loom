@@ -284,7 +284,8 @@ impl ClaudeParser {
         let resets_at = info["resetsAt"].as_i64();
         self.last_rate_limit = Some((status.clone(), resets_at));
         let util = |window: &str| info["unifiedWindows"][window]["utilization"].as_f64().map(|f| f as f32);
-        vec![AgentEvent::RateLimit { status, resets_at, five_hour: util("five_hour"), seven_day: util("seven_day") }]
+        let reset = |window: &str| info["unifiedWindows"][window]["resetsAt"].as_i64();
+        vec![AgentEvent::RateLimit { status, resets_at, five_hour: util("five_hour"), seven_day: util("seven_day"), five_hour_resets_at: reset("five_hour"), seven_day_resets_at: reset("seven_day") }]
     }
 
     fn on_result(&mut self, v: &Value) -> Vec<AgentEvent> {

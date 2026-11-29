@@ -34,7 +34,56 @@ pub fn pane(s: &UiState, k: &Kit, layer: &mut Vec<El>) -> El {
         OverviewTab::Context => super::context::tab(s, k, v),
         OverviewTab::Scheduled => super::scheduled::tab(s, k, v),
     };
-    col().key("overview").w_full().h_full().min_h(0.0).child(col().w_full().px(12.0).pt(12.0).pb(8.0).child(tabs)).child(body)
+    col().key("overview").w_full().h_full().min_h(0.0).child(col().w_full().px(12.0).pt(12.0).pb(8.0).child(tabs)).child(body).child(limits(s, k))
+}
+
+/// The limits strip: the signed-in account's five-hour and seven-day usage as bars, each with
+/// the time until it resets, from the meters the CLI reports on every turn. A CLI that reports
+/// no comparable data (pi) is not drawn; if this project uses it, a line says so instead.
+fn limits(s: &UiState, k: &Kit) -> El {
+    let now = s.now();
+    let mut c = col().key("limits").w_full().px(16.0).py(10.0).gap(6.0).border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).role("group").label("Plan limits");
+    let mut any = false;
+    for m in &s.limits {
+        for (id, name, used, resets) in [("5h", "5h", m.five_hour, m.five_hour_resets_at.or(m.resets_at)), ("7d", "7d", m.seven_day, m.seven_day_resets_at)] {
+            let Some(used) = used else { continue };
+            any = true;
+            // A window whose reset has passed since the CLI last spoke is no longer this full.
+            let stale = resets.is_some_and(|r| r <= now);
+            let ink = if stale { k.c.text_faint } else if used >= 1.0 { k.c.danger.icon } else if used >= 0.8 { k.c.warning.icon } else { k.c.text_accent };
+            let when = match resets {
+                Some(_) if stale => "reset since last report".to_owned(),
+                Some(r) => format!("resets in {}", crate::strip::countdown(r - now)),
+                None => "reset time not reported".to_owned(),
+            };
+            let pct = format!("{}%", (used.clamp(0.0, 9.99) * 100.0).round() as i32);
+            let key = if m.provider == "claude" { format!("limits-{id}") } else { format!("limits-{}-{id}", m.provider) };
+            c = c.child(
+                row()
+                    .key(key.clone())
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .role("meter")
+                    .label(format!("{} {name} usage {pct}, {when}", m.provider))
+                    .child(text(format!("{} {name}", m.provider)).font(k.ty.text_xsmall_medium).color(k.c.text_muted).w(62.0).nowrap())
+                    .child(row().grow(1.0).h(4.0).radius(2.0).fill(k.c.layer_03).child(rune::el().w_frac(used.clamp(0.0, 1.0)).h_full().radius(2.0).fill(ink)))
+                    .child(text(pct).font(k.ty.text_xsmall_medium).color(k.c.text_base).w(34.0).align(rune::Align::End).nowrap())
+                    .child(text(when).key(format!("{key}-reset")).font(k.ty.text_xsmall).color(k.c.text_faint).w(112.0).nowrap()),
+            );
+        }
+    }
+    if !any {
+        c = c.child(text("No plan-limit data yet. It appears after the first claude turn.").key("limits-none").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
+    } else if let Some(seen) = s.limits.iter().map(|m| m.seen_at).max() {
+        c = c.child(text(format!("As reported by the CLI {}.", if now - seen < 60 { "just now".to_owned() } else { format!("{} ago", theme::age(now, seen)) })).key("limits-seen").font(k.ty.text_xsmall).color(k.c.text_faint));
+    }
+    // pi parity: say in place that there is nothing to show for it, rather than a made-up bar.
+    let uses_pi = s.project().is_some_and(|p| p.threads.provider == "pi" || p.coordinator.provider == "pi") || s.view().is_some_and(|v| v.threads.iter().any(|t| t.provider == "pi"));
+    if uses_pi && !s.limits.iter().any(|m| m.provider == "pi") {
+        c = c.child(text("pi does not report plan limits, so none are shown for it.").key("limits-pi").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
+    }
+    c
 }
 
 fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
@@ -68,7 +117,13 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
 
 fn thread_row(_s: &UiState, k: &Kit, t: &ThreadMeta, now: i64) -> El {
     let tid = t.id.clone();
-    let sub = if !t.reason.is_empty() && t.state != ThreadState::Resolved {
+    let sub = if let Some(p) = t.limit_park.as_ref().filter(|_| t.state == ThreadState::WaitingOnYou) {
+        match (p.resets_at, p.auto) {
+            (Some(r), true) if r > now => format!("Parked on the usage limit; resumes in {}", crate::strip::countdown(r - now)),
+            (Some(_), true) => "Parked on the usage limit; resuming now".to_owned(),
+            _ => "Parked on the usage limit; resume it manually".to_owned(),
+        }
+    } else if !t.reason.is_empty() && t.state != ThreadState::Resolved {
         t.reason.clone()
     } else if !t.last_report.is_empty() {
         t.last_report.replace('\n', " ")

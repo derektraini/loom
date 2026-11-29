@@ -33,7 +33,7 @@ into `main` is Derek's call; nothing here touches `main`.
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
 | P1 Activity strip + dither field | DONE | [scorecard](evidence/p1/scorecard.md) · [scenes](evidence/p1/scenes/) | P1 checks: PASS 17 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 128 · FAIL 0 · BLOCKED 1 · DEFERRED 3. Activity strip, dither field, launch and first-project moments, approvals above the composer, motion tokens. |
-| P2 Usage-limit park and resume + limits strip | PENDING | | |
+| P2 Usage-limit park and resume + limits strip | DONE with gaps | [scorecard](evidence/p2/scorecard.md) · [scenes](evidence/p2/scenes/) | P2 checks: PASS 9 · FAIL 0 · BLOCKED 1 · DEFERRED 0. Whole ladder at this tag: PASS 137 · FAIL 0 · BLOCKED 2 · DEFERRED 3 (P2.limit-real: BLOCKED). Usage-limit park and resume (restart-safe, reset + grace, manual-only said in place), account-wide limit meters, the Overview limits strip. |
 | P3 Composer send modes | PENDING | | |
 | P4 Per-turn checkpoints + revert | PENDING | | |
 | P5 Diff line annotation | PENDING | | |
@@ -47,6 +47,11 @@ into `main` is Derek's call; nothing here touches `main`.
 5. **The sidebar's busy mark is the dither field too**, and the row's subtitle says what is busy ("1 thread working", "Coordinator is thinking…"). The kit spinner is no longer used anywhere; `scripts/check_no_glyph_visuals.py` keeps it that way.
 6. **The first-project moment is remembered in `state.json` (`welcomed`)**, and an install that already has projects counts as welcomed: it plays for the first project ever created on this Mac, once.
 7. **The fake CLI gained `run_ms` on tool steps** so a running tool can be observed by a test.
+8. **A park keeps the thread in the Waiting on you group** (the state machine is unchanged, so the M7 limit tests still hold), but everything that names it says "parked": the pill ("Parked on limit"), the Overview row, the strip chip and the sidebar (no attention dot for an auto-resuming park).
+9. **Grace period after a reset is 30 s** (`limit_grace_secs` in `config.json`). The brief said "a short grace period".
+10. **Resume sends one app-written line** ("The usage limit has reset. Continue where you left off.") into the same provider session. The user's own message is never sent again; `P2.park-resume` counts the writes.
+11. **Limit meters are account-wide and persisted** (`limits.json`), replacing the per-project copy, so the Overview shows the last known bars at launch with an "as reported … ago" line. A window whose reset has passed since then is drawn faint and labelled "reset since last report" rather than shown as still full.
+12. **pi: no bars.** pi's RPC reports neither utilisation nor a reset time, so the limits strip draws nothing for it and, in a project that uses pi, says so in one line; a pi limit stop is always manual-resume, and the thread says pi does not report a reset.
 
 ### Phase 2: decisions for Derek
 

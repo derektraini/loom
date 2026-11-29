@@ -194,6 +194,10 @@ pub struct UiState {
     pub welcomed: bool,
     /// The project whose name is materialising in dither, and when that started (UI clock).
     pub materialize: Option<(String, f64)>,
+    /// Plan-limit meters per CLI that reports them (account-wide), for the Overview's limits strip.
+    pub limits: Vec<RateMeters>,
+    /// The minute the limits strip's countdowns were last drawn for.
+    pub limits_minute: i64,
     /// The count last put on the Dock badge.
     pub badge: u32,
     /// What the strip last said (its segments, in order), to tell a change of state from a tick.
@@ -257,6 +261,8 @@ impl UiState {
             creating: false,
             welcomed: false,
             materialize: None,
+            limits: Vec::new(),
+            limits_minute: 0,
             badge: 0,
             strip_said: Vec::new(),
             strip_shown: String::new(),
@@ -497,6 +503,11 @@ impl UiState {
                 }
             }
             UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
+            UiEvent::Limits(limits) => self.limits = limits,
+            UiEvent::ThreadNote { slug, tid, text } => {
+                let clock = self.clock;
+                self.note(StripNote { slug, tid, text, tone: crate::strip::Tone::Normal, finished: false, at: clock, until: clock + crate::strip::NOTE_SECS });
+            }
             UiEvent::CoordOutcome { slug, text } => {
                 let until = self.clock + crate::strip::OUTCOME_SECS;
                 self.views.entry(slug).or_default().outcome = Some((text, until));

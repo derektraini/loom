@@ -67,7 +67,17 @@ pub enum AgentEvent {
     /// The provider auto-denied a tool call (no prompt channel, or a deny rule).
     PermissionDenied { tool: String, detail: String },
     Usage(TurnUsage),
-    RateLimit { status: String, resets_at: Option<i64>, five_hour: Option<f32>, seven_day: Option<f32> },
+    RateLimit {
+        status: String,
+        resets_at: Option<i64>,
+        five_hour: Option<f32>,
+        seven_day: Option<f32>,
+        /// When each window resets (unix seconds), when the provider says so per window.
+        #[serde(default)]
+        five_hour_resets_at: Option<i64>,
+        #[serde(default)]
+        seven_day_resets_at: Option<i64>,
+    },
     TurnEnded { reason: EndReason, final_text: String, structured: Option<Value> },
     /// The child process is gone. Always the last event of a run.
     Exited { code: Option<i32> },

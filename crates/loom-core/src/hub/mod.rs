@@ -146,6 +146,10 @@ pub enum UiEvent {
     Activity { slug: String, items: Vec<crate::activity::ThreadActivity> },
     /// What the coordinator just did, as one sentence for the activity strip.
     CoordOutcome { slug: String, text: String },
+    /// A named event on a thread worth showing on its strip chip ("Resumed after the limit reset").
+    ThreadNote { slug: String, tid: String, text: String },
+    /// The plan-limit meters of each signed-in CLI that reports them (replaces the list).
+    Limits(Vec<RateMeters>),
 }
 
 pub(crate) enum HubMsg {
@@ -328,7 +332,6 @@ pub(crate) struct Proj {
     /// Reports waiting to be batched into one `thread_reports` turn, and when the batch is due (ms).
     pub pending_reports: Vec<String>,
     pub reports_due: Option<Instant>,
-    pub meters: RateMeters,
     pub stuck: Option<String>,
     /// A memory-tidying one-shot is running (at most one at a time).
     pub curating: bool,
@@ -349,6 +352,9 @@ pub(crate) struct Hub {
     pub caffeinate: Option<std::process::Child>,
     pub last_sweep: i64,
     pub stopping: bool,
+    /// Plan-limit meters by provider, as last reported by that CLI. Account-wide, persisted in
+    /// `limits.json` so the Overview can show them before the first turn of a launch.
+    pub limits: BTreeMap<String, RateMeters>,
 }
 
 impl Hub {
@@ -390,6 +396,7 @@ impl Hub {
             caffeinate: None,
             last_sweep: 0,
             stopping: false,
+            limits: BTreeMap::new(),
         }
     }
 
@@ -441,8 +448,35 @@ impl Hub {
         if let Ok(prefs) = store::read_json::<UiPrefs>(&self.store.home.join("state.json")) {
             self.emit(UiEvent::UiPrefs(prefs));
         }
+        self.limits = store::read_json(&self.store.home.join("limits.json")).unwrap_or_default();
         self.emit_projects();
         self.emit(UiEvent::Providers(self.probes.clone()));
+        self.emit(UiEvent::Limits(self.limits.values().cloned().collect()));
+    }
+
+    /// A CLI reported its plan-limit meters: remember them for the account and tell the UI.
+    /// A field the event leaves out keeps its last known value.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_limits(&mut self, provider: &str, status: String, resets_at: Option<i64>, five_hour: Option<f32>, seven_day: Option<f32>, five_hour_resets_at: Option<i64>, seven_day_resets_at: Option<i64>) {
+        let now = self.now();
+        let old = self.limits.get(provider).cloned().unwrap_or_default();
+        let new = RateMeters {
+            status,
+            resets_at: resets_at.or(old.resets_at),
+            five_hour: five_hour.or(old.five_hour),
+            seven_day: seven_day.or(old.seven_day),
+            seen_at: now,
+            provider: provider.to_owned(),
+            five_hour_resets_at: five_hour_resets_at.or(old.five_hour_resets_at),
+            seven_day_resets_at: seven_day_resets_at.or(old.seven_day_resets_at),
+        };
+        let same = RateMeters { seen_at: old.seen_at, ..new.clone() } == old;
+        self.limits.insert(provider.to_owned(), new);
+        // Every turn reports its meters: only a change is written and announced.
+        if !same {
+            let _ = store::write_json(&self.store.home.join("limits.json"), &self.limits);
+            self.emit(UiEvent::Limits(self.limits.values().cloned().collect()));
+        }
     }
 
     pub(crate) fn emit_projects(&self) {
@@ -470,7 +504,6 @@ impl Hub {
             turn_seq,
             pending_reports: Vec::new(),
             reports_due: None,
-            meters: RateMeters::default(),
             stuck: None,
             curating: false,
             last_curated: 0,
@@ -542,7 +575,9 @@ impl Hub {
     }
 
     pub(crate) fn emit_usage(&self, slug: &str) {
-        let meters = self.projects.get(slug).map(|p| p.meters.clone()).unwrap_or_default();
+        // Settings > Usage shows the meters of the CLI this project's threads run on.
+        let provider = self.projects.get(slug).map(|p| p.meta.threads.provider.clone()).unwrap_or_default();
+        let meters = self.limits.get(&provider).or_else(|| self.limits.get("claude")).cloned().unwrap_or_default();
         self.emit(UiEvent::Usage { slug: slug.to_owned(), rows: self.store.usage(slug), meters });
     }
 
@@ -728,7 +763,11 @@ impl Hub {
                 let msg = format!("Merging your branch into `{base}` hit conflicts. Rebase your branch onto the current local `{base}` (do not fetch or push), resolve the conflicts, run the checks again, and report.");
                 self.send_to_thread(&slug, &tid, &msg);
             }
-            Command::ContinueAfterLimit { slug, tid } => self.continue_after_limit(&slug, &tid),
+            Command::ContinueAfterLimit { slug, tid } => {
+                if self.accepting(&slug) {
+                    self.continue_after_limit(&slug, &tid, false);
+                }
+            }
             Command::Pause { slug } => self.pause(&slug),
             Command::Resume { slug } => self.resume(&slug),
             Command::Archive { slug } => self.archive(&slug),

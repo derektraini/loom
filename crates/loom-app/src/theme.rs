@@ -117,6 +117,16 @@ pub fn state_color(k: &Kit, st: ThreadState) -> Color {
     }
 }
 
+/// The words and colour for a thread's state pill. A thread parked on a usage limit that Loom
+/// will resume by itself is not waiting on anyone, whatever its Overview group says.
+pub fn state_pill(k: &Kit, t: &loom_core::model::ThreadMeta) -> (&'static str, Color) {
+    match (&t.limit_park, t.state) {
+        (Some(p), ThreadState::WaitingOnYou) if p.auto => ("Parked on limit", k.c.text_muted),
+        (Some(_), ThreadState::WaitingOnYou) => ("Parked: resume manually", k.c.warning.icon),
+        (_, st) => (st.label(), state_color(k, st)),
+    }
+}
+
 pub fn dot(c: Color) -> El {
     rune::el().size(8.0, 8.0).radius(4.0).fill(c).a11y_hidden()
 }
