@@ -17,14 +17,15 @@ pub struct Out {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
+    let out = loom_engine::proc::output_locked(&mut cmd)
         .with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }

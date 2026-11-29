@@ -25,7 +25,7 @@ struct S {
 type Check = Result<String, String>;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+    loom_engine::proc::output_locked(std::process::Command::new("git").arg("-C").arg(dir).args(args)).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
 impl S {
@@ -81,7 +81,7 @@ impl S {
                     self.events.push(ev);
                 }
                 let alive = self.events.len() > before;
-                let children = std::process::Command::new("pgrep").args(["-lf", "-P", &std::process::id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| clip(l, 90)).collect::<Vec<_>>().join(" ; ")).unwrap_or_default();
+                let children = loom_engine::proc::output_locked(std::process::Command::new("pgrep").args(["-lf", "-P", &std::process::id().to_string()])).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| clip(l, 90)).collect::<Vec<_>>().join(" ; ")).unwrap_or_default();
                 return Err(format!("timed out after {secs}s waiting for {what}; hub {}; child processes: [{children}]; {}", if alive { "answers" } else { "DOES NOT ANSWER" }, self.dump()));
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -305,7 +305,7 @@ fn r8b(s: &mut S) -> Check {
     if children.contains("\"pgid\"") {
         return Err(format!("stale children are still registered: {children}"));
     }
-    let asleep = std::process::Command::new("pgrep").args(["-f", "time.sleep(90)"]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
+    let asleep = loom_engine::proc::output_locked(std::process::Command::new("pgrep").args(["-f", "time.sleep(90)"])).map(|o| !o.stdout.is_empty()).unwrap_or(false);
     let turns = t.turns;
     s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not run anything. Reply with the single word BACK.".into() });
     s.wait("the resumed turn", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;

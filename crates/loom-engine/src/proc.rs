@@ -54,6 +54,31 @@ pub struct Proc {
     cleared: AtomicBool,
 }
 
+/// One child process is started at a time, app-wide.
+///
+/// On macOS a pipe is created and only then marked close-on-exec (there is no `pipe2`), so a
+/// child forked by another thread in between inherits the pipe's write end. If that child is
+/// long-lived (a worker session, `caffeinate`), whoever is reading the pipe never sees end of
+/// file: a `git` that finished in milliseconds looks hung until the other process exits. Seen
+/// for real: a thread's worktree preparation stuck in `git rev-parse` because `caffeinate` was
+/// spawned from the hub thread at the same instant, leaving the thread "queued" forever.
+///
+/// Every spawn in Loom goes through [`spawn_locked`] or [`output_locked`], which hold this lock
+/// across pipe creation and fork. Waiting for the child happens outside it.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// `Command::spawn`, serialized with every other spawn in the process.
+pub fn spawn_locked(cmd: &mut Command) -> std::io::Result<Child> {
+    let _one_at_a_time = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    cmd.spawn()
+}
+
+/// `Command::output` (stdin closed, stdout and stderr captured), with the spawn serialized.
+pub fn output_locked(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn_locked(cmd)?.wait_with_output()
+}
+
 pub fn spawn(spec: &SpawnSpec) -> anyhow::Result<Spawned> {
     let mut cmd = Command::new(&spec.bin);
     cmd.args(&spec.args);
@@ -83,7 +108,7 @@ pub fn spawn(spec: &SpawnSpec) -> anyhow::Result<Spawned> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start {}: {e}", spec.bin.display()))?;
+    let mut child = spawn_locked(&mut cmd).map_err(|e| anyhow::anyhow!("cannot start {}: {e}", spec.bin.display()))?;
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -515,5 +540,55 @@ mod tests {
         assert_eq!(lines.len(), STDERR_TAIL_LINES);
         assert_eq!(lines[0], "line 10");
         assert_eq!(tail.last().unwrap(), format!("line {}", STDERR_TAIL_LINES + 9));
+    }
+}
+
+#[cfg(test)]
+mod spawn_lock_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// The race this guards against (macOS: a pipe is created, then marked close-on-exec): a
+    /// long-lived child forked by another thread in that gap inherits the pipe, and the reader
+    /// waits for an end of file that only comes when that child exits. Here short commands are
+    /// read on several threads while long-lived children are started on others; every read must
+    /// come back promptly, long before any of the long-lived children would exit.
+    #[test]
+    fn short_commands_return_while_long_lived_children_are_being_spawned() {
+        let t0 = Instant::now();
+        let sleepers: Vec<_> = (0..3)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let mut kids = Vec::new();
+                    for _ in 0..25 {
+                        let mut c = Command::new("/bin/sleep");
+                        c.arg("30").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                        kids.push(spawn_locked(&mut c).unwrap());
+                    }
+                    kids
+                })
+            })
+            .collect();
+        let readers: Vec<_> = (0..6)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    for n in 0..40 {
+                        let out = output_locked(Command::new("/bin/echo").arg(format!("{i}-{n}"))).unwrap();
+                        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("{i}-{n}"));
+                    }
+                })
+            })
+            .collect();
+        for r in readers {
+            r.join().unwrap();
+        }
+        let took = t0.elapsed();
+        for s in sleepers {
+            for mut k in s.join().unwrap() {
+                let _ = k.kill();
+                let _ = k.wait();
+            }
+        }
+        assert!(took < Duration::from_secs(20), "a read waited on a long-lived child: {took:?}");
     }
 }

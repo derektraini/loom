@@ -424,7 +424,7 @@ fn a_keep_awake_assertion_is_held_only_while_a_thread_works() {
     let rules = json!([coord("slow", "Started.", json!([start("Slow job", "slow work")])), quiet_reports(), thread_rule("slow work", json!([{"text": "tick ", "repeat": 150, "delay_ms": 10}, {"report": {"status": "done", "summary": "done"}}]))]);
     let mut h = H::with_config("awake", rules, |c| c.keep_awake = true);
     let mine = format!("caffeinate -i -w {}", std::process::id());
-    let held = || std::process::Command::new("pgrep").args(["-f", &mine]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
+    let held = || loom_engine::proc::output_locked(std::process::Command::new("pgrep").args(["-f", &mine])).map(|o| !o.stdout.is_empty()).unwrap_or(false);
     assert!(!held());
     h.send("start the slow thing");
     h.wait("working", 20.0, |h| h.state("t-0001") == Some(Working));

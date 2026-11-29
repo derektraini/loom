@@ -278,7 +278,9 @@ impl Hub {
         let working = self.cfg.keep_awake && !self.stopping && self.projects.values().any(|p| p.live.values().any(|l| l.holds_slot()));
         match (working, self.caffeinate.is_some()) {
             (true, false) => {
-                self.caffeinate = std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+                // Long-lived, and started while worktree preparation may be running git on another
+                // thread: the spawn must not overlap any other (`loom_engine::proc::spawn_locked`).
+                self.caffeinate = loom_engine::proc::spawn_locked(std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())).ok();
             }
             (false, true) => {
                 if let Some(mut c) = self.caffeinate.take() {

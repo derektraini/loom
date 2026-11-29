@@ -1113,7 +1113,7 @@ fn prepare(t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> any
                 }
             }
             if !r.setup_cmd.trim().is_empty() {
-                let out = std::process::Command::new("/bin/sh").arg("-c").arg(&r.setup_cmd).current_dir(&cwd).envs(env.iter().cloned()).output()?;
+                let out = loom_engine::proc::output_locked(std::process::Command::new("/bin/sh").arg("-c").arg(&r.setup_cmd).current_dir(&cwd).envs(env.iter().cloned()))?;
                 anyhow::ensure!(out.status.success(), "setup command failed: {}", clip(String::from_utf8_lossy(&out.stderr).trim(), 300));
             }
             Ok(Some((oid, base)))

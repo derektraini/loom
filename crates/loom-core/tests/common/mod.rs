@@ -38,7 +38,8 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    // In the same process as a hub: spawns are serialized (`loom_engine::proc::spawn_locked`).
+    let out = loom_engine::proc::output_locked(std::process::Command::new("git").arg("-C").arg(dir).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }

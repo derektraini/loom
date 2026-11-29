@@ -121,7 +121,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 fn run_bounded(mut c: Command, limit: Duration) -> Result<std::process::Output> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = loom_engine::proc::spawn_locked(&mut c)?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -174,7 +175,7 @@ impl Snapshots {
     pub fn private(git_dir: &Path, work_tree: &Path) -> Result<Snapshots> {
         if !git_dir.join("HEAD").exists() {
             std::fs::create_dir_all(git_dir)?;
-            let out = Command::new("git").args(["init", "-q", "--bare"]).arg(git_dir).output().context("run git init")?;
+            let out = loom_engine::proc::output_locked(Command::new("git").args(["init", "-q", "--bare"]).arg(git_dir)).context("run git init")?;
             if !out.status.success() {
                 bail!("git init: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
@@ -288,7 +289,7 @@ pub fn delete_refs(repo: &Path, bare: bool, prefix: &str) -> usize {
     let run = |args: &[&str]| {
         let mut c = Command::new("git");
         if bare { c.arg("--git-dir").arg(repo) } else { c.arg("-C").arg(repo) };
-        c.args(args).env("GIT_TERMINAL_PROMPT", "0").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        loom_engine::proc::output_locked(c.args(args).env("GIT_TERMINAL_PROMPT", "0")).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let Some(refs) = run(&["for-each-ref", "--format=%(refname)", prefix]) else { return 0 };
     let mut n = 0;
@@ -302,7 +303,7 @@ pub fn delete_refs(repo: &Path, bare: bool, prefix: &str) -> usize {
 
 /// The refs under `prefix` in a repository (tests, and "are the checkpoints gone?").
 pub fn list_refs(repo: &Path, prefix: &str) -> Vec<String> {
-    Command::new("git").arg("-C").arg(repo).args(["for-each-ref", "--format=%(refname)", prefix]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
+    loom_engine::proc::output_locked(Command::new("git").arg("-C").arg(repo).args(["for-each-ref", "--format=%(refname)", prefix])).ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// A plain explanation of why a files revert was stopped.
