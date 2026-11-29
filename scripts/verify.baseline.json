@@ -18,5 +18,18 @@
  "M2.scene.conversation",
  "M2.scene.empty",
  "M2.scene.new-project",
- "M2.ui-chat"
+ "M2.ui-chat",
+ "M3.follow-up",
+ "M3.idempotency",
+ "M3.invalid-actions",
+ "M3.new-thread",
+ "M3.permission",
+ "M3.real.R3",
+ "M3.real.R4",
+ "M3.real.R6",
+ "M3.real.R7",
+ "M3.report-guard",
+ "M3.stop",
+ "M3.thread-composer",
+ "M3.ui-thread"
 ]

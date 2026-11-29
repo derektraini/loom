@@ -209,10 +209,11 @@ fn r6(s: &mut S) -> Check {
     let open = |s: &S| s.store.transcript("smoke", "t-0001").into_iter().find(|i| i.kind == "permission" && i.status == "open").map(|i| (i.id, i.tool));
     s.wait("a permission request", 240, |s| open(s).is_some() || s.settled("t-0001"))?;
     let Some((req, tool)) = open(s) else { return Err(format!("the turn ended without asking for permission; {}", s.dump())) };
-    let t = s.thread("t-0001").unwrap();
-    if t.state != ThreadState::WaitingOnYou {
-        return Err(format!("state is {:?} while a permission is open", t.state));
+    // The transcript item is written just before the state change; give the state its moment.
+    if s.wait("the thread to be Waiting on you", 5, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::WaitingOnYou)).is_err() {
+        return Err(format!("state is {:?} while a permission is open", s.thread("t-0001").map(|t| t.state)));
     }
+    let t = s.thread("t-0001").unwrap();
     let wt = PathBuf::from(&t.cwd);
     if wt.join("perm.txt").exists() {
         return Err("the file exists before the permission was answered".into());
