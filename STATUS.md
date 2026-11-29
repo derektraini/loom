@@ -82,7 +82,7 @@ plan). Report: the "Phase 2: Tier 1" section of [REPORT.md](REPORT.md). Loom.app
 
 None of these blocked the ladder; each names what I did in the meantime.
 
-1. **Merge `phase2/tier1` into `main`?** The branch is five milestone commits (plus the report commit) on top of `m10`, so it fast-forwards. One thing to do first: `main`'s working copy has your uncommitted edit to STATUS.md (the six "DECIDED" notes). The branch already carries that edit, so discard or stash it on `main` before merging, or git will refuse.
+1. **`main` is already at `p5`; one commit is still only on the branch.** At 10:11 PT on 2026-11-29 `main` was fast-forwarded to `p5` (`5a0576c`) from the main checkout. That was not me: I only ever committed in this worktree. The branch has one commit after `p5`, `479b5a4` and what follows it: the final full verify run (`evidence/all`), both REPORT.md scorecards and this file. No code differs. `git merge --ff-only phase2/tier1` on `main` picks it up when you want it.
 2. **The strip is app-wide.** It names the open project's coordinator and threads first, then other projects' (with the project's name). Say if you would rather it only speak for the open project.
 3. **A thread parked on a limit stays in the "Waiting on you" group**, labelled "Parked on limit", because I left phase 1's state machine alone. It is not counted as waiting on you anywhere else (strip, Dock, sidebar). A seventh Overview group, "Parked", would be the cleaner answer; it is a state-machine change, so I did not make it unasked.
 4. **Resume grace period: 30 seconds** after the reported reset (`limit_grace_secs`). Say if you want it longer.
