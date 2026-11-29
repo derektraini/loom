@@ -42,9 +42,9 @@ PY
     fi
     "$LOOMCTL" smoke "$1"
     ;;
-  r2|r3|r4|r5|r6|r7|r9|r11|r12|r13|r15)
+  r2|r3|r4|r5|r6|r7|r9|r11|r12|r13|r15|r16)
     "$LOOMCTL" smoke "$1"
     ;;
   *)
-    echo "usage: scripts/smoke_real.sh r1..r15"; exit 2 ;;
+    echo "usage: scripts/smoke_real.sh r1..r16"; exit 2 ;;
 esac

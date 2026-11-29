@@ -97,6 +97,7 @@ impl Hub {
         let text = self.projects.get(slug).and_then(|p| p.live.get(tid)).map(|l| l.stream.clone()).unwrap_or_default();
         self.emit(UiEvent::ThreadStream { slug: slug.to_owned(), tid: tid.to_owned(), text });
         self.emit_checkpoints(slug, tid);
+        self.emit_comments(slug, tid);
     }
 
     // ---- creation ---------------------------------------------------------------------------

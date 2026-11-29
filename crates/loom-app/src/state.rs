@@ -62,6 +62,17 @@ pub struct CheckpointList {
     pub files_note: Option<String>,
 }
 
+/// A comment being written on a line (or a range) of the diff under review.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentDraft {
+    pub path: String,
+    /// `new` or `old`.
+    pub side: String,
+    pub line: u32,
+    pub end_line: u32,
+    pub line_text: String,
+}
+
 /// The New project dialog's fields.
 #[derive(Default)]
 pub struct NewProject {
@@ -136,6 +147,8 @@ pub struct ProjectView {
     pub held: Vec<HeldMessage>,
     /// Checkpoints per thread.
     pub checkpoints: HashMap<String, CheckpointList>,
+    /// Diff comments per thread.
+    pub comments: HashMap<String, Vec<loom_core::comments::DiffComment>>,
     /// The last revert that was stopped: the thread and the explanation, shown until the next try.
     pub revert_blocked: Option<(String, String)>,
 }
@@ -175,6 +188,9 @@ pub struct UiState {
     pub diff: DiffState,
     /// `LOOM_HOME`, for Open / Reveal of library files. Never read on the UI thread.
     pub home: PathBuf,
+    /// The comment being written in the diff, and its text.
+    pub comment_draft: Option<CommentDraft>,
+    pub comment_edit: TextEdit,
     /// Which pop-up (select, menu) is open, by key.
     pub open_menu: Option<String>,
     /// Which route-choice card is picking an existing thread.
@@ -259,6 +275,8 @@ impl UiState {
             review: None,
             diff: DiffState::default(),
             home: PathBuf::new(),
+            comment_draft: None,
+            comment_edit: TextEdit::new(""),
             open_menu: None,
             route_pick: None,
             instr_edit: TextEdit::new(""),
@@ -357,6 +375,66 @@ impl UiState {
     pub fn note(&mut self, n: StripNote) {
         self.notes.retain(|x| !(x.slug == n.slug && x.tid == n.tid));
         self.notes.push(n);
+    }
+
+    /// The comments on the thread under review.
+    pub fn review_comments(&self) -> &[loom_core::comments::DiffComment] {
+        let Some(r) = &self.review else { return &[] };
+        self.view().and_then(|v| v.comments.get(&r.tid)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Is this line of the diff under review on screen (in one of its file's hunks)?
+    fn diff_has_line(&self, path: &str, side: rune_kit::diff::Side, line: u32) -> Option<usize> {
+        let file = self.diff.file_index(path)?;
+        self.diff.files()[file].hunks.iter().flat_map(|h| h.lines.iter()).any(|l| l.number(side) == Some(line)).then_some(file)
+    }
+
+    /// Where a comment sits in the diff as it is now, if its line is still there.
+    pub fn comment_place(&self, c: &loom_core::comments::DiffComment) -> Option<(usize, rune_kit::diff::LineRef)> {
+        let side = if c.side == "old" { rune_kit::diff::Side::Old } else { rune_kit::diff::Side::New };
+        self.diff_has_line(&c.path, side, c.end_line).map(|file| (file, rune_kit::diff::LineRef::new(side, c.end_line)))
+    }
+
+    /// Put every comment (and the one being written) under its line in the diff.
+    pub fn sync_annotations(&mut self) {
+        use rune_kit::diff::{Annotation, LineRef, Side};
+        let mut notes: Vec<Annotation> = self.review_comments().iter().filter_map(|c| self.comment_place(c).map(|(file, at)| Annotation::new(file, at, format!("c{}", c.id)))).collect();
+        if let Some(d) = &self.comment_draft {
+            let side = if d.side == "old" { Side::Old } else { Side::New };
+            match self.diff.file_index(&d.path) {
+                Some(file) => notes.push(Annotation::new(file, LineRef::new(side, d.end_line), "draft")),
+                None => self.comment_draft = None,
+            }
+        }
+        self.diff.set_annotations(notes);
+    }
+
+    /// Start a comment on the lines the diff's "+" stands for.
+    pub fn begin_comment(&mut self, range: rune_kit::diff::LineRange) {
+        use rune_kit::diff::Side;
+        let Some(f) = self.diff.files().get(range.file) else { return };
+        let (a, b) = if range.start.line <= range.end.line { (range.start, range.end) } else { (range.end, range.start) };
+        let line_text = f.hunks.iter().flat_map(|h| h.lines.iter()).find(|l| l.number(a.side) == Some(a.line)).map(|l| l.text.clone()).unwrap_or_default();
+        self.comment_draft = Some(CommentDraft { path: f.path().to_owned(), side: if a.side == Side::Old { "old" } else { "new" }.into(), line: a.line, end_line: b.line, line_text });
+        self.comment_edit = TextEdit::new("");
+        self.sync_annotations();
+    }
+
+    pub fn cancel_comment(&mut self) {
+        self.comment_draft = None;
+        self.comment_edit.clear();
+        self.sync_annotations();
+    }
+
+    /// Save the comment being written (it is stored with the thread, not sent).
+    pub fn save_comment(&mut self) {
+        let text = self.comment_edit.text.trim().to_owned();
+        let (Some(d), Some(slug), Some(tid)) = (self.comment_draft.clone(), self.current.clone(), self.review.as_ref().map(|r| r.tid.clone())) else { return };
+        if text.is_empty() {
+            return;
+        }
+        self.send(Command::AddComment { slug, tid, path: d.path, side: d.side, line: d.line, end_line: d.end_line, line_text: d.line_text, text });
+        self.cancel_comment();
     }
 
     /// Ask the hub to revert a thread to a checkpoint. Any earlier "stopped" explanation goes.
@@ -613,9 +691,18 @@ impl UiState {
             UiEvent::Review { slug, tid, diff, blocker, merge_cmd } => {
                 if self.current.as_deref() == Some(slug.as_str()) {
                     let files = rune_kit::diff::parse(&diff);
+                    // A refresh of the same review keeps a comment that is being written.
+                    if self.review.as_ref().is_none_or(|r| r.tid != tid) {
+                        self.comment_draft = None;
+                    }
                     self.review = Some(Review { tid, empty: files.is_empty(), blocker, merge_cmd });
                     self.diff = DiffState::new(files);
+                    self.sync_annotations();
                 }
+            }
+            UiEvent::Comments { slug, tid, items } => {
+                self.views.entry(slug).or_default().comments.insert(tid, items);
+                self.sync_annotations();
             }
             UiEvent::Toast(text) => self.toast(text),
             UiEvent::Notify { slug, kind, title, body } => crate::bridge::notify(self, &slug, kind, &title, &body),

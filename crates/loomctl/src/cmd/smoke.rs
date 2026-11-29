@@ -72,14 +72,33 @@ impl S {
                 return Ok(());
             }
             if Instant::now() > deadline {
-                return Err(format!("timed out after {secs}s waiting for {what}; {}", self.dump()));
+                // Is the hub still answering, and what is this process waiting on? Enough to
+                // tell a blocked hub from a child that never returned.
+                let before = self.events.len();
+                self.hub.send(Command::Refresh);
+                std::thread::sleep(Duration::from_secs(2));
+                while let Ok(ev) = self.rx.try_recv() {
+                    self.events.push(ev);
+                }
+                let alive = self.events.len() > before;
+                let children = std::process::Command::new("pgrep").args(["-lf", "-P", &std::process::id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| clip(l, 90)).collect::<Vec<_>>().join(" ; ")).unwrap_or_default();
+                return Err(format!("timed out after {secs}s waiting for {what}; hub {}; child processes: [{children}]; {}", if alive { "answers" } else { "DOES NOT ANSWER" }, self.dump()));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 
     fn dump(&self) -> String {
-        let threads: Vec<String> = self.threads().iter().map(|t| format!("{} {:?} [{}] turns={}", t.id, t.state, t.reason, t.turns)).collect();
+        // Enough to tell where a thread that never started got stuck: worktree made? start
+        // checkpoint written? worker spawned?
+        let threads: Vec<String> = self
+            .threads()
+            .iter()
+            .map(|t| {
+                let dir = self.store.thread_dir(&self.slug, &t.id);
+                format!("{} {:?} [{}] turns={} prepared={} worktree={} checkpoints={} run_seq={}", t.id, t.state, t.reason, t.turns, t.prepared, std::path::Path::new(&t.cwd).exists(), dir.join("checkpoints.jsonl").exists(), t.run_seq)
+            })
+            .collect();
         let conv: Vec<String> = self.conv().iter().rev().take(6).rev().map(|e| format!("{}:{}", e.kind, clip(&e.text.replace('\n', " "), 100))).collect();
         format!("threads: [{}] conversation tail: [{}]", threads.join("; "), conv.join(" | "))
     }
@@ -510,6 +529,38 @@ fn r15(s: &mut S) -> Check {
     Ok(format!("{} hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered {:?} when asked whether it had created a file", refs.len(), clip(&said.replace('\n', " "), 40)))
 }
 
+/// P5: a diff comment sent to a real `claude` thread is addressed in its worktree.
+fn r16(s: &mut S) -> Check {
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Greeting file".into(), prompt: "Create a file named greeting.txt whose only line is the word hello. Do not commit it. Then report.".into(), repo: Some("demo".into()) });
+    s.wait("the first turn", 240, |s| s.settled("t-0001"))?;
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    let file = PathBuf::from(&t.cwd).join("greeting.txt");
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    if !before.to_lowercase().contains("hello") {
+        return Err(format!("BLOCKED the worker did not create greeting.txt with hello, so there is no line to comment on; {}", s.dump()));
+    }
+    s.hub.send(Command::AddComment { slug: "smoke".into(), tid: "t-0001".into(), path: "greeting.txt".into(), side: "new".into(), line: 1, end_line: 1, line_text: before.lines().next().unwrap_or("").to_owned(), text: "Change this line so it says goodbye instead of hello.".into() });
+    let comments = |s: &S| -> Vec<loom_core::comments::DiffComment> { loom_core::store::read_json(&s.store.thread_dir("smoke", "t-0001").join("comments.json")).unwrap_or_default() };
+    s.wait("the comment saved", 10, |s| comments(s).len() == 1)?;
+    let turns = t.turns;
+    s.hub.send(Command::SendComments { slug: "smoke".into(), tid: "t-0001".into() });
+    s.wait("the thread's next turn", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
+    let tr = s.store.transcript("smoke", "t-0001");
+    let msgs: Vec<&TranscriptItem> = tr.iter().filter(|i| i.kind == "user" && i.text.starts_with("Review feedback on your changes")).collect();
+    if msgs.len() != 1 || !msgs[0].text.contains("1. greeting.txt:1") {
+        return Err(format!("expected one batched feedback message naming greeting.txt:1, found {}", msgs.len()));
+    }
+    let c = comments(s);
+    if c[0].sent.is_none() || !c[0].is_open() {
+        return Err(format!("after sending, the comment should be sent and still open: {:?}", c[0]));
+    }
+    let after = std::fs::read_to_string(&file).unwrap_or_default();
+    if !after.to_lowercase().contains("goodbye") {
+        return Err(format!("the thread did not address the comment: greeting.txt is {:?}", clip(&after, 80)));
+    }
+    Ok(format!("one batched message (\"1. greeting.txt:1 …\") reached the thread; it changed the line from {:?} to {:?}; the comment is marked sent and stays open until checked off", before.trim(), after.trim()))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -545,7 +596,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r13" => r13(&mut s),
         "r14" => r14(&mut s),
         "r15" => r15(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15)"),
+        "r16" => r16(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16)"),
     };
     s.hub.shutdown();
     match result {

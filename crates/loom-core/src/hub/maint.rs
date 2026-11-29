@@ -477,6 +477,7 @@ impl Hub {
             _ => (String::new(), Some("This thread has no branch to review.".to_owned()), String::new()),
         };
         self.emit(UiEvent::Review { slug: slug.to_owned(), tid: tid.to_owned(), diff, blocker, merge_cmd });
+        self.emit_comments(slug, tid);
     }
 
     /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.

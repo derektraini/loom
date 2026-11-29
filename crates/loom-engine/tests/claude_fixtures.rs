@@ -252,6 +252,23 @@ fn is_error_beats_subtype_success() {
 }
 
 #[test]
+fn a_real_mid_turn_steer_is_one_turn_with_the_message_taken_inside_it() {
+    // Captured 2026-11-29 from claude 2.1.326 with `--replay-user-messages`: a second message
+    // was written while `sleep 6` ran; the CLI took it after that tool's result and the reply
+    // ("Done. BANANA") obeyed it. One `result`, so one turn.
+    let (events, parser) = parse(&fixture("replay-steer"));
+    let taken: Vec<bool> = events.iter().filter_map(|e| if let AgentEvent::MessageTaken { mid_turn } = e { Some(*mid_turn) } else { None }).collect();
+    assert_eq!(taken, [false, true], "the first message starts the turn; the second is folded into it");
+    let tool_done = events.iter().position(|e| matches!(e, AgentEvent::ToolFinished { .. })).unwrap();
+    let steer = events.iter().position(|e| matches!(e, AgentEvent::MessageTaken { mid_turn: true })).unwrap();
+    assert!(steer > tool_done, "taken at the tool boundary");
+    let ended = ends(&events);
+    assert_eq!(ended.len(), 1);
+    assert!(matches!(&ended[0], (EndReason::Completed, final_text, _) if final_text.contains("BANANA")), "{:?}", ended[0]);
+    assert_eq!(parser.turns_ended(), 1);
+}
+
+#[test]
 fn a_replayed_user_message_says_whether_it_was_taken_mid_turn() {
     // Shapes from a live run of 2.1.326 with `--replay-user-messages` (phase 2 spike): the echo
     // of the message that starts a turn arrives before any output; the echo of a message sent

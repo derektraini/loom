@@ -36,7 +36,7 @@ into `main` is Derek's call; nothing here touches `main`.
 | P2 Usage-limit park and resume + limits strip | DONE with gaps | [scorecard](evidence/p2/scorecard.md) · [scenes](evidence/p2/scenes/) | P2 checks: PASS 9 · FAIL 0 · BLOCKED 1 · DEFERRED 0. Whole ladder at this tag: PASS 137 · FAIL 0 · BLOCKED 2 · DEFERRED 3 (P2.limit-real: BLOCKED). Usage-limit park and resume (restart-safe, reset + grace, manual-only said in place), account-wide limit meters, the Overview limits strip. |
 | P3 Composer send modes | DONE | [scorecard](evidence/p3/scorecard.md) · [scenes](evidence/p3/scenes/) | P3 checks: PASS 13 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 150 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Composer send modes: steer (acknowledged by the CLI), interrupt-and-send, queue with remove controls; state-aware hint lines; coordinator and pi parity said in place. |
 | P4 Per-turn checkpoints + revert | DONE | [scorecard](evidence/p4/scorecard.md) · [scenes](evidence/p4/scenes/) | P4 checks: PASS 10 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 160 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Per-turn checkpoints in hidden refs, the checkpoint list, revert files / chat / both (each undoable), outside-change conflict, pruning. |
-| P5 Diff line annotation | PENDING | | |
+| P5 Diff line annotation | DONE | [scorecard](evidence/p5/scorecard.md) · [scenes](evidence/p5/scenes/) | P5 checks: PASS 7 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 167 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Diff line annotation: comments inline under any diff line, open/resolved by hand, one batched Send comments message; works for claude and pi. |
 
 ### Phase 2: decisions taken without blocking (the brief's defaults, or mine where it was silent)
 
@@ -65,10 +65,26 @@ into `main` is Derek's call; nothing here touches `main`.
 23. **A chat revert also resets what the agent remembers.** The provider session cannot be rewound, so the thread moves to a fresh session whose first message carries the conversation up to that point, and the thread says so. Undoing the revert goes back to the original session untouched, so that undo is exact.
 24. **A thread without its own worktree** (the repository's "use worktree" switch off) **has chat checkpoints only**: its files are your checkout, shared with other threads, so Loom neither snapshots nor reverts them, and the checkpoint list says so in place. Research threads snapshot their private work folder into a bare repository beside the thread.
 25. **Ignored files are not in a snapshot** (`.gitignore` is honoured), so a revert does not restore or remove build output or `node_modules`.
+26. **The diff view is the Review page**, so that is where lines take comments (the "+" the kit's diff shows beside a hovered line number; a selection of lines makes a range comment).
+27. **A sent comment stays open.** Sending marks it "sent to the thread"; only the reviewer resolves it. "Send comments" sends the open comments that were not sent before, so nothing is posted twice.
+28. **A comment whose line is no longer in the diff is listed above the diff** with its `file:line`, so a sent comment stays visible after the thread changes the code under it. Comments are anchored by file, side and line number; they are not re-anchored when lines move.
+29. **The batch is an ordinary message to the thread** (steered into a running turn, sent otherwise), which is why it is the same for claude and pi.
 
 ### Phase 2: decisions for Derek
 
-(Numbered as they come up; none of them blocks the ladder.)
+None of these blocked the ladder; each names what I did in the meantime.
+
+1. **Merge `phase2/tier1` into `main`?** The branch is five milestone commits (plus the report commit) on top of `m10`, so it fast-forwards. One thing to do first: `main`'s working copy has your uncommitted edit to STATUS.md (the six "DECIDED" notes). The branch already carries that edit, so discard or stash it on `main` before merging, or git will refuse.
+2. **The strip is app-wide.** It names the open project's coordinator and threads first, then other projects' (with the project's name). Say if you would rather it only speak for the open project.
+3. **A thread parked on a limit stays in the "Waiting on you" group**, labelled "Parked on limit", because I left phase 1's state machine alone. It is not counted as waiting on you anywhere else (strip, Dock, sidebar). A seventh Overview group, "Parked", would be the cleaner answer; it is a state-machine change, so I did not make it unasked.
+4. **Resume grace period: 30 seconds** after the reported reset (`limit_grace_secs`). Say if you want it longer.
+5. **Reverting chat gives the agent a fresh session** briefed with the conversation up to that point, because a provider session cannot be rewound. The alternative is to keep the session and only hide the later turns from you, which leaves the agent remembering what you reverted. I chose the first.
+6. **Checkpoint refs include the project slug** (`refs/loom/checkpoints/<project>/<thread>/<turn>`), one level more than the brief's name, so two projects on one repository cannot collide.
+7. **No cap on checkpoints.** One hidden ref per ended turn, kept until the project is deleted. Say if you want a limit (for example the last 50 per thread).
+8. **Enter while the coordinator is busy now queues visibly** instead of entering the conversation at once (the coordinator's turn cannot be steered). The message can be removed until its turn comes.
+9. **Diff comments are not re-anchored** when the thread edits the file; a comment whose line has left the diff is listed above it. Re-anchoring by content is possible later.
+10. **One real check (`P5.real.R16`) stalled in two of three full ladder runs** and passed everywhere else; cause not found (REPORT.md, "Known gaps in phase 2"). Worth knowing before you rely on it; the next occurrence will now say where it is stuck.
+11. **Still not provable here:** a real usage-limit stop (`M7.limit-real`, `P2.limit-real`, BLOCKED by design), and a delivered desktop notification (`M9.notify-delivery`, DEFERRED: the permission prompt is yours).
 
 ## On first launch (things only Derek can do)
 

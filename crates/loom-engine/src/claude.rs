@@ -136,7 +136,9 @@ impl ClaudeParser {
             "permission_denied" => Some(vec![AgentEvent::PermissionDenied { tool: str_at(v, "tool_name"), detail: str_at(v, "message") }]),
             // Progress and bookkeeping with nothing to show. `commands_changed` repeats the user's
             // whole skill list several times per session: far too big and too personal for a log.
-            "status" | "thinking_tokens" | "commands_changed" | "session_title_changed" => Some(Vec::new()),
+            // `task_started` / `task_notification` bracket a long-running Bash call (seen with a
+            // foreground `sleep`); the tool's own start and result events already say the same.
+            "status" | "thinking_tokens" | "commands_changed" | "session_title_changed" | "task_started" | "task_notification" => Some(Vec::new()),
             _ => None,
         }
     }

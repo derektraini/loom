@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod checkpoint;
+pub mod comments;
 pub mod coordinator;
 pub mod git;
 pub mod hub;

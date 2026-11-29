@@ -25,5 +25,6 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 | Approvals above the composer | `approvals`, `approval:<req>`, `cperm:<req>:allow`, `cperm:<req>:allow-session`, `cperm:<req>:deny` |
 | Limits and parks | `limits`, `limits-5h`, `limits-7d`, `limits-5h-reset`, `limits-7d-reset`, `limits-seen`, `limits-none`, `limits-pi`, `thread-park`, `thread-continue` (Resume now) |
 | Checkpoints | `thread-tabs`, `checkpoints`, `checkpoints-scroll`, `checkpoint:<id>`, `checkpoint:<id>:files`, `checkpoint:<id>:chat`, `checkpoint:<id>:both`, `checkpoints-note`, `checkpoints-blocked`, `checkpoints-empty` |
+| Diff comments (Review) | `review-comments`, `review-comments-count`, `review-send-comments`, `review-adrift`, `comment:<id>`, `comment:<id>:resolve`, `comment:<id>:delete`, `comment-draft`, `comment-draft-input`, `comment-draft-save`, `comment-draft-cancel`; the diff's own "+" is `…/<line>/gutter/plus` |
 | Moments | `launch` (the launch letter-mark), `conv-welcome-name`, `conv-welcome-veil`, `empty-art`, `thread-working` |
 | Dialogs | `confirm-cancel`, `confirm-delete`, `confirm-replace`, `confirm-worktrees`, `toast:<id>` |

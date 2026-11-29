@@ -6,9 +6,10 @@ work to worker threads (your own signed-in `claude` or `pi` CLI sessions), with 
 instructions and memory, a Context library, and an Overview pane.
 
 - **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 40 MB). `open` it, or copy it to `/Applications`.
-- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`).
+- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5` on its branch).
 - **Data:** `~/Library/Application Support/Loom`. Nothing has been written there yet: every test and smoke run used a throwaway home.
 - **Status and decisions:** [STATUS.md](STATUS.md). **Unknowns answered:** [SPIKES.md](SPIKES.md).
+- **Phase 2 (Tier 1)** was built later the same day on branch `phase2/tier1`; its report is the [last section of this file](#phase-2-tier-1). Where phase 2 changed something this first report says, the line says so.
 
 ## What works
 
@@ -16,7 +17,7 @@ Each line names the checks that prove it. "REAL" checks ran against the real `cl
 `pi` 1.7.0 CLIs on haiku at low effort with `--max-budget-usd 0.25` per call, through the real hub.
 
 - **A project conversation that routes work.** A quick question is answered in place (`M2.answer-in-place`, REAL `M2.real.R2`); new work becomes a thread with its own git worktree and branch (`M3.new-thread`, REAL `M3.real.R3`); a follow-up goes to the thread that owns the work and resumes the same native session (`M3.follow-up`, REAL `M3.real.R4`); several tasks become several threads (`M4.cap`, REAL `M4.real.R9`). The reply streams as it arrives.
-- **Threads you can open and steer.** Transcript, tool pills, permission cards (Allow once / Allow for this thread / Deny), a composer that bypasses the coordinator, Stop (`M3.ui-thread`, `M3.permission`, `M3.stop`, REAL `M3.real.R6`, `M3.real.R7`).
+- **Threads you can open and steer.** Transcript, tool pills, permission cards (Allow once / Allow for this thread / Deny), a composer that bypasses the coordinator, Stop (`M3.ui-thread`, `M3.permission`, `M3.stop`, REAL `M3.real.R6`, `M3.real.R7`). (What "steer" does mid-turn was only assumed here; phase 2 measured it and built the three send modes on it.)
 - **Overview with the six groups** (Ready for review, Waiting on you, Working, Landing, Idle, Resolved), resolve / reopen, the 7-day idle sweep, the attention dot (`M4.fsm`, `M4.resolve`, `M4.needs-input`, `M9.dot`).
 - **Suggested threads** with per-item start and Start all; first-run exploration that only proposes (`M4.suggestions`, `M4.ui-suggestions`, `M4.exploration`).
 - **Instructions and memory.** A 16,000-character instructions editor with Save / Discard and coordinator proposals that need a click; memory with three inlets, coordinator curation of thread candidates, history and undo, forget with tombstones, injection into every new thread's brief and a `<memory_update>` for running threads, a per-project off switch, and a tidy-up call when the index outgrows its budget (`M5.*`, REAL `M5.real.R5`).
@@ -210,7 +211,7 @@ These are also rows in the scorecard above.
 After M9 I had a second agent review the hub read-only. It reported twelve defects; all are fixed
 and each has a regression test in `crates/loom-core/tests/hub_safety.rs` or a unit test:
 
-1. A message queued mid-turn runs as its own turn; the first turn's end freed the worker slot, so three workers could run. Now a slot is held until every owed turn has ended.
+1. A message queued mid-turn runs as its own turn; the first turn's end freed the worker slot, so three workers could run. Now a slot is held until every owed turn has ended. (Phase 2: the real CLI usually folds such a message into the running turn instead; the hub now learns which from the CLI and no longer holds a slot for a turn that will not come. See S13 in SPIKES.md.)
 2. Worktree preparation was not fenced: pausing during it still dispatched the prompt afterwards.
 3. A second message during preparation started a second preparation, which could fail and take the live worker down.
 4. The report guard checked only the event type, so a report could reach `start_thread` through a `read_thread` hop; first-run "propose only" was enforced by prompt text alone. Origin is now carried across hops.
@@ -228,7 +229,7 @@ a click helper in the tests fired at elements that were still animating.
 
 ## Evidence
 
-- `evidence/m0` … `evidence/m9`, `evidence/all`: `scorecard.md`, `verify.json`, `logs/`, and `scenes/` (light and dark PNG plus element tree for each of 17 fixture scenes).
+- `evidence/m0` … `evidence/m9`, `evidence/all`: `scorecard.md`, `verify.json`, `logs/`, and `scenes/` (light and dark PNG plus element tree for each fixture scene: 17 in phase 1, 28 since phase 2).
 - `evidence/windowed/`: the windowed run (screenshot, conversation and usage records).
 - `evidence/strips/open_thread.png`: a scripted interaction filmstrip.
 - `evidence/visual-review.json`: the visual rubric as I scored it.
@@ -242,3 +243,78 @@ scripts/verify.sh all                # fake-CLI checks; real-CLI verdicts are ca
 LOOM_REAL=1 scripts/verify.sh all    # reruns the real-CLI checks too (about 3 minutes, haiku at low effort)
 python3 scripts/scorecard.py --check # the scorecard above matches evidence/all/verify.json
 ```
+
+# Phase 2: Tier 1
+
+Built 2026-11-29 on branch `phase2/tier1`, in its own worktree
+(`~/Developer/Worktrees/loom/phase2-tier1`), on top of `m10`, as a ladder `p1` … `p5`: the five
+Tier 1 items from the competitive analysis. `main` is untouched, and merging is your call.
+
+- **App:** the same path, `/Volumes/Mini-External/Development/Builds/loom/Loom.app`, rebuilt from this branch (`M10.bundle`, `M10.finder-path`, `M10.release-headless` ran against the rebuilt bundle).
+- **Decisions for you:** the numbered list under "Phase 2: decisions for Derek" in [STATUS.md](STATUS.md). Nothing was blocked on them; each names the default I used.
+- **Real-CLI checks** ran as before: `claude` 2.1.326 and `pi` 1.7.0, haiku at low effort, `--max-budget-usd 0.25` per call, throwaway homes and repositories. pi is now found on your PATH (the repo-local fallback is still there).
+
+## What phase 2 added
+
+Each line names the checks that prove it.
+
+- **P1 · Activity strip and dither field.** A one-line strip along the bottom of every screen that states one current truth per subject: "All quiet.", "Coordinator is thinking…", the coordinator's outcomes as sentences, a chip per running thread with the real tool event and elapsed time, "queued", a pinned and counted "waiting on you" (mirrored as the Dock badge count), a named stall, a limit park as a countdown, and "finished" (`P1.strip-model`, `P1.activity-phrases`, `P1.activity-stream`, `P1.ui-strip`, REAL `P1.real.R11`). A worker's approval request is also shown above the coordinator composer and answered there; nothing answers it for you (`P1.ui-strip`). The halftone field is an ordered Bayer dither whose density is a set of continuous, eased values that retarget mid-flight: near-empty and still when quiet, a travelling wave while thinking, denser with a soft pulse while tools run, frozen in the accent while waiting on you, a left-to-right refill while parked, a solid band on completion (`P1.dither-field`). The launch letter-mark fades in under 300 ms and any key or press skips it (`P1.ui-launch`); the first project's name materialises through a dither veil once (`P1.ui-first-project`); empty states carry a still halftone loom. No spinner component, loader or glyph art is left anywhere in the app (`P1.no-text-glyph-visuals`), and the motion tokens are the ones in the brief (`P1.motion-tokens`).
+- **P2 · Usage-limit park and resume, and the limits strip.** A limit stop parks the thread; the park is on disk and survives a restart; the thread resumes once at the reported reset plus a 30-second grace period, says "Resumed after the limit reset" in the thread and on the strip, and the user's message reaches the CLI exactly once (`P2.park-resume`, `P2.ui-park`). With no reset time, or with auto-resume off, it is parked for manual resume only and says exactly that (`P2.manual-only`, `P2.ui-manual`). The Overview shows the account's 5-hour and 7-day usage as bars with reset countdowns, from the meters the CLI reports on every turn (`P2.engine-windows`, `P2.meters`, REAL `P2.real.R12`). pi reports neither meters nor a reset time, so nothing is drawn for it and a pi park is always manual; the UI says so (`P2.pi-limit`).
+- **P3 · Composer send modes.** Enter steers a running turn (or sends when idle), Cmd+Enter stops the turn and sends, Option+Enter queues; queued messages are listed by the composer with remove controls and the strip says how many are queued (`P3.steer`, `P3.interrupt`, `P3.queue`, `P3.queue-held`, `P3.ui-thread`). The hint line under each composer says what Enter will do right now (`P3.hints`). The coordinator's turn cannot be steered, so Enter queues while it is busy and the hint says so (`P3.coordinator`, `P3.ui-coordinator`). pi threads steer through pi's own channel and queue the same way (`P3.pi`, REAL `P3.real.R14`). Steering against the real `claude` CLI was measured first (S13 in SPIKES.md) and is proved end to end (`P3.engine-replay`, REAL `P3.real.R13`).
+- **P4 · Per-turn checkpoints and revert.** Every ended turn writes the worktree's full state, untracked files included, into `refs/loom/checkpoints/<project>/<thread>/<turn>`, with the turn's summary, files-changed count, transcript position and session beside it (`P4.git`, `P4.every-turn`). A thread's Checkpoints tab lists them with three actions: revert files, revert chat, revert both; each revert is checkpointed first and can be undone from that row (`P4.revert`, `P4.ui-checkpoints`, REAL `P4.real.R15`). A files revert stops with a plain explanation when the worktree changed outside the thread, and forces nothing (`P4.conflict`). Checkpoints are kept across a pause, left out of the merge, and pruned with the project (`P4.merge-prune`). A thread that works in your checkout rather than a worktree has chat checkpoints only, and says why (`P4.no-worktree`).
+- **P5 · Diff line annotation.** On the Review page any line of the diff takes a comment, shown inline under its line; comments are open or resolved, resolved by hand, and counted ("2 open comments · 1 resolved"); "Send comments" posts the open, unsent ones to the thread as one numbered message of `file:line` review feedback, and sent comments stay in the diff (`P5.batch`, `P5.comments`, `P5.ui-comments`, REAL `P5.real.R16`). It is the same for pi (`P5.pi`).
+
+The first build's load-bearing rules were left as they were and are still in the ladder: the 2-worker ceiling (`M4.cap`, `M4.review-slots`), dispatch idempotency (`M3.idempotency`, `M4.review-sending`, `M4.uncertain-dispatch`) and cumulative-delta usage accounting (`M7.usage-unit`, `M3.follow-up`).
+
+## Phase 2 scorecard
+
+<!-- PHASE2-SCORECARD:BEGIN -->
+<!-- PHASE2-SCORECARD:END -->
+
+## Blocked or deferred in phase 2, and why
+
+- **`P2.limit-real` BLOCKED**, for the same reason as `M7.limit-real`: a real usage-limit stop cannot be provoked without exhausting your plan, and the brief rules that out. Everything about parking and resuming is proved against the fake CLI; what a real stop looks like on the wire is still the S8 heuristic.
+
+Nothing in phase 2 is DEFERRED. The three DEFERRED rows above are phase 1's and unchanged.
+
+## What phase 2 found in phase 1's code, and fixed
+
+1. **Mid-turn messages were modelled wrongly.** Phase 1 assumed (from the fake CLI) that a message sent while a turn runs becomes its own turn, and held a worker slot for that turn. The real CLI folds it into the running turn at the next tool boundary, so the slot was held for up to 30 seconds for a turn that never came. The CLI now acknowledges each message (`--replay-user-messages`) and the hub counts accordingly (`P3.steer`).
+2. **A pi adapter race.** A line pi printed between accepting a prompt and starting its run cleared the adapter's "run in flight" flag; a message sent in that gap went out without `streamingBehavior` and pi rejected it (`P3.pi`).
+3. **A limit stop with no reset time had no way to continue from the UI.** The Continue button only appeared when a reset time was armed. It is now "Resume now" on every park (`P2.ui-manual`).
+4. **Long system lines in a thread were clipped** instead of wrapped (found on the park line; `P2.scene.thread-parked`).
+5. **The parser logged the CLI's `task_started` / `task_notification` lines as unknown.** They bracket a long Bash call; they are now recognised (`P3.engine-replay`).
+6. Smaller: the fake CLI's limit step could not omit a reset time, and its tool steps had no duration; one loomctl test and one hub test asserted wording or timing that phase 2 changed on purpose (each is noted where it was changed).
+
+## Known gaps in phase 2 that are not checks
+
+- **One real check stalled twice, and I did not find why.** In two of the three full ladder runs for P5, `P5.real.R16` timed out with its thread never leaving "queued": the worktree was never created. The same check passed in the third ladder run and in every one of eight runs outside the full ladder. Nothing in the stall points at phase 2's code rather than phase 1's worktree preparation, but nothing rules it out either. What I did: checkpoint git calls now have a 120-second limit so a stuck git cannot block the hub, and a smoke timeout now reports whether the hub still answers and which child process is outstanding, so the next occurrence explains itself. The scorecard above is whatever the final run produced.
+- **The Dock badge was not looked at.** The count is set through Rune's taskbar API and the driven test checks the number Loom asks for (`P1.ui-strip`); nobody looked at the Dock.
+- **Reduce Motion is honoured in code but was not exercised under the real macOS setting.** The field's still picture is unit-tested; the switch itself comes from Rune.
+- **The launch mark and the first-project moment were tested headless** (timing, skip, once-only) and not captured in a window.
+- **Kit overlays, controls and pane disclosure use zero-bounce springs at the token durations**, not the literal cubic-bezier curves: Rune's kit types those slots as springs. Everything Loom draws itself uses the exact curves.
+- **The moving field re-runs the view about 30 times a second** while something is active (Rune has no per-frame canvas hook). At rest it asks for no frames. I did not profile a long active session.
+- **The windowed screenshots are fixture scenes** in the release binary (`evidence/phase2/windowed/README.md`), not live runs. Live behaviour is what the driven tests and real checks cover.
+- **Checkpoints are not capped or collected.** One hidden ref per ended turn per thread, until the project is deleted. Ignored files are not in them.
+- **A files revert leaves commits where they are**, so after reverting past a commit the worktree differs from `HEAD` and the thread's status shows uncommitted changes. That is deliberate (no history is rewritten), and it can look odd.
+- **A chat revert for a pi thread** takes the same code path (fresh session, briefed with the conversation) but was only tested with claude.
+- **Comments are anchored by file, side and line number.** When the thread changes the code they are not re-anchored; a comment whose line has left the diff is listed above it.
+- **Visual review is still only mine** (`evidence/visual-review.json` says what I opened, in which theme).
+
+## Evidence for phase 2
+
+- `evidence/p1` … `evidence/p5`: `scorecard.md`, `verify.json`, `logs/`, `scenes/` for each milestone run, and `evidence/all` for the final full run.
+- `evidence/phase2/windowed/`: the strip in each of its six states, the checkpoint list, diff comments and the composer queue, captured from the rebuilt Loom.app's window, with a README saying how.
+- `fixtures/claude/claude-2.1.326-replay-steer.stream.jsonl`: a real mid-turn steer, as the CLI streamed it.
+- Tags `p1` … `p5` on `phase2/tier1`.
+
+## How to check phase 2
+
+```sh
+cd ~/Developer/Worktrees/loom/phase2-tier1
+scripts/verify.sh p5                 # the ladder up to P5; earlier milestones' real-CLI verdicts are carried and labelled
+scripts/verify.sh all                # everything; real-CLI verdicts carried from the last full real run
+LOOM_REAL=1 scripts/verify.sh all    # reruns all sixteen real-CLI checks (haiku, low effort; roughly a quarter of an hour)
+python3 scripts/scorecard.py --check # both scorecards in this file match evidence/all/verify.json
+```
+

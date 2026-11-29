@@ -10,6 +10,24 @@ Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks 
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
 untouched. It never pushes, fetches, or sends anything anywhere itself.
 
+## Since phase 2 (branch `phase2/tier1`)
+
+- **Activity strip.** One line along the bottom of the window that always says what Loom is
+  doing, in words: "All quiet.", "Coordinator is thinking…", a chip per running thread with its
+  current tool and elapsed time, a pinned count of what is waiting on you (also on the Dock
+  icon). The halftone dot field at its left edge shows the same state without words.
+- **Usage limits.** A thread stopped by a usage limit is parked, across restarts, and resumed
+  shortly after the limit resets (or by hand when the CLI gave no reset time). The Overview
+  shows the account's 5-hour and 7-day usage with reset countdowns.
+- **Three ways to send.** Enter steers a running turn (or just sends), Cmd+Enter stops the turn
+  and sends, Option+Enter queues for when it ends. The line under each composer says what Enter
+  will do right now.
+- **Checkpoints.** Every turn ends with a checkpoint of the thread's worktree (in a hidden git
+  ref) and conversation. A thread's Checkpoints tab reverts files, chat or both; a revert is
+  itself checkpointed, so it can be undone.
+- **Diff comments.** On the Review page any line can take a comment; "Send comments" posts the
+  open ones to the thread as one message.
+
 ## Run it
 
 ```sh
@@ -42,6 +60,7 @@ scripts/bundle.sh                  # release build + Loom.app (ad-hoc signed)
 
 ```sh
 scripts/verify.sh m3               # every check of milestones M0..M3
+scripts/verify.sh p2               # M0..M10 and phase-2 milestones P1..P2
 scripts/verify.sh all              # everything
 LOOM_REAL=1 scripts/verify.sh all  # also the real-CLI checks (haiku, low effort, capped budget)
 ```
@@ -62,6 +81,7 @@ checks.
 | `crates/loomctl` | Headless driver: `doctor`, `oneshot`, `session`, `status`, `smoke`. |
 | `crates/loom-fakeagent` | `fakeagent`: a deterministic stand-in for both CLIs, driven by scenario files. Every test above the engine runs against it. |
 | `fixtures/` | Real protocol captures (`claude/`, `pi/`) and scenarios. |
+| `evidence/` | Verify results per milestone (`m0`…`m10`, `p1`…`p5`, `all`) and screenshots of the real window (`windowed/`, `phase2/windowed/`). |
 | `docs/design/` | The two plans and two critiques this build merged. `docs/keys.md` lists the stable element keys; `docs/rune-cheatsheet.md` is a source-verified Rune API summary. |
 | `STATUS.md`, `REPORT.md`, `SPIKES.md` | Milestone states and decisions; the morning report; answers to the plan's unknowns. |
 
@@ -76,8 +96,11 @@ checks.
    `(message, hop, index)` key before and after running it, so nothing is dispatched twice and
    anything uncertain after a crash is reported, not replayed.
 4. `start_thread` creates a worktree and branch from a pinned base commit and spawns a session;
-   `send_to_thread` resumes the existing one. At most two workers run at once.
-5. A thread ends each turn with a `loom-report` block. The hub files its deliverables into the
+   `send_to_thread` resumes the existing one. At most two workers run at once. A message sent
+   while a thread's turn runs steers that turn; the coordinator's own turn cannot be steered, so
+   a message typed while it is busy waits in a visible queue.
+5. A thread ends each turn with a `loom-report` block, and the hub checkpoints its worktree and
+   conversation. The hub files its deliverables into the
    library, queues memory candidates, updates the thread's Overview group, and hands the report
    to the coordinator, which may comment or suggest follow-ups (it cannot start threads from a
    report).

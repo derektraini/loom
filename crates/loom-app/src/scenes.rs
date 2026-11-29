@@ -38,6 +38,8 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("composer-queue", composer_queue),
     // A thread's checkpoint list, with a revert that was stopped.
     ("thread-checkpoints", thread_checkpoints),
+    // The Review page with comments on diff lines: open, resolved, sent, and one being written.
+    ("review-comments", review_comments),
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -446,6 +448,33 @@ fn review(s: &mut UiState) {
     s.screen = Screen::Review;
     s.review = Some(Review { tid: "t-0001".into(), empty: false, blocker: None, merge_cmd: "git -C '/Users/you/Developer/storefront' checkout main && git -C '/Users/you/Developer/storefront' merge --no-ff loom/checkout-redesign/t-0001-fix-flaky-checkout-total-test".into() });
     s.diff = DiffState::new(rune_kit::diff::parse(DIFF));
+}
+
+fn review_comments(s: &mut UiState) {
+    review(s);
+    let c = |id: u64, path: &str, side: &str, line: u32, text: &str, state: &str, sent: bool| loom_core::comments::DiffComment {
+        id,
+        path: path.into(),
+        side: side.into(),
+        line,
+        end_line: line,
+        line_text: String::new(),
+        text: text.into(),
+        state: state.into(),
+        created: NOW - 900,
+        sent: sent.then_some(NOW - 300),
+    };
+    s.view_mut().unwrap().comments.insert(
+        "t-0001".into(),
+        vec![
+            c(1, "src/cart/total.ts", "new", 15, "Number.EPSILON does not rescue every half-cent case. Do the whole sum in integer cents and divide once at the end.", "open", false),
+            c(2, "src/cart/total.test.ts", "new", 7, "Pick a date that is not a DST boundary anywhere.", "resolved", true),
+            c(3, "src/cart/format.ts", "new", 3, "This helper is unused now; remove it.", "open", true),
+        ],
+    );
+    s.comment_draft = Some(CommentDraft { path: "src/cart/total.test.ts".into(), side: "new".into(), line: 12, end_line: 12, line_text: "    expect(applyTax(10.05, 0.1)).toBe(11.06);".into() });
+    s.comment_edit = TextEdit::new("Add the 10.005 case from the bug report too.");
+    s.sync_annotations();
 }
 
 fn settings(s: &mut UiState, tab: SettingsTab) {

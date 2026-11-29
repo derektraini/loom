@@ -444,6 +444,16 @@ fn revert(h: &H, tid: &str, id: u64, what: RevertWhat) {
     h.cmd(Command::Revert { slug: "demo".into(), tid: tid.into(), id, what });
 }
 
+/// Revert and wait until the hub says it is done (its last act is the "Reverted …" notice), so
+/// what follows reads settled state: files, transcript and thread record alike.
+fn revert_done(h: &mut H, tid: &str, id: u64, what: RevertWhat) {
+    h.drain();
+    h.events.clear();
+    revert(h, tid, id, what);
+    h.wait("the revert to finish", 15.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Toast(t) if t.starts_with("Reverted "))) || blocked(h).is_some());
+    assert!(blocked(h).is_none(), "the revert was stopped: {:?}", blocked(h));
+}
+
 fn wt(h: &H, tid: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(h.thread(tid).unwrap().cwd)
 }
@@ -524,23 +534,23 @@ fn revert_files_chat_or_both_and_every_revert_is_undoable() {
     let has_report = |h: &H, s: &str| h.transcript("t-0001").iter().any(|i| i.kind == "report" && i.text.contains(s));
 
     // Files only, to turn 1: the files go back, the chat stays, and the revert was checkpointed first.
-    revert(&h, "t-0001", 2, RevertWhat::Files);
-    h.wait("files reverted", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").as_deref() == Some("one\n") && cps(h, "t-0001").len() == 4);
+    revert_done(&mut h, "t-0001", 2, RevertWhat::Files);
+    assert!(file(&dir, "a.txt").as_deref() == Some("one\n") && cps(&h, "t-0001").len() == 4);
     assert!(file(&dir, "sub/b.txt").is_none() && !dir.join("sub").exists(), "a file created since is gone");
     assert_eq!(file(&dir, "untracked.txt").as_deref(), Some("never committed\n"), "an untracked file of that turn is kept");
     assert!(has_report(&h, "Did turn two"), "the chat is untouched");
     let before = cps(&h, "t-0001").pop().unwrap();
     assert_eq!((before.kind.as_str(), before.summary.as_str()), ("before_revert", "Before reverting files to turn 1"));
-    h.wait("the revert noted in the thread", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.starts_with("Reverted files to turn 1.") && i.text.contains("To undo")));
+    assert!(h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.starts_with("Reverted files to turn 1.") && i.text.contains("To undo")));
     // Undo it: revert to the checkpoint the revert took.
-    revert(&h, "t-0001", before.id, RevertWhat::Files);
-    h.wait("the revert undone", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").as_deref() == Some("two\n") && file(&wt(h, "t-0001"), "sub/b.txt").is_some());
-    assert!(blocked(&h).is_none(), "a revert never trips the outside-change check for the next one");
+    // (A revert never trips the outside-change check for the next one: `revert_done` asserts it.)
+    revert_done(&mut h, "t-0001", before.id, RevertWhat::Files);
+    assert!(file(&dir, "a.txt").as_deref() == Some("two\n") && file(&dir, "sub/b.txt").is_some());
 
     // Chat only, to turn 1: the transcript goes back, the files stay, the agent starts afresh.
     let n = cps(&h, "t-0001").len();
-    revert(&h, "t-0001", 2, RevertWhat::Chat);
-    h.wait("chat reverted", 10.0, |h| !has_report(h, "Did turn two") && cps(h, "t-0001").len() == n + 1);
+    revert_done(&mut h, "t-0001", 2, RevertWhat::Chat);
+    assert!(!has_report(&h, "Did turn two") && cps(&h, "t-0001").len() == n + 1);
     assert!(has_report(&h, "Did turn one"));
     assert_eq!(file(&dir, "a.txt").as_deref(), Some("two\n"), "files untouched");
     let t = h.thread("t-0001").unwrap();
@@ -556,8 +566,8 @@ fn revert_files_chat_or_both_and_every_revert_is_undoable() {
     assert!(sent.contains("<conversation_so_far>") && sent.contains("Did turn one") && !sent.contains("Did turn two"), "{sent}");
     assert!(!h.thread("t-0001").unwrap().reseed);
     // Undo the chat revert: the whole conversation is back, on the original session.
-    revert(&h, "t-0001", chat_undo.id, RevertWhat::Chat);
-    h.wait("the chat revert undone", 10.0, |h| has_report(h, "Did turn two") && !has_report(h, "Did turn three"));
+    revert_done(&mut h, "t-0001", chat_undo.id, RevertWhat::Chat);
+    assert!(has_report(&h, "Did turn two") && !has_report(&h, "Did turn three"));
     let t = h.thread("t-0001").unwrap();
     assert!(t.native_session_id == session_a && t.started && !t.reseed, "the original session is that point in time");
     h.send_thread("t-0001", "turn four");
@@ -567,12 +577,15 @@ fn revert_files_chat_or_both_and_every_revert_is_undoable() {
     assert!(!call["stdin"].to_string().contains("<conversation_so_far>"));
 
     // Both, to the start: base files, empty conversation.
-    revert(&h, "t-0001", 1, RevertWhat::Both);
-    h.wait("back to the start", 10.0, |h| file(&wt(h, "t-0001"), "a.txt").is_none() && !has_report(h, "Did turn one"));
+    revert_done(&mut h, "t-0001", 1, RevertWhat::Both);
+    assert!(file(&dir, "a.txt").is_none() && !has_report(&h, "Did turn one"));
     assert!(file(&dir, "untracked.txt").is_none() && file(&dir, "README.md").is_some());
     let tr = h.transcript("t-0001");
     assert!(tr.iter().all(|i| i.kind == "system"), "only the revert's own notes remain: {tr:?}");
-    assert_eq!(h.state("t-0001"), Some(Idle));
+    // History was not rewritten: the commit from turn one is still on the branch, and the
+    // restored files are an uncommitted difference from it.
+    let t = h.thread("t-0001").unwrap();
+    assert_eq!((t.state, t.git.ahead, t.git.dirty), (ReadyForReview, 1, true));
     // Nothing outside the thread's worktree and transcript was touched.
     assert_eq!(git(&h.repo, &["status", "--porcelain"]), "");
     assert_eq!(file(&h.repo, "README.md").as_deref(), Some("hello\n"));
@@ -603,10 +616,9 @@ fn a_files_revert_stops_on_changes_made_outside_the_thread_and_while_it_works() 
     assert!(h.transcript("t-0001").iter().any(|i| i.kind == "report"));
     // The chat alone can still be reverted: that touches no file.
     h.events.clear();
-    revert(&h, "t-0001", 1, RevertWhat::Chat);
-    h.wait("chat reverted", 10.0, |h| !h.transcript("t-0001").iter().any(|i| i.kind == "report"));
+    revert_done(&mut h, "t-0001", 1, RevertWhat::Chat);
+    assert!(!h.transcript("t-0001").iter().any(|i| i.kind == "report"));
     assert_eq!(file(&dir, "hand.txt").as_deref(), Some("mine\n"));
-    assert!(blocked(&h).is_none());
 
     // And nothing is reverted under a running turn.
     h.send_thread("t-0001", "long turn");
@@ -660,8 +672,8 @@ fn checkpoints_stay_out_of_the_merge_survive_a_pause_and_are_pruned_with_the_pro
     h.wait("more notes", 30.0, |h| h.thread("t-0002").is_some_and(|t| t.turns == 2) && cps(h, "t-0002").len() == 3);
     let work = wt(&h, "t-0002");
     assert!(h.store.thread_dir("demo", "t-0002").join("checkpoints.git/HEAD").exists() && !work.join(".git").exists());
-    revert(&h, "t-0002", 2, RevertWhat::Files);
-    h.wait("notes reverted", 10.0, |h| file(&wt(h, "t-0002"), "notes.md").as_deref() == Some("v1\n") && file(&wt(h, "t-0002"), "extra.md").is_none());
+    revert_done(&mut h, "t-0002", 2, RevertWhat::Files);
+    assert!(file(&work, "notes.md").as_deref() == Some("v1\n") && file(&work, "extra.md").is_none());
 
     // Merge the code thread: the checkpoints are not part of what lands.
     let oids: Vec<String> = cps(&h, "t-0001").iter().filter_map(|c| c.oid.clone()).collect();
@@ -681,4 +693,101 @@ fn checkpoints_stay_out_of_the_merge_survive_a_pause_and_are_pruned_with_the_pro
     h.wait("deleted", 10.0, |h| h.store.load_project("demo").is_err());
     assert!(list_refs(&h.repo, "refs/loom/checkpoints/").is_empty(), "pruned with the project");
     assert!(git(&h.repo, &["branch", "--list", "loom/demo/*"]).contains("t-0001"));
+}
+
+// ---- P5: diff line annotation -----------------------------------------------------------------
+
+use loom_core::comments::DiffComment;
+
+fn comments(h: &H) -> Vec<DiffComment> {
+    h.events.iter().rev().find_map(|e| if let UiEvent::Comments { tid, items, .. } = e { (tid == "t-0001").then(|| items.clone()) } else { None }).unwrap_or_default()
+}
+
+fn add_comment(h: &H, path: &str, side: &str, line: u32, text: &str) {
+    h.cmd(Command::AddComment { slug: "demo".into(), tid: "t-0001".into(), path: path.into(), side: side.into(), line, end_line: line, line_text: "the line".into(), text: text.into() });
+}
+
+fn feedback_messages(h: &H) -> Vec<String> {
+    h.thread_calls("t-0001").iter().flat_map(|c| c["stdin"].as_array().cloned().unwrap_or_default()).filter(|l| l["type"] == "user" || l["type"] == "prompt").map(|l| l.to_string()).filter(|l| l.contains("Review feedback on your changes")).collect()
+}
+
+fn comment_rules() -> Value {
+    json!([
+        coord("build", "Started.", json!([start("Build it", "turn one")])),
+        quiet_reports(),
+        thread_rule("Review feedback", json!([{"fs": {"write": "a.txt", "content": "addressed\n"}}, {"report": {"status": "done", "summary": "Addressed the feedback"}}])),
+        thread_rule("turn one", work_script("a.txt", "Did turn one")),
+    ])
+}
+
+#[test]
+fn diff_comments_are_saved_per_thread_resolved_by_hand_and_sent_as_one_batch() {
+    let mut h = H::new("p5-comments", comment_rules());
+    h.send("build it");
+    h.wait("turn one", 30.0, |h| h.state("t-0001") == Some(ReadyForReview));
+    add_comment(&h, "a.txt", "new", 1, "Explain why this file exists.");
+    add_comment(&h, "README.md", "old", 1, "Keep the greeting.");
+    add_comment(&h, "a.txt", "new", 1, "Already handled, never mind.");
+    h.wait("three comments", 5.0, |h| comments(h).len() == 3);
+    assert!(comments(&h).iter().all(|c| c.is_open() && c.sent.is_none()));
+    assert!(h.store.thread_dir("demo", "t-0001").join("comments.json").exists(), "saved with the thread");
+    // Resolving is manual: the reviewer checks one off.
+    let never_mind = comments(&h).iter().find(|c| c.text.starts_with("Already")).unwrap().id;
+    h.cmd(Command::SetCommentState { slug: "demo".into(), tid: "t-0001".into(), id: never_mind, resolved: true });
+    h.wait("one resolved", 5.0, |h| comments(h).iter().filter(|c| !c.is_open()).count() == 1);
+    assert_eq!(loom_core::comments::count_text(&comments(&h)), "2 open comments · 1 resolved");
+
+    // Send: one message, a numbered list of file:line references, as review feedback.
+    h.cmd(Command::SendComments { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("the thread addressed it", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.last_report == "Addressed the feedback"));
+    let sent = feedback_messages(&h);
+    assert_eq!(sent.len(), 1, "one batched message: {sent:?}");
+    let msg = &sent[0];
+    assert!(msg.contains("Review feedback on your changes: 2 comments on the diff."), "{msg}");
+    assert!(msg.contains("1. README.md:1 (removed line)") && msg.contains("Keep the greeting."), "{msg}");
+    assert!(msg.contains("2. a.txt:1") && msg.contains("Explain why this file exists."), "{msg}");
+    assert!(!msg.contains("never mind"), "a resolved comment is not sent");
+    // It is in the thread's own transcript, like any message to it.
+    assert!(h.transcript("t-0001").iter().any(|i| i.kind == "user" && i.text.starts_with("Review feedback on your changes")));
+    // Sent comments remain, marked as sent; sending did not resolve them.
+    let after = comments(&h);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after.iter().filter(|c| c.sent.is_some()).count(), 2);
+    assert!(after.iter().filter(|c| c.sent.is_some()).all(|c| c.is_open()), "the agent addressing a comment does not check it off; the reviewer does");
+    // Nothing is sent twice.
+    h.cmd(Command::SendComments { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("the nothing-to-send notice", 5.0, |h| h.toasts().iter().any(|t| t.contains("no open comments left to send")));
+    assert_eq!(feedback_messages(&h).len(), 1);
+    // A new comment after that is its own batch of one.
+    add_comment(&h, "a.txt", "new", 1, "One more thing.");
+    h.wait("four comments", 5.0, |h| comments(h).len() == 4);
+    h.cmd(Command::SendComments { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("the second batch", 20.0, |h| feedback_messages(h).len() == 2);
+    assert!(feedback_messages(&h)[1].contains("1 comment on the diff") && !feedback_messages(&h)[1].contains("Keep the greeting."));
+    // Reopen, delete, and a restart keeps what is left.
+    h.cmd(Command::SetCommentState { slug: "demo".into(), tid: "t-0001".into(), id: never_mind, resolved: false });
+    h.cmd(Command::DeleteComment { slug: "demo".into(), tid: "t-0001".into(), id: never_mind });
+    h.wait("deleted", 5.0, |h| comments(h).len() == 3);
+    h.restart();
+    h.cmd(Command::LoadReview { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("comments after a restart", 10.0, |h| comments(h).len() == 3 && comments(h).iter().filter(|c| c.sent.is_some()).count() == 3);
+}
+
+#[test]
+fn diff_comments_reach_a_pi_thread_the_same_way() {
+    use loom_core::hub::ProjectPatch;
+    use loom_core::model::AgentChoice;
+    let mut h = H::new("p5-pi", comment_rules());
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: ProjectPatch { threads: Some(AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() }), ..Default::default() } });
+    h.wait("pi threads", 5.0, |h| h.project().threads.provider == "pi");
+    h.send("build it");
+    h.wait("turn one on pi", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.provider == "pi" && t.state == ReadyForReview));
+    add_comment(&h, "a.txt", "new", 1, "Explain why this file exists.");
+    h.wait("the comment", 5.0, |h| comments(h).len() == 1);
+    h.cmd(Command::SendComments { slug: "demo".into(), tid: "t-0001".into() });
+    h.wait("pi addressed it", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.last_report == "Addressed the feedback"));
+    let sent = feedback_messages(&h);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("1. a.txt:1") && sent[0].contains("Explain why this file exists."), "{}", sent[0]);
+    assert!(comments(&h)[0].sent.is_some());
 }

@@ -8,7 +8,9 @@ use loom_core::model::ThreadState;
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::diff::DiffView;
 use rune_kit::shell::Page;
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use loom_core::comments::DiffComment;
+use rune_kit::diff::Annotation;
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea};
 
 pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let Some(r) = &s.review else { return col() };
@@ -64,8 +66,48 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .child(copy)
         .child(merge)
         .key("review-summary");
+    // Comments: how many are open, and one button that sends the unsent ones as a batch.
+    let comments = s.review_comments();
+    let unsent = loom_core::comments::unsent(comments).len();
+    let (sl, th) = (slug.clone(), r.tid.clone());
+    let send = Button::new(if unsent > 0 { format!("Send comments ({unsent})") } else { "Send comments".to_owned() })
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
+        .disabled(unsent == 0)
+        .help("Post the open comments to this thread as one message of review feedback")
+        .on_press(move |s: &mut UiState| s.send(Command::SendComments { slug: sl.clone(), tid: th.clone() }))
+        .build(k)
+        .press_scale(theme::motion::PRESS_SCALE)
+        .key("review-send-comments");
+    let sent = comments.iter().filter(|c| c.sent.is_some()).count();
+    let mut count = loom_core::comments::count_text(comments);
+    if sent > 0 {
+        count.push_str(&format!(" · {sent} sent"));
+    }
+    let comment_bar = row()
+        .key("review-comments")
+        .w_full()
+        .px(20.0)
+        .pb(10.0)
+        .gap(10.0)
+        .center_y()
+        .child(text(count).key("review-comments-count").font(k.ty.small).color(if comments.iter().any(|c| c.is_open()) { k.c.text_base } else { k.c.text_muted }).nowrap())
+        .child(theme::faint(k, "Hover a line and press + to comment. Comments are saved with the thread and sent only when you send them.").truncate().grow(1.0).shrink())
+        .child(send);
 
     let mut body = col().key("review").w_full().h_full().min_h(0.0).child(summary);
+    if !r.empty || !comments.is_empty() {
+        body = body.child(comment_bar);
+    }
+    // Comments whose line is no longer in the diff are still shown, above it.
+    let adrift: Vec<&DiffComment> = comments.iter().filter(|c| s.comment_place(c).is_none()).collect();
+    if !adrift.is_empty() {
+        let mut list = col().key("review-adrift").w_full().px(20.0).pb(10.0).gap(6.0).child(theme::faint(k, "On lines that are no longer in the diff:"));
+        for c in adrift {
+            list = list.child(comment_card(k, &slug, &r.tid, c, true));
+        }
+        body = body.child(list);
+    }
     if let Some(why) = &r.blocker {
         if !merged {
             body = body.child(col().w_full().px(20.0).pb(10.0).child(theme::banner(k, k.c.warning.icon, format!("In-app merge is unavailable: {why} You can still copy the merge command."), None).key("review-blocker")));
@@ -79,7 +121,122 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     body = if r.empty {
         body.child(col().key("review-empty").w_full().grow(1.0).center().gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text("No changes").font(k.ty.ui_medium).color(k.c.text_base)).child(theme::muted(k, "This thread has not changed any files relative to its base.")))
     } else {
-        body.child(col().w_full().grow(1.0).min_h(0.0).child(DiffView::new(|s: &UiState| &s.diff, |s: &mut UiState| &mut s.diff).key("review-diff").scroll_bar(true).build(s, k)))
+        body.child(col().w_full().grow(1.0).min_h(0.0).child({
+            let (kc, sl, th) = (k.clone(), slug.clone(), r.tid.clone());
+            DiffView::new(|s: &UiState| &s.diff, |s: &mut UiState| &mut s.diff)
+                .key("review-diff")
+                .scroll_bar(true)
+                // Any line can take a comment: the "+" beside its number starts one.
+                .on_comment(|s: &mut UiState, lines, tx: &mut Tx| {
+                    s.begin_comment(lines);
+                    tx.focus_when_shown("comment-draft-input", false);
+                })
+                .annotation(move |s: &UiState, a: &Annotation| annotation(&kc, s, &sl, &th, a))
+                .build(s, k)
+        }))
     };
     Page::new(body).title(format!("Review · {title}")).leading(back).trailing(refresh).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+}
+
+/// What sits under a commented line: a saved comment, or the one being written.
+fn annotation(k: &Kit, s: &UiState, slug: &str, tid: &str, a: &Annotation) -> El {
+    if a.id == "draft" {
+        return draft(k, s);
+    }
+    match s.review_comments().iter().find(|c| format!("c{}", c.id) == a.id) {
+        Some(c) => col().w_full().px(12.0).py(6.0).child(comment_card(k, slug, tid, c, false)),
+        None => col(),
+    }
+}
+
+/// A saved comment: its text, whether it is open or resolved, whether it was sent, and the
+/// controls to check it off (manual), reopen it or delete it.
+fn comment_card(k: &Kit, slug: &str, tid: &str, c: &DiffComment, with_reference: bool) -> El {
+    let open = c.is_open();
+    let (id, resolved_now) = (c.id, !open);
+    let (sl, th) = (slug.to_owned(), tid.to_owned());
+    let toggle = Button::new(if open { "Resolve" } else { "Reopen" })
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut UiState| s.send(Command::SetCommentState { slug: sl.clone(), tid: th.clone(), id, resolved: !resolved_now }))
+        .build(k)
+        .press_scale(theme::motion::PRESS_SCALE)
+        .key(format!("comment:{id}:resolve"));
+    let (sl, th) = (slug.to_owned(), tid.to_owned());
+    let delete = IconButton::new(&theme::TRASH)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Delete comment")
+        .on_press(move |s: &mut UiState| s.send(Command::DeleteComment { slug: sl.clone(), tid: th.clone(), id }))
+        .build(k)
+        .press_scale(theme::motion::PRESS_SCALE)
+        .key(format!("comment:{id}:delete"));
+    let mut head = row().w_full().gap(8.0).center_y().child(theme::pill(k, if open { "Open" } else { "Resolved" }, if open { k.c.text_accent } else { k.c.success.icon }));
+    if with_reference {
+        head = head.child(text(c.reference()).font(k.ty.mono).color(k.c.text_muted).truncate().shrink());
+    }
+    if c.sent.is_some() {
+        head = head.child(theme::faint(k, "sent to the thread").nowrap());
+    }
+    head = head.child(rune::spacer()).child(toggle).child(delete);
+    col()
+        .key(format!("comment:{id}"))
+        .w_full()
+        .max_w(720.0)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(k.radius.md)
+        .fill(k.c.layer_01)
+        .border(1.0, if open { k.c.text_accent.alpha(0.45) } else { k.c.border_weak })
+        .role("group")
+        .label(format!("Comment on {}", c.reference()))
+        .child(head)
+        .child(text(c.text.clone()).font(k.ty.small).color(if open { k.c.text_base } else { k.c.text_muted }).wrap().selectable(true).selection_color(k.selection()))
+}
+
+/// The comment being written, under the line it is about.
+fn draft(k: &Kit, s: &UiState) -> El {
+    let can_save = !s.comment_edit.text.trim().is_empty();
+    let on = s.comment_draft.as_ref().map(|d| if d.end_line > d.line { format!("lines {}-{}", d.line, d.end_line) } else { format!("line {}", d.line) }).unwrap_or_default();
+    col().w_full().px(12.0).py(6.0).child(
+        col()
+            .key("comment-draft")
+            .w_full()
+            .max_w(720.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_base)
+            .child(
+                TextArea::new(&s.comment_edit)
+                    .label(format!("Comment on {on}"))
+                    .placeholder(format!("Comment on {on}…"))
+                    .plain()
+                    .width(None)
+                    .auto_grow(2, 8)
+                    .on_edit(|s: &mut UiState| &mut s.comment_edit)
+                    .on_submit(|s: &mut UiState, _: &mut Tx| s.save_comment())
+                    // Escape cancels the comment (the field would otherwise only lose focus).
+                    .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| {
+                        if matches!(ev.key, rune::Key::Escape) {
+                            s.cancel_comment();
+                            return true;
+                        }
+                        false
+                    })
+                    .build(k)
+                    .key("comment-draft-input"),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .px(8.0)
+                    .pb(8.0)
+                    .gap(6.0)
+                    .center_y()
+                    .child(theme::faint(k, "Enter saves · Shift+Enter adds a line · Esc cancels"))
+                    .child(rune::spacer())
+                    .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.cancel_comment()).build(k).press_scale(theme::motion::PRESS_SCALE).key("comment-draft-cancel"))
+                    .child(Button::new("Add comment").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!can_save).on_press(|s: &mut UiState| s.save_comment()).build(k).press_scale(theme::motion::PRESS_SCALE).key("comment-draft-save")),
+            ),
+    )
 }

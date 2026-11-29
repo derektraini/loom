@@ -11,6 +11,7 @@
 //! - **Bounded fan-out**: report turns cannot start threads; a hard ceiling caps running workers.
 
 mod checkpoints;
+mod comments;
 mod coord;
 mod maint;
 mod threads;
@@ -97,6 +98,13 @@ pub enum Command {
     RemoveQueued { slug: String, tid: Option<String>, id: u64 },
     /// Send a thread's queued message now instead of waiting for a turn to end.
     SendQueuedNow { slug: String, tid: String, id: u64 },
+    /// Comment on a line (or a range of lines) of a thread's diff.
+    AddComment { slug: String, tid: String, path: String, side: String, line: u32, end_line: u32, line_text: String, text: String },
+    /// Check a comment off, or reopen it. Resolving is manual.
+    SetCommentState { slug: String, tid: String, id: u64, resolved: bool },
+    DeleteComment { slug: String, tid: String, id: u64 },
+    /// Post the open, unsent comments to the thread as one message of review feedback.
+    SendComments { slug: String, tid: String },
     /// Re-emit a thread's checkpoint list.
     LoadCheckpoints { slug: String, tid: String },
     /// Revert a thread to a checkpoint: its files, its chat, or both. Checkpointed first.
@@ -182,6 +190,8 @@ pub enum UiEvent {
     /// A thread's checkpoints, oldest first. `files_note` says why file snapshots are unavailable
     /// for this thread, when they are.
     Checkpoints { slug: String, tid: String, items: Vec<crate::checkpoint::Checkpoint>, files_note: Option<String> },
+    /// A thread's diff comments (replaces the list).
+    Comments { slug: String, tid: String, items: Vec<crate::comments::DiffComment> },
     /// A revert was stopped before anything changed; `text` is the plain explanation.
     RevertBlocked { slug: String, tid: String, text: String },
 }
@@ -762,6 +772,14 @@ impl Hub {
             Command::SendQueuedNow { slug, tid, id } => {
                 if self.accepting(&slug) {
                     self.send_queued_now(&slug, &tid, id);
+                }
+            }
+            Command::AddComment { slug, tid, path, side, line, end_line, line_text, text } => self.add_comment(&slug, &tid, path, side, line, end_line, line_text, text),
+            Command::SetCommentState { slug, tid, id, resolved } => self.set_comment_state(&slug, &tid, id, resolved),
+            Command::DeleteComment { slug, tid, id } => self.delete_comment(&slug, &tid, id),
+            Command::SendComments { slug, tid } => {
+                if self.accepting(&slug) {
+                    self.send_comments(&slug, &tid);
                 }
             }
             Command::LoadCheckpoints { slug, tid } => self.emit_checkpoints(&slug, &tid),

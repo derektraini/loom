@@ -1,7 +1,7 @@
 //! The Loom desktop app: a Rune UI over `loom-core`'s hub.
 //!
-//! Stable element keys are a contract with the tests and `scripts/check_tree.py`; they are listed
-//! in `docs/keys.md`.
+//! Stable element keys are a contract with the driven tests and `scripts/verify.py`
+//! (`SCENE_KEYS`); they are listed in `docs/keys.md`.
 
 pub mod bridge;
 pub mod compose;
@@ -48,6 +48,11 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.screen == Screen::Review && s.review.is_some() && s.diff.key(ev, tx) {
+        return true;
+    }
+    // Escape closes a comment being written before it leaves the page.
+    if matches!(ev.key, rune::Key::Escape) && s.screen == Screen::Review && s.comment_draft.is_some() {
+        s.cancel_comment();
         return true;
     }
     if matches!(ev.key, rune::Key::Escape) && s.screen != Screen::Main {

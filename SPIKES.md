@@ -208,3 +208,32 @@ git; nothing global). `pi auth check --provider anthropic --json` → `{"status"
 - The one-shot prompt goes in on stdin (pi prepends piped stdin to the first prompt argument).
 - pi is not on PATH on this Mac. Loom finds it through `LOOM_PI_BIN`, the `pi_bin` config key, or
   PATH; without one of those the app shows "pi · not installed".
+
+## S13 (phase 2): does a message written mid-turn steer the running `claude` turn?
+
+Yes. Phase 1 assumed a message that arrives while a turn runs is queued and run as its own
+turn afterwards (that is what the fake CLI did, and what the hub's slot accounting was built
+on). Run on 2026-11-29 against `claude` 2.1.326 (haiku, low effort, `--max-budget-usd 0.25`,
+`--allowedTools "Bash(sleep:*) Bash(echo:*)"`): a first message asked for `sleep 12`, then
+`echo first-done`, then a one-sentence reply; three seconds into the sleep a second user message
+was written to stdin ("end your final reply with the single word BANANA").
+
+- The reply was `Done. BANANA`, and there was **one** `result` (`num_turns: 3`). The second
+  message was folded into the running turn; no second turn followed.
+- With `--replay-user-messages` the CLI echoes every user message it takes off its input queue
+  as a `user` line with `isReplay: true`. The echo of the first message arrives right after
+  `system/init`, before any output. The echo of the second arrived **immediately after the
+  `sleep` tool's result**, inside the turn: a steer is taken at the next tool boundary.
+- So the echo is an acknowledgement, and its position says which case it is. The engine now
+  passes `--replay-user-messages` for every session and turns the echo into
+  `AgentEvent::MessageTaken { mid_turn }` (`mid_turn` = a turn is open and has already produced
+  output). The hub uses it to stop counting a folded-in steer as an owed turn and to mark the
+  message "steered into the running turn".
+- Not observed: a message written when no tool call remains in the turn. The fake CLI models
+  that as "runs as the next turn", and the hub handles both; which one the real CLI does there
+  is inferred, not measured.
+
+Capture: `fixtures/claude/claude-2.1.326-replay-steer.stream.jsonl` (the `system/init` line is
+cut down to the fields the parser reads, and machine paths are replaced). Proof in the ladder:
+`P3.engine-replay`, `P3.steer`, REAL `P3.real.R13`. pi's RPC has its own channel for the same
+thing (`streamingBehavior: "steer"`); REAL `P3.real.R14`.

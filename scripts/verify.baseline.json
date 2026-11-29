@@ -158,5 +158,12 @@
  "P4.revert",
  "P4.scene.thread-checkpoints",
  "P4.ui-checkpoints",
- "P4.windowed"
+ "P4.windowed",
+ "P5.batch",
+ "P5.comments",
+ "P5.pi",
+ "P5.real.R16",
+ "P5.scene.review-comments",
+ "P5.ui-comments",
+ "P5.windowed"
 ]

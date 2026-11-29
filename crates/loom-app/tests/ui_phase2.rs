@@ -417,3 +417,90 @@ fn the_checkpoint_list_reverts_files_and_chat_and_explains_a_conflict() {
     assert!(shown.contains("Did turn one") && shown.contains("Reverted chat to turn 1.") && shown.contains("fresh session"), "{shown}");
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+// ---- P5: diff line annotation ----------------------------------------------------------------
+
+/// Press the element whose path ends with `suffix` (the diff view's own keys are path-shaped).
+fn press_path(rt: &mut rune::Runtime<loom_app::state::UiState>, suffix: &str) {
+    let e = rt.elements().into_iter().find(|e| e.path.ends_with(suffix) && !e.exiting).unwrap_or_else(|| panic!("no element whose path ends with {suffix}"));
+    let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn any_diff_line_takes_a_comment_and_send_comments_posts_one_batch() {
+    let rules = json!([
+        coord("build", "Started **Build it**.", json!([{"type": "start_thread", "title": "Build it", "prompt": "turn one", "repo": "demo", "kind": "code"}])),
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "Review feedback"}, "script": [{"fs": {"write": "a.txt", "content": "one\ntwo, explained\nthree\n"}}, {"git_commit": "address"}, {"report": {"status": "done", "summary": "Addressed the feedback"}}]},
+        {"when": {"role": "thread", "contains": "turn one"}, "script": [{"fs": {"write": "a.txt", "content": "one\ntwo\nthree\n"}}, {"git_commit": "one"}, {"report": {"status": "done", "summary": "Did turn one"}}]},
+    ]);
+    let f = Fake::new("p5-ui", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    send_message(&mut rt, "Please build it");
+    pump_until(&mut rt, 20.0, "turn one", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state == ThreadState::ReadyForReview));
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 5.0, "the thread", |rt| has(rt, "thread-review"));
+    click(&mut rt, "thread-review");
+    pump_until(&mut rt, 10.0, "the review page", |rt| has(rt, "review-diff") && has(rt, "review-comments-count"));
+    assert_eq!(text_under(&rt, "review-comments-count"), "No comments");
+    assert!(!has(&rt, "comment-draft"));
+
+    // Any line can take a comment: the "+" by line 2 opens a composer under that line.
+    press_path(&mut rt, ".n2/gutter/plus");
+    pump_until(&mut rt, 5.0, "the comment composer", |rt| has(rt, "comment-draft-input"));
+    assert_eq!(rt.state.comment_draft.as_ref().map(|d| (d.path.as_str(), d.side.as_str(), d.line, d.line_text.as_str())), Some(("a.txt", "new", 2, "two")));
+    click(&mut rt, "comment-draft-input");
+    type_text(&mut rt, "Say why two comes after one.");
+    click(&mut rt, "comment-draft-save");
+    pump_until(&mut rt, 5.0, "the saved comment inline in the diff", |rt| has(rt, "comment:1") && !has(rt, "comment-draft"));
+    assert!(inside(&rt, "review-diff", "comment:1"), "shown inline, in the diff");
+    assert!(text_under(&rt, "comment:1").contains("Say why two comes after one.") && text_under(&rt, "comment:1").contains("Open"));
+    assert_eq!(text_under(&rt, "review-comments-count"), "1 open comment");
+    // The comment sits directly under its line.
+    let (line, card) = (rt.elements().into_iter().find(|e| e.path.ends_with(".n2/line")).unwrap(), rt.elements().into_iter().find(|e| e.key.as_deref() == Some("comment:1")).unwrap());
+    assert!(card.rect[1] >= line.rect[1] + line.rect[3] - 1.0 && card.rect[1] < line.rect[1] + line.rect[3] + 40.0, "line {:?} card {:?}", line.rect, card.rect);
+
+    // A second comment, written with Enter; Escape cancels a third without leaving the page.
+    press_path(&mut rt, ".n3/gutter/plus");
+    pump_until(&mut rt, 5.0, "the composer again", |rt| has(rt, "comment-draft-input"));
+    click(&mut rt, "comment-draft-input");
+    type_text(&mut rt, "Three is fine.");
+    enter(&mut rt);
+    pump_until(&mut rt, 5.0, "two comments", |rt| has(rt, "comment:2"));
+    assert_eq!(text_under(&rt, "review-comments-count"), "2 open comments");
+    assert!(text_under(&rt, "review-send-comments").contains("Send comments (2)"));
+    press_path(&mut rt, ".n1/gutter/plus");
+    pump_until(&mut rt, 5.0, "a third composer", |rt| has(rt, "comment-draft-input"));
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "comment-draft") && rt.state.screen == loom_app::state::Screen::Review, "Escape cancels the comment, not the page");
+
+    // Resolving is manual: check one off; the counts follow.
+    click(&mut rt, "comment:2:resolve");
+    pump_until(&mut rt, 5.0, "one resolved", |rt| text_under(rt, "review-comments-count") == "1 open comment · 1 resolved");
+    assert!(text_under(&rt, "comment:2").contains("Resolved") && text_under(&rt, "comment:2").contains("Reopen"));
+    assert!(text_under(&rt, "review-send-comments").contains("Send comments (1)"));
+
+    // Send comments: one batched message to the owning thread.
+    click(&mut rt, "review-send-comments");
+    pump_until(&mut rt, 20.0, "the thread addressed the feedback", |rt| rt.state.thread("t-0001").is_some_and(|t| t.last_report == "Addressed the feedback"));
+    let sent: Vec<String> = loom_fakeagent::invocations(&f.log).iter().flat_map(|c| c["stdin"].as_array().cloned().unwrap_or_default()).filter(|l| l["type"] == "user").map(|l| l.to_string()).filter(|l| l.contains("Review feedback on your changes")).collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("1 comment on the diff") && sent[0].contains("1. a.txt:2 (`two`)") && sent[0].contains("Say why two comes after one."), "{}", sent[0]);
+    assert!(!sent[0].contains("Three is fine."), "the resolved comment stayed home");
+    // The sent comment is still in the diff, marked as sent, and still open until checked off.
+    pump_until(&mut rt, 5.0, "the sent mark", |rt| text_under(rt, "review-comments-count") == "1 open comment · 1 resolved · 1 sent");
+    assert!(has(&rt, "comment:1") && text_under(&rt, "comment:1").contains("sent to the thread") && text_under(&rt, "comment:1").contains("Open"));
+    assert!(text_under(&rt, "review-send-comments").contains("Send comments") && !text_under(&rt, "review-send-comments").contains('('), "nothing left to send");
+    // After the thread's fix the diff is refreshed and the comment is still there.
+    click(&mut rt, "review-refresh");
+    pump_until(&mut rt, 10.0, "the refreshed diff", |rt| screen_text(rt).contains("two, explained"));
+    assert!(has(&rt, "comment:1"), "sent comments remain visible in the diff");
+    loom_app::bridge::shutdown(&mut rt.state);
+}

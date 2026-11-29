@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// One row of a thread's `checkpoints.jsonl`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +111,43 @@ pub struct Snapshots {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Checkpoints run on the hub thread at the end of a turn. A git that never returns (a stale
+/// lock, a prompt, a dying disk) must cost one checkpoint, not the whole app: past this it is
+/// killed and the checkpoint is reported as failed.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Run a command to completion, or kill it at `limit`. Output is read on threads so a chatty
+/// child cannot fill a pipe and stall.
+fn run_bounded(mut c: Command, limit: Duration) -> Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("it did not finish within {} s and was stopped", limit.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
 struct TempIndex(PathBuf);
 
 impl TempIndex {
@@ -154,7 +192,7 @@ impl Snapshots {
         if let Some(i) = index {
             c.env("GIT_INDEX_FILE", &i.0);
         }
-        let out = c.output().with_context(|| format!("run git {}", args.join(" ")))?;
+        let out = run_bounded(c, GIT_TIMEOUT).with_context(|| format!("run git {}", args.join(" ")))?;
         if !out.status.success() {
             bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -386,6 +424,19 @@ mod tests {
         let text = conflict_text(&changed);
         assert!(text.starts_with("Nothing was reverted.") && text.contains("README.md, notes.txt") && text.contains("outside the thread"), "{text}");
         assert!(conflict_text(&["a".to_owned()]).contains("A file changed"));
+    }
+
+    #[test]
+    fn a_command_that_never_returns_is_stopped_at_its_limit() {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 30"]);
+        let t0 = Instant::now();
+        let e = run_bounded(c, Duration::from_millis(300)).unwrap_err().to_string();
+        assert!(e.contains("did not finish") && t0.elapsed() < Duration::from_secs(5), "{e}");
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "printf out; printf err >&2; exit 3"]);
+        let o = run_bounded(c, Duration::from_secs(5)).unwrap();
+        assert_eq!((o.status.code(), o.stdout.as_slice(), o.stderr.as_slice()), (Some(3), b"out".as_slice(), b"err".as_slice()));
     }
 
     #[test]
