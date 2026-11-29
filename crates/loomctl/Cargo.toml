@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 loom-engine = { workspace = true }
+loom-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

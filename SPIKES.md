@@ -6,6 +6,14 @@ Answers to the unknowns listed in `docs/design/PLAN-loom-fable.md` §5. S6–S10
 `fixtures/claude/` (`*.stream.jsonl` = stdout, `*.stdin.jsonl` = argv and what was sent);
 `fixtures/claude/capture.py <scenario>` reproduces them.
 
+## S1–S5 (Rune, answered in M0)
+
+- **S1** Rune at rev `7f12372e` builds on macOS 27.3 with Rust 1.99.1 on the native Metal backend; no `RUNE_GPU_BACKEND` fallback was needed. Cold build of the app crate: 1m41s.
+- **S2** `App::headless_runtime` gives `setup` a no-op waker, but `rt.frame()` calls `poll`, so hub events pushed from another thread are drained by framing. Proven by `loom-app` `ui_smoke::a_typed_message_round_trips…`.
+- **S3** Kit `TextArea`: `Key::Text` types into the focused field, plain Enter calls `on_submit`, Shift+Enter inserts a newline.
+- **S4** `SplitView` + inspector + streaming `Markdown` + `ScrollSpec::stick_bottom()` compose once every column between the bounded root and the viewport has `min_h(0)`. `virtual_rows` is not used (plain keyed column).
+- **S5** `--script` against live processes was not attempted; dynamic flows are driven by `headless_runtime` tests (the plan's fallback). Scripts stay for fixture scenes.
+
 ## Protocol facts found on the way (not a numbered spike)
 
 - **The prompt channel needs `--permission-prompt-tool stdio`.** `--permission-prompts host` (the

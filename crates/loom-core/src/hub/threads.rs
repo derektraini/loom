@@ -187,6 +187,7 @@ impl Hub {
             limit_resets_at: None,
             run_seq: 0,
             pending_prompt: true,
+            allowed_tools: Vec::new(),
         };
         let _ = std::fs::create_dir_all(dir.join("outbox"));
         let _ = std::fs::create_dir_all(dir.join("reports"));
@@ -462,13 +463,15 @@ impl Hub {
             self.toast("That request is no longer open.");
             return;
         };
-        let Some(rule) = live.rules.remove(req) else {
+        let Some(tool) = live.rules.remove(req) else {
             self.toast("That request was already answered.");
             return;
         };
         let (decision, status) = match choice {
             PermChoice::AllowOnce => (Decision::AllowOnce, "allowed"),
-            PermChoice::AllowSession => (Decision::AllowSession { rule }, "allowed_session"),
+            // "Allow for this thread" allows the whole tool (the CLI's own suggestions are an exact
+            // command or a no-op), for this process; `allowed_tools` carries it across respawns.
+            PermChoice::AllowSession => (Decision::AllowSession { rule: Some(loom_engine::claude::allow_tool_rule(&tool)) }, "allowed_session"),
             PermChoice::Deny => (Decision::Deny { message: "The user denied this request.".into() }, "denied"),
         };
         let result = live.session.as_mut().map(|s| s.answer_permission(req, decision)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
@@ -477,6 +480,12 @@ impl Hub {
             Ok(()) => {
                 let req = req.to_owned();
                 self.tr_update(slug, tid, |i| i.kind == "permission" && i.id == req, |i| i.status = status.into());
+                if status == "allowed_session" {
+                    if let Some(t) = self.thread_mut(slug, tid).filter(|t| !t.allowed_tools.contains(&tool)) {
+                        t.allowed_tools.push(tool);
+                    }
+                    self.save_thread(slug, tid);
+                }
                 if !still_open {
                     self.set_state(slug, tid, &Ev::PermissionAnswered);
                 }
@@ -555,8 +564,30 @@ impl Hub {
                     i.text = clip(&excerpt, 400);
                 });
             }
-            AgentEvent::PermissionRequested { req, tool, input, description, session_rule } => {
-                live.rules.insert(req.clone(), session_rule);
+            AgentEvent::PermissionRequested { req, tool, input, description, .. } => {
+                // A worker cannot interview the user through a tool call: questions go in its report.
+                if tool == "AskUserQuestion" {
+                    if let Some(s) = live.session.as_mut() {
+                        let _ = s.answer_permission(&req, Decision::Deny { message: "Do not use AskUserQuestion here. End your turn with a loom-report whose status is needs_input and put the question in its question field.".into() });
+                    }
+                    return;
+                }
+                // Already allowed for this thread (possibly by an earlier process): answer without asking.
+                if p.threads.get(tid).is_some_and(|t| t.allowed_tools.contains(&tool)) {
+                    if let Some(s) = live.session.as_mut() {
+                        if s.answer_permission(&req, Decision::AllowSession { rule: Some(loom_engine::claude::allow_tool_rule(&tool)) }).is_ok() {
+                            let detail = tool_detail(&tool, &input);
+                            self.tr_push(slug, tid, "permission", String::new(), |i| {
+                                i.tool = tool;
+                                i.id = req;
+                                i.status = "allowed_session".into();
+                                i.detail = detail;
+                            });
+                            return;
+                        }
+                    }
+                }
+                live.rules.insert(req.clone(), tool.clone());
                 let detail = if description.trim().is_empty() { tool_detail(&tool, &input) } else { format!("{}\n{}", description.trim(), tool_detail(&tool, &input)) };
                 let tool_name = tool.clone();
                 self.tr_push(slug, tid, "permission", String::new(), |i| {

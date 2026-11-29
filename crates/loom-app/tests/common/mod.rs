@@ -54,6 +54,14 @@ pub fn click(rt: &mut Runtime<UiState>, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Scroll an element into view before clicking it (a click outside the window reaches nothing).
+pub fn reveal(rt: &mut Runtime<UiState>, key: &'static str) {
+    rt.update(move |_, tx| tx.scroll_into_view(key));
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 pub fn type_text(rt: &mut Runtime<UiState>, text: &str) {
     rt.key(KeyEvent { key: Key::Text(text.into()), mods: Mods::default() });
     rt.frame(1.0 / 60.0);
@@ -90,4 +98,81 @@ pub fn send_message(rt: &mut Runtime<UiState>, text: &str) {
     click(rt, "composer-input");
     type_text(rt, text);
     enter(rt);
+}
+
+// ---- fake-CLI backed app ---------------------------------------------------------------------
+
+pub struct Fake {
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub repo: PathBuf,
+    pub log: PathBuf,
+    pub scenario: PathBuf,
+}
+
+pub fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+impl Fake {
+    /// A temp home, a temp git repository and a fakeagent scenario.
+    pub fn new(tag: &str, rules: serde_json::Value) -> Fake {
+        let root = std::fs::canonicalize(temp_dir(tag)).unwrap();
+        let (home, repo, log, scenario) = (root.join("home"), root.join("demo"), root.join("fakelog"), root.join("scenario.json"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&log).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        std::fs::write(&scenario, serde_json::to_string_pretty(&serde_json::json!({ "rules": rules })).unwrap()).unwrap();
+        let store = loom_core::store::Store::new(&home);
+        let cfg = loom_core::model::Config { worktree_root: Some(root.join("worktrees").to_string_lossy().into_owned()), keep_awake: false, ..Default::default() };
+        store.save_config(&cfg).unwrap();
+        Fake { root, home, repo, log, scenario }
+    }
+
+    pub fn provider(&self) -> Arc<dyn Provider> {
+        let claude = Arc::new(loom_engine::claude::Claude::at(loom_fakeagent::bin_path()));
+        Arc::new(loom_engine::testing::WithEnv::new(claude, &[("FAKEAGENT_SCENARIO", &self.scenario.to_string_lossy()), ("FAKEAGENT_LOG", &self.log.to_string_lossy())]))
+    }
+
+    pub fn boot(&self) -> Runtime<UiState> {
+        boot(self.home.clone(), vec![self.provider()])
+    }
+}
+
+/// Create a project with one repository through the real dialog and the (scripted) folder picker.
+pub fn create_project_with_repo(rt: &mut Runtime<UiState>, name: &str, repo: &std::path::Path) {
+    click(rt, "sidebar-new");
+    pump_until(rt, 5.0, "new project dialog", |rt| has(rt, "np-name"));
+    click(rt, "np-name");
+    type_text(rt, name);
+    click(rt, "np-add-repo");
+    pump_until(rt, 5.0, "folder picker", |rt| rt.file_dialog().is_some());
+    rt.resolve_file_dialog(Some(repo.to_path_buf())).unwrap();
+    pump_until(rt, 5.0, "the repository row", |rt| has(rt, "np-repo:0"));
+    // Do not spend a turn on first-run exploration in tests.
+    if has(rt, "np-explore") {
+        click(rt, "np-explore");
+    }
+    click(rt, "np-create");
+    pump_until(rt, 10.0, "project opened", |rt| has(rt, "composer-input") && rt.state.current.is_some());
+}
+
+/// Is the element keyed `child` inside an element keyed `ancestor`?
+pub fn inside(rt: &Runtime<UiState>, ancestor: &str, child: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(child) && e.path.split('/').any(|seg| seg == ancestor))
+}
+
+pub fn coord(contains: &str, say: &str, actions: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"when": {"role": "coordinator", "event_contains": contains}, "envelope": {"say": say, "actions": actions}})
+}
+
+pub fn quiet_reports() -> serde_json::Value {
+    serde_json::json!({"when": {"role": "coordinator", "event": "thread_reports"}, "envelope": {"say": "", "actions": []}})
 }

@@ -1,7 +1,8 @@
 //! `loomctl`: drive Loom without a window.
 //!
 //! One module per subcommand under `cmd/`; add a command by adding a module and a line to
-//! [`COMMANDS`]. For now these are engine-level commands (no hub).
+//! [`COMMANDS`]. `doctor`, `oneshot` and `session` are engine-level; `status` reads the store;
+//! `smoke` drives the real hub against the real CLI.
 
 mod args;
 mod cmd;
@@ -12,6 +13,8 @@ type Run = fn(&mut args::Args) -> anyhow::Result<i32>;
 const COMMANDS: &[(&str, &str, Run)] = &[
     ("doctor", "probe the claude and pi CLIs            [--json]", cmd::doctor::run),
     ("oneshot", "run one stateless turn                  [--model m] [--effort e] [--schema file] [--system file] [--tools a,b] [--cwd dir] [--max-budget-usd x] [--timeout secs] \"<prompt>\"", cmd::oneshot::run),
+    ("status", "projects and threads on disk            [--home dir] [--json]", cmd::status::run),
+    ("smoke", "real-CLI product checks R2-R9 via the hub [--home dir] [--repo dir] <r2|r3|r4|r5|r6|r7|r8a|r8b|r9>", cmd::smoke::run),
     ("session", "drive a long-lived session from stdin   [--session-id id] [--resume] [--model m] [--effort e] [--permission-mode x] [--cwd dir] [--brief file] [--add-dir d] [--max-budget-usd x] [--auto-allow]", cmd::session::run),
 ];
 

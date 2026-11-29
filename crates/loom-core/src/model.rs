@@ -244,6 +244,10 @@ pub struct ThreadMeta {
     /// The first prompt has not been delivered yet (thread is queued or being prepared).
     #[serde(default)]
     pub pending_prompt: bool,
+    /// Tools the user allowed "for this thread". Provider session rules die with the process,
+    /// so the hub remembers the choice and answers matching prompts itself after a respawn.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
 }
 
 /// One row of `conversation.jsonl`.

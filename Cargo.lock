@@ -1645,6 +1645,7 @@ dependencies = [
  "anyhow",
  "loom-core",
  "loom-engine",
+ "loom-fakeagent",
  "rune",
  "rune-kit",
  "rune-notify",
@@ -1659,6 +1660,7 @@ dependencies = [
  "anyhow",
  "libc",
  "loom-engine",
+ "loom-fakeagent",
  "serde",
  "serde_json",
  "sha2",
@@ -1688,6 +1690,7 @@ name = "loomctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "loom-core",
  "loom-engine",
  "loom-fakeagent",
  "serde",

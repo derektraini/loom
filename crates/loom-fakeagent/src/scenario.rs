@@ -62,6 +62,12 @@ pub fn matches(when: &Value, ctx: &Ctx) -> bool {
         "role" => want.as_str() == Some(ctx.role),
         "event" => want.as_str() == ctx.event.as_deref(),
         "contains" => strings(want).iter().all(|s| ctx.text.contains(s)),
+        // Only the body of the last `<event>`: a coordinator prompt also carries the recent
+        // conversation, so `contains` would match earlier messages too.
+        "event_contains" => {
+            let body = last_event_body(ctx.text);
+            strings(want).iter().all(|s| body.contains(&**s))
+        }
         "not_contains" => !strings(want).iter().any(|s| ctx.text.contains(s)),
         "turn" => want.as_u64() == Some(ctx.turn),
         "thread" => want.as_str() == ctx.thread.as_deref(),
@@ -69,6 +75,14 @@ pub fn matches(when: &Value, ctx: &Ctx) -> bool {
         // An unknown condition never matches, so a typo cannot turn a rule into a catch-all.
         _ => false,
     })
+}
+
+/// Text between the last `<event ...>` tag and its `</event>` (the whole text when there is none).
+pub fn last_event_body(text: &str) -> &str {
+    let Some(start) = text.rfind("<event ") else { return text };
+    let rest = &text[start..];
+    let rest = &rest[rest.find('>').map(|i| i + 1).unwrap_or(0)..];
+    &rest[..rest.find("</event>").unwrap_or(rest.len())]
 }
 
 /// `type` of the last `<event type="...">` tag.
@@ -90,6 +104,16 @@ mod tests {
 
     fn ctx<'a>(role: &'a str, text: &'a str, turn: u64) -> Ctx<'a> {
         Ctx { role, event: last_event_type(text), text, turn, thread: Some("t-0001".into()), attempt: 1 }
+    }
+
+    #[test]
+    fn event_contains_ignores_the_history_before_the_event() {
+        let p = "<recent_conversation>\nuser: fix the flaky login\n</recent_conversation>\n<event type=\"user_message\">\nalso add a test\n</event>\n";
+        assert_eq!(last_event_body(p).trim(), "also add a test");
+        assert!(matches(&json!({"event_contains": "also add"}), &ctx("coordinator", p, 1)));
+        assert!(!matches(&json!({"event_contains": "flaky login"}), &ctx("coordinator", p, 1)));
+        assert!(matches(&json!({"contains": "flaky login"}), &ctx("coordinator", p, 1)));
+        assert_eq!(last_event_body("no tags"), "no tags");
     }
 
     #[test]

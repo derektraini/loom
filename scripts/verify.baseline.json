@@ -3,5 +3,11 @@
  "M0.build",
  "M0.docs",
  "M0.scenes-build",
- "M0.snap"
+ "M0.snap",
+ "M1.engine",
+ "M1.fakeagent",
+ "M1.loomctl",
+ "M1.real.R1",
+ "M1.real.engine",
+ "M1.resolve"
 ]

@@ -48,6 +48,81 @@ CHECKS = [
     ("M0.snap", 0, "infra", "Headless snapshot renders and the tree carries the composer", "scene", "conversation"),
     ("M0.bridge", 0, "F2", "A typed message round-trips UI -> hub thread -> bridge queue -> view", "test", "-p loom-app --test ui_smoke a_typed_message_round_trips"),
     ("M0.scenes-build", 0, "infra", "Every fixture scene builds and names its controls", "test", "-p loom-app --test ui_smoke every_scene_builds"),
+
+    ("M1.engine", 1, "F3", "Engine: JSONL framing, process groups, claude adapter on captured fixtures and through fakeagent", "test", "-p loom-engine"),
+    ("M1.resolve", 1, "A3", "Executable resolution survives a minimal (Finder-like) PATH", "test", "-p loom-engine --lib resolve"),
+    ("M1.fakeagent", 1, "infra", "fakeagent speaks the claude stream-json protocol deterministically", "test", "-p loom-fakeagent"),
+    ("M1.loomctl", 1, "infra", "loomctl doctor / oneshot / session end to end against fakeagent", "test", "-p loomctl"),
+    ("M1.real.R1", 1, "A3", "REAL: doctor finds claude, version >= 2.1.280, signed in; pi reported without failing", "real", "r1"),
+    ("M1.real.engine", 1, "F3", "REAL: engine smoke (deltas, usage, schema, permission, interrupt, resume) through loomctl", "realcmd", "scripts/smoke_engine.sh"),
+
+    ("M2.core-unit", 2, "infra", "Core unit tests (store, envelope, prompt, report, FSM, memory, usage, git, library, cron)", "test", "-p loom-core --lib"),
+    ("M2.answer-in-place", 2, "F2", "A quick question is answered in place: no thread, isolated structured coordinator turn, usage row", "test", "-p loom-core --test hub_routing a_quick_question"),
+    ("M2.ui-chat", 2, "F1", "UI: new project -> ask -> streamed reply; conversation survives quit and relaunch", "test", "-p loom-app --test ui_flows a_new_project_answers"),
+    ("M2.envelope-fallback", 2, "A4", "A failed envelope is repaired once, then the manual chooser appears with the text intact", "test", "-p loom-core --test hub_routing an_unusable_reply"),
+    ("M2.is-error", 2, "A2", "is_error beats subtype=success; a fenced JSON reply still parses", "test", "-p loom-core --test hub_routing is_error_beats"),
+    ("M2.scene.empty", 2, "F1", "Scene: empty state", "scene", "empty"),
+    ("M2.scene.new-project", 2, "F1", "Scene: New project dialog with the hosted-inference disclosure", "scene", "new-project"),
+    ("M2.scene.conversation", 2, "F2", "Scene: conversation with thread cards", "scene", "conversation"),
+    ("M2.real.R2", 2, "F2", "REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens", "real", "r2"),
+
+    ("M3.new-thread", 3, "F3", "New work becomes a thread with its own worktree and branch; the report returns to the coordinator", "test", "-p loom-core --test hub_routing new_work_becomes"),
+    ("M3.follow-up", 3, "F2", "A follow-up reuses the thread and resumes the same native session; cost is a per-turn delta", "test", "-p loom-core --test hub_routing a_follow_up_goes"),
+    ("M3.thread-composer", 3, "F3", "The thread composer bypasses the coordinator", "test", "-p loom-core --test hub_routing the_thread_composer"),
+    ("M3.invalid-actions", 3, "A1", "Invalid actions (unknown repo, unknown thread, unknown type, cap above ceiling) become notes", "test", "-p loom-core --test hub_routing invalid_actions"),
+    ("M3.idempotency", 3, "A1", "An action key already in the dispatch ledger is never executed again", "test", "-p loom-core --test hub_routing the_same_action"),
+    ("M3.report-guard", 3, "A1", "A thread report cannot start threads by itself (downgraded to suggestions)", "test", "-p loom-core --test hub_routing a_thread_report_can_never"),
+    ("M3.permission", 3, "F3", "Permission prompt parks the thread; allow / deny / allow-for-thread (survives respawn)", "test", "-p loom-core --test hub_lifecycle permission"),
+    ("M3.stop", 3, "F3", "Stop interrupts the turn; the next message resumes the same session", "test", "-p loom-core --test hub_lifecycle stop_interrupts"),
+    ("M3.ui-thread", 3, "F3", "UI: message -> thread card -> open thread -> allow permission -> ready for review -> direct follow-up -> review -> merge", "test", "-p loom-app --test ui_flows work_is_routed"),
+    ("M3.real.R3", 3, "F3", "REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review", "real", "r3"),
+    ("M3.real.R4", 3, "F2", "REAL: follow-up routed with send_to_thread to the same native session", "real", "r4"),
+    ("M3.real.R6", 3, "F3", "REAL: manual mode permission request -> allow -> file exists", "real", "r6"),
+    ("M3.real.R7", 3, "F3", "REAL: interrupt within 5 s; next message resumes the same session", "real", "r7"),
+
+    ("M4.fsm", 4, "F4", "Thread state machine table (six groups)", "test", "-p loom-core --lib thread_fsm"),
+    ("M4.cap", 4, "A1", "Three tasks -> three threads; the hard ceiling of 2 queues the third until a slot frees", "test", "-p loom-core --test hub_routing several_tasks"),
+    ("M4.suggestions", 4, "F2", "require_go_ahead -> suggestion cards -> Start all (each item starts once)", "test", "-p loom-core --test hub_routing require_go_ahead"),
+    ("M4.ui-suggestions", 4, "F2", "UI: suggestion card starts threads and they land in their Overview group", "test", "-p loom-app --test ui_flows suggestions_start"),
+    ("M4.crash", 4, "A1", "A worker crash mid-turn parks the thread with the error and frees its slot", "test", "-p loom-core --test hub_lifecycle a_worker_crash"),
+    ("M4.quit-recovery", 4, "A1", "Quitting mid-turn: worker killed, thread Idle, nothing replayed, resumable", "test", "-p loom-core --test hub_lifecycle quitting_mid_turn"),
+    ("M4.uncertain-dispatch", 4, "A1", "An unconfirmed dispatch is reported after a crash and never retried", "test", "-p loom-core --test hub_lifecycle an_unconfirmed_dispatch"),
+    ("M4.resolve", 4, "F4", "Resolve, reopen, 7-day idle sweep, message reopens a resolved thread", "test", "-p loom-core --test hub_lifecycle resolve_reopen"),
+    ("M4.needs-input", 4, "F4", "needs_input parks the thread with its question and notifies", "test", "-p loom-core --test hub_lifecycle needs_input"),
+    ("M4.scene.overview-groups", 4, "F4", "Scene: Overview with all six groups", "scene", "overview-groups"),
+    ("M4.scene.suggestions", 4, "F2", "Scene: suggestion and proposal cards", "scene", "suggestions"),
+    ("M4.scene.thread-open", 4, "F3", "Scene: thread open in the Overview pane", "scene", "thread-open"),
+    ("M4.scene.permission", 4, "F3", "Scene: permission card", "scene", "permission"),
+    ("M4.real.R8", 4, "A1", "REAL: kill mid-turn, restart -> thread Idle, orphan reaped, resume works", "real", "r8"),
+    ("M4.real.R9", 4, "F3", "REAL: two threads on one repository -> distinct worktrees and branches, no cross-talk", "real", "r9"),
+
+    ("M5.memory-unit", 5, "F5", "Memory writer: sections, index, history, undo, tombstones, safe file names", "test", "-p loom-core --lib memory"),
+    ("M5.memory-flow", 5, "F5", "Memory: three inlets, curation, brief injection, memory_update, forget, undo, off switch", "test", "-p loom-core --test hub_lifecycle memory_three_inlets"),
+    ("M5.instructions", 5, "F5", "Instruction proposals need a click; the 16,000 limit holds in the store", "test", "-p loom-core --test hub_lifecycle instructions_proposals"),
+    ("M5.ui-settings", 5, "F5", "UI: instructions editor (save, limit blocks Save, discard), every Settings tab, Pause", "test", "-p loom-app --test ui_flows instructions_past"),
+    ("M5.scene.settings-general", 5, "F7", "Scene: Settings > General", "scene", "settings-general"),
+    ("M5.scene.settings-memory", 5, "F5", "Scene: Settings > Memory", "scene", "settings-memory"),
+    ("M5.real.R5", 5, "F5", "REAL: 'remember the release moved to Friday' -> memory file + index; next thread's brief has it", "real", "r5"),
+
+    ("M6.library-unit", 6, "F6", "Library: copy, skip hidden/dependency dirs, clashes, outbox escapes refused", "test", "-p loom-core --lib library"),
+    ("M6.library-flow", 6, "F6", "Deliverables flow from the outbox into the library; clashes are reported", "test", "-p loom-core --test hub_lifecycle deliverables_flow"),
+    ("M6.ui-context", 6, "F6", "UI: add a file through the picker; a name clash asks before replacing", "test", "-p loom-app --test ui_flows a_file_is_added"),
+    ("M6.git-unit", 6, "F3", "Git: pinned-base worktrees, review diff incl. untracked, guarded merge, conflict abort", "test", "-p loom-core --lib git"),
+    ("M6.merge", 6, "F4", "Review + local merge: clean merge resolves; conflict aborts and leaves base untouched", "test", "-p loom-core --test hub_lifecycle merge_lands"),
+    ("M6.scene.context", 6, "F6", "Scene: Context tab", "scene", "context"),
+    ("M6.scene.review", 6, "F4", "Scene: Review page with diff", "scene", "review"),
+
+    ("M7.usage-unit", 7, "A2", "Usage: cumulative cost becomes per-turn deltas against a checkpoint", "test", "-p loom-core --lib usage"),
+    ("M7.limit", 7, "F8", "Usage limit: thread waits, then continues once at the reported reset (fake clock)", "test", "-p loom-core --test hub_lifecycle a_usage_limit"),
+    ("M7.pause", 7, "F9", "Pause kills workers and refuses messages; resume does not replay", "test", "-p loom-core --test hub_lifecycle pause_stops"),
+    ("M7.archive-delete", 7, "F9", "Archive / unarchive / delete keep branches and write a recovery manifest", "test", "-p loom-core --test hub_lifecycle archive_unarchive"),
+    ("M7.restart-claude", 7, "F9", "Restart Claude fences out the stuck turn; a hanging turn times out, retries once, degrades", "test", "-p loom-core --test hub_routing restart_claude a_hanging_coordinator"),
+    ("M7.keep-awake", 7, "F9", "caffeinate is held only while a thread works", "test", "-p loom-core --test hub_lifecycle a_keep_awake"),
+    ("M7.scene.settings-usage", 7, "F8", "Scene: Settings > Usage", "scene", "settings-usage"),
+    ("M7.scene.settings-advanced", 7, "F9", "Scene: Settings > Advanced", "scene", "settings-advanced"),
+    ("M7.scene.paused", 7, "F9", "Scene: paused banner", "scene", "paused"),
+    ("M7.scene.cli-missing", 7, "A3", "Scene: CLI-missing banner", "scene", "cli-missing"),
+    ("M7.scene.route-choice", 7, "A4", "Scene: manual routing chooser with the stuck banner", "scene", "route-choice"),
 ]
 
 # Keys each scene must contain (flat, stable; see docs/keys.md).
@@ -149,7 +224,12 @@ def scene_check(name, outdir, log):
 
 
 def test_check(args, log):
-    code, out = run(f"cargo test {args}", log)
+    # `-p pkg --test bin filter1 filter2`: cargo takes one filter before `--`, the rest after it.
+    parts = args.split()
+    filt = [p for i, p in enumerate(parts) if not p.startswith("-") and (i == 0 or parts[i - 1] not in ("-p", "--test"))]
+    base = [p for p in parts if p not in filt]
+    cmd = "cargo test " + " ".join(base) + ((" -- " + " ".join(filt)) if filt else "")
+    code, out = run(cmd, log)
     ran = sum(int(n) for n in re.findall(r"test result: \w+\. (\d+) passed", out))
     failed = sum(int(n) for n in re.findall(r"(\d+) failed", out))
     if code == 0 and ran > 0 and failed == 0:
@@ -199,8 +279,21 @@ def main():
             status, detail = test_check(arg, log)
         elif kind == "scene":
             status, detail = scene_check(arg, outdir, log)
+        elif kind in ("real", "realcmd") and ms < upto and want != "all":
+            # Real-CLI checks spend plan usage: a milestone run executes only its own and carries
+            # earlier milestones' verdicts forward from their evidence. `all` reruns every one.
+            prev = ROOT / "evidence" / f"m{ms}" / "verify.json"
+            r = json.loads(prev.read_text())["results"].get(cid) if prev.exists() else None
+            status, detail = (r["status"], f"carried from the m{ms} run: {r['detail']}") if r else ("DEFERRED", f"no m{ms} evidence to carry")
         elif kind == "real":
             status, detail = real_check(arg, log)
+        elif kind == "realcmd":
+            if not REAL:
+                status, detail = "DEFERRED", "real-CLI check not run in this pass (set LOOM_REAL=1; it spends plan usage)"
+            else:
+                code, out = run(arg, log, timeout=900, env={"LOOM_REAL": "1"})
+                fails = [l.strip() for l in out.splitlines() if "FAIL" in l]
+                status, detail = ("PASS", (out.strip().splitlines() or ["ok"])[-1][:200]) if code == 0 and not fails else ("FAIL", (fails[0] if fails else f"exit {code}")[:300])
         else:
             status, detail = "FAIL", f"unknown check kind {kind}"
         regression = status == "FAIL" and cid in baseline

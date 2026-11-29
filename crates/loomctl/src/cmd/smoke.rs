@@ -1,0 +1,363 @@
+//! `loomctl smoke <check>`: the real-CLI product checks from the plan (R2–R9), driven through
+//! the real hub against the user's signed-in `claude`. Coordinator and threads run on `haiku` at
+//! low effort with a per-call budget, in a throwaway home and repository.
+//!
+//! The last line is the verdict `scripts/verify.py` reads: `PASS …`, `FAIL …` or `BLOCKED …`.
+
+use crate::args::Args;
+use loom_core::hub::{self, Command, HubHandle, HubOptions, PermChoice, ProjectPatch, UiEvent};
+use loom_core::model::*;
+use loom_core::store::Store;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+struct S {
+    store: Store,
+    repo: PathBuf,
+    hub: HubHandle,
+    rx: Receiver<UiEvent>,
+    events: Vec<UiEvent>,
+    slug: String,
+}
+
+type Check = Result<String, String>;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+impl S {
+    fn boot(home: &Path, repo: &Path, fresh: bool) -> anyhow::Result<S> {
+        if fresh {
+            let _ = std::fs::remove_dir_all(home);
+            let _ = std::fs::remove_dir_all(repo);
+            // Worktrees of an earlier run live beside the home.
+            let _ = std::fs::remove_dir_all(home.with_extension("worktrees"));
+            std::fs::create_dir_all(repo)?;
+            git(repo, &["init", "-q", "-b", "main"]);
+            git(repo, &["config", "user.name", "Loom smoke"]);
+            git(repo, &["config", "user.email", "smoke@example.invalid"]);
+            std::fs::write(repo.join("README.md"), "# demo\n\nA throwaway repository for Loom's smoke test.\n")?;
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        let store = Store::new(home);
+        if fresh {
+            let mut cfg = Config { worktree_root: Some(home.with_extension("worktrees").to_string_lossy().into_owned()), max_budget_usd: Some(0.25), ..Config::default() };
+            cfg.default_coordinator = AgentChoice { provider: "claude".into(), model: "haiku".into(), effort: "low".into() };
+            cfg.default_threads = AgentChoice { provider: "claude".into(), model: "haiku".into(), effort: "low".into() };
+            store.save_config(&cfg)?;
+        }
+        let (sink, rx) = hub::channel_sink();
+        let hub = hub::spawn(HubOptions::new(home, sink));
+        let mut s = S { store, repo: repo.to_path_buf(), hub, rx, events: Vec::new(), slug: "smoke".into() };
+        if fresh {
+            s.hub.send(Command::CreateProject { name: "Smoke".into(), goal: "Exercise Loom end to end in a throwaway repository.".into(), repos: vec![repo.to_path_buf()], files: vec![], explore: false });
+            s.wait("project created", 20, |s| s.store.load_project("smoke").is_ok()).map_err(|e| anyhow::anyhow!(e))?;
+        } else {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Ok(s)
+    }
+
+    fn wait(&mut self, what: &str, secs: u64, pred: impl Fn(&S) -> bool) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            while let Ok(ev) = self.rx.try_recv() {
+                self.events.push(ev);
+            }
+            if pred(self) {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("timed out after {secs}s waiting for {what}; {}", self.dump()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn dump(&self) -> String {
+        let threads: Vec<String> = self.threads().iter().map(|t| format!("{} {:?} [{}] turns={}", t.id, t.state, t.reason, t.turns)).collect();
+        let conv: Vec<String> = self.conv().iter().rev().take(6).rev().map(|e| format!("{}:{}", e.kind, clip(&e.text.replace('\n', " "), 100))).collect();
+        format!("threads: [{}] conversation tail: [{}]", threads.join("; "), conv.join(" | "))
+    }
+
+    fn send(&self, text: &str) {
+        self.hub.send(Command::SendUser { slug: self.slug.clone(), text: text.into() });
+    }
+    fn threads(&self) -> Vec<ThreadMeta> {
+        self.store.list_threads(&self.slug)
+    }
+    fn thread(&self, tid: &str) -> Option<ThreadMeta> {
+        self.store.load_thread(&self.slug, tid).ok()
+    }
+    fn conv(&self) -> Vec<ConvEntry> {
+        self.store.conversation(&self.slug)
+    }
+    fn replied(&self, after: usize) -> bool {
+        self.conv().iter().skip(after).any(|e| matches!(e.kind.as_str(), "coordinator" | "thread_card" | "route_choice" | "suggestions"))
+    }
+    /// A routing failure is reported as such, not papered over.
+    fn route_failed(&self) -> Option<String> {
+        self.conv().iter().find(|e| e.kind == "route_choice").map(|e| format!("the coordinator's envelope failed and the manual chooser was shown for: {}", clip(&e.text, 80)))
+    }
+    fn settled(&self, tid: &str) -> bool {
+        self.thread(tid).is_some_and(|t| t.turns >= 1 && !matches!(t.state, ThreadState::Working | ThreadState::Queued))
+    }
+}
+
+fn r2(s: &mut S) -> Check {
+    s.send("What is 2+2? Answer with just the number.");
+    s.wait("an answer", 150, |s| s.replied(1))?;
+    if let Some(f) = s.route_failed() {
+        return Err(f);
+    }
+    let conv = s.conv();
+    let answer = conv.iter().find(|e| e.kind == "coordinator").map(|e| e.text.clone()).ok_or("no coordinator reply")?;
+    if !answer.contains('4') {
+        return Err(format!("the answer did not contain 4: {answer:?}"));
+    }
+    if !s.threads().is_empty() {
+        return Err(format!("a quick question started {} thread(s)", s.threads().len()));
+    }
+    s.wait("a usage row", 10, |s| !s.store.usage("smoke").is_empty())?;
+    let u = &s.store.usage("smoke")[0];
+    if u.input + u.output + u.cache_read + u.cache_write == 0 {
+        return Err("the usage row has zero tokens".into());
+    }
+    Ok(format!("answered in place ({:?}), 0 threads, {} in / {} out tokens, cost {:?}", clip(&answer, 40), u.input, u.output, u.cost_usd))
+}
+
+fn r3(s: &mut S) -> Check {
+    s.send("Create a file named hello.txt containing exactly the text hi in the demo repository and commit it.");
+    s.wait("a thread", 180, |s| !s.threads().is_empty() || s.route_failed().is_some())?;
+    if let Some(f) = s.route_failed() {
+        return Err(f);
+    }
+    s.wait("the thread to finish its turn", 420, |s| s.settled("t-0001"))?;
+    let t = s.thread("t-0001").ok_or("no t-0001")?;
+    if s.threads().len() != 1 {
+        return Err(format!("expected one thread, found {}", s.threads().len()));
+    }
+    let wt = PathBuf::from(&t.cwd);
+    let branch = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let committed = git(&wt, &["show", "HEAD:hello.txt"]);
+    if !branch.starts_with("loom/smoke/t-0001") {
+        return Err(format!("the worktree is on {branch:?}"));
+    }
+    if committed.trim() != "hi" {
+        return Err(format!("hello.txt is not committed with `hi` on the branch (got {committed:?}); state {:?} reason {:?}", t.state, t.reason));
+    }
+    if s.repo.join("hello.txt").exists() {
+        return Err("hello.txt leaked into the main checkout".into());
+    }
+    if t.state != ThreadState::ReadyForReview {
+        return Err(format!("state is {:?} ({}), expected ReadyForReview", t.state, t.reason));
+    }
+    Ok(format!("one thread on {branch}, commit has hello.txt=hi, state Ready for review, report: {:?}", clip(&t.last_report, 80)))
+}
+
+fn r4(s: &mut S) -> Check {
+    let Some(before) = s.thread("t-0001") else { return Err("BLOCKED r3 has not produced t-0001 in this home".into()) };
+    let n = s.conv().len();
+    s.send("In that same hello.txt thread: also add a second file named bye.txt containing bye, and commit it.");
+    s.wait("the follow-up turn", 420, |s| s.thread("t-0001").is_some_and(|t| t.turns > before.turns && !matches!(t.state, ThreadState::Working | ThreadState::Queued)) || s.threads().len() > 1 || s.route_failed().is_some())?;
+    if let Some(f) = s.route_failed() {
+        return Err(f);
+    }
+    if s.threads().len() != 1 {
+        return Err(format!("the follow-up started a new thread instead of reusing t-0001 ({} threads); {}", s.threads().len(), s.dump()));
+    }
+    let t = s.thread("t-0001").unwrap();
+    if t.native_session_id != before.native_session_id {
+        return Err("the native session id changed".into());
+    }
+    let wt = PathBuf::from(&t.cwd);
+    if git(&wt, &["show", "HEAD:bye.txt"]).trim() != "bye" {
+        return Err(format!("bye.txt was not committed; state {:?} {}", t.state, t.reason));
+    }
+    let _ = n;
+    Ok(format!("send_to_thread reused t-0001, same native session {}, turns {} -> {}, bye.txt committed", &t.native_session_id[..8], before.turns, t.turns))
+}
+
+fn r5(s: &mut S) -> Check {
+    s.send("Remember that the release moved to Friday.");
+    let mem = loom_core::memory::Memory::new(s.store.memory_dir("smoke"));
+    s.wait("the memory entry", 150, |_| mem.index().to_lowercase().contains("friday"))?;
+    let file = mem.files().into_iter().find(|f| mem.read(f).to_lowercase().contains("friday")).ok_or("no topic file mentions Friday")?;
+    s.send("Start a research thread titled Release note that writes one sentence about the release day into its outbox as release.md.");
+    s.wait("a thread", 180, |s| !s.threads().is_empty() || s.route_failed().is_some())?;
+    if let Some(f) = s.route_failed() {
+        return Err(f);
+    }
+    let tid = s.threads()[0].id.clone();
+    let brief_path = s.store.thread_dir("smoke", &tid).join("brief.md");
+    s.wait("the thread's brief", 120, |_| brief_path.exists())?;
+    let brief = std::fs::read_to_string(&brief_path).unwrap_or_default();
+    if !brief.to_lowercase().contains("friday") {
+        return Err("the new thread's brief does not contain the remembered fact".into());
+    }
+    let _ = s.wait("the thread to finish", 300, |s| s.settled(&tid));
+    Ok(format!("remembered in {file} with an index line; new thread {tid}'s brief contains it"))
+}
+
+fn r6(s: &mut S) -> Check {
+    s.hub.send(Command::UpdateProject { slug: "smoke".into(), patch: ProjectPatch { permission_mode: Some("manual".into()), ..ProjectPatch::default() } });
+    s.wait("manual mode", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.permission_mode == "manual"))?;
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Write a file".into(), prompt: "Use the Write tool to create a file named perm.txt containing ok in the current directory. Do not use Bash.".into(), repo: Some("demo".into()) });
+    let open = |s: &S| s.store.transcript("smoke", "t-0001").into_iter().find(|i| i.kind == "permission" && i.status == "open").map(|i| (i.id, i.tool));
+    s.wait("a permission request", 240, |s| open(s).is_some() || s.settled("t-0001"))?;
+    let Some((req, tool)) = open(s) else { return Err(format!("the turn ended without asking for permission; {}", s.dump())) };
+    let t = s.thread("t-0001").unwrap();
+    if t.state != ThreadState::WaitingOnYou {
+        return Err(format!("state is {:?} while a permission is open", t.state));
+    }
+    let wt = PathBuf::from(&t.cwd);
+    if wt.join("perm.txt").exists() {
+        return Err("the file exists before the permission was answered".into());
+    }
+    s.hub.send(Command::AnswerPermission { slug: "smoke".into(), tid: "t-0001".into(), req, choice: PermChoice::AllowOnce });
+    // Later prompts in the same turn (a commit, say) are allowed too so the turn can finish.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline && !s.settled("t-0001") {
+        let _ = s.wait("progress", 2, |s| open(s).is_some() || s.settled("t-0001"));
+        if let Some((req, _)) = open(s) {
+            s.hub.send(Command::AnswerPermission { slug: "smoke".into(), tid: "t-0001".into(), req, choice: PermChoice::AllowOnce });
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    if !wt.join("perm.txt").exists() {
+        return Err(format!("perm.txt does not exist after allowing; {}", s.dump()));
+    }
+    Ok(format!("{tool} asked through the prompt channel, thread went Waiting on you, allow -> perm.txt written"))
+}
+
+fn long_running(s: &mut S) -> Result<(), String> {
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Long task".into(), prompt: "Run the shell command `sleep 90` with the Bash tool, then reply DONE.".into(), repo: Some("demo".into()) });
+    s.wait("the thread working on its tool call", 180, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working && t.started) && s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "tool" && i.status == "running"))
+}
+
+fn r7(s: &mut S) -> Check {
+    long_running(s)?;
+    let sid = s.thread("t-0001").unwrap().native_session_id;
+    let t0 = Instant::now();
+    s.hub.send(Command::StopThread { slug: "smoke".into(), tid: "t-0001".into() });
+    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    let took = t0.elapsed().as_secs_f64();
+    if took > 5.0 {
+        return Err(format!("the interrupt took {took:.1}s"));
+    }
+    let turns = s.thread("t-0001").unwrap().turns;
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not run anything. Reply with the single word RESUMED.".into() });
+    s.wait("the next turn", 240, |s| s.thread("t-0001").is_some_and(|t| t.turns > turns && t.state != ThreadState::Working))?;
+    let t = s.thread("t-0001").unwrap();
+    if t.native_session_id != sid {
+        return Err("the session id changed after the interrupt".into());
+    }
+    let said = s.store.transcript("smoke", "t-0001").iter().rev().find(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).unwrap_or_default();
+    Ok(format!("interrupted in {took:.2}s -> Idle; next message resumed session {} (reply {:?})", &sid[..8], clip(&said, 40)))
+}
+
+fn r8a(s: &mut S) -> Check {
+    long_running(s)?;
+    // Die like a crash: no shutdown, the worker is left running for the next launch to find.
+    println!("PASS thread t-0001 is Working; exiting abruptly to simulate a kill");
+    std::process::exit(0);
+}
+
+fn r8b(s: &mut S) -> Check {
+    let Some(t) = s.thread("t-0001") else { return Err("BLOCKED r8a has not run in this home".into()) };
+    s.wait("recovery", 20, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    let children = std::fs::read_to_string(s.store.run_dir().join("children.json")).unwrap_or_default();
+    if children.contains("\"pgid\"") {
+        return Err(format!("stale children are still registered: {children}"));
+    }
+    let asleep = std::process::Command::new("pgrep").args(["-f", "sleep 90"]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
+    let turns = t.turns;
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not run anything. Reply with the single word BACK.".into() });
+    s.wait("the resumed turn", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
+    let now = s.thread("t-0001").unwrap();
+    if now.native_session_id != t.native_session_id {
+        return Err("the session id changed across the restart".into());
+    }
+    let reason = now.reason.clone();
+    let _ = reason;
+    let recovered = s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "system" && i.text.contains("Nothing was re-sent"));
+    if !recovered {
+        return Err("the transcript has no recovery note".into());
+    }
+    Ok(format!("after a kill mid-turn the thread came back Idle with a \"nothing was re-sent\" note{}{}, and a message resumed the same session", "",  if asleep { "; a `sleep 90` from the tool call was still visible to pgrep" } else { "; the orphaned worker group was reaped" }))
+}
+
+fn r9(s: &mut S) -> Check {
+    s.send("Two separate tasks for the demo repository, one thread each: (1) create a.txt containing A and commit it; (2) create b.txt containing B and commit it.");
+    s.wait("two threads", 180, |s| s.threads().len() >= 2 || s.route_failed().is_some())?;
+    if let Some(f) = s.route_failed() {
+        return Err(f);
+    }
+    s.wait("both threads to finish", 600, |s| s.threads().iter().all(|t| t.turns >= 1 && !matches!(t.state, ThreadState::Working | ThreadState::Queued)))?;
+    let ts = s.threads();
+    if ts.len() != 2 {
+        return Err(format!("expected two threads, found {}", ts.len()));
+    }
+    let (a, b) = (&ts[0], &ts[1]);
+    if a.cwd == b.cwd || a.branch == b.branch {
+        return Err("the threads share a worktree or branch".into());
+    }
+    let files = |t: &ThreadMeta| git(Path::new(&t.cwd), &["ls-tree", "--name-only", "HEAD"]);
+    let (fa, fb) = (files(a), files(b));
+    let ok = (fa.contains("a.txt") && fb.contains("b.txt") && !fa.contains("b.txt") && !fb.contains("a.txt")) || (fa.contains("b.txt") && fb.contains("a.txt") && !fa.contains("a.txt") && !fb.contains("b.txt"));
+    if !ok {
+        return Err(format!("cross-talk or missing commits: {} has [{}], {} has [{}]", a.id, fa.replace('\n', " "), b.id, fb.replace('\n', " ")));
+    }
+    Ok(format!("two threads, distinct worktrees and branches ({} / {}), each with only its own file", a.branch.clone().unwrap_or_default(), b.branch.clone().unwrap_or_default()))
+}
+
+pub fn run(args: &mut Args) -> anyhow::Result<i32> {
+    let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
+    let home = args.opt("--home")?.map(PathBuf::from);
+    let repo = args.opt("--repo")?.map(PathBuf::from);
+    let rest = std::mem::replace(args, Args::new(Vec::new())).positionals()?;
+    let id = rest.first().cloned().unwrap_or_default();
+    // r4 continues r3's home; r8b continues r8a's. Every other check starts fresh.
+    let (group, fresh) = match id.as_str() {
+        "r4" => ("r3", false),
+        "r8b" => ("r8a", false),
+        other => (other, true),
+    };
+    let home = home.unwrap_or_else(|| base.join(format!("{group}/home")));
+    let repo = repo.unwrap_or_else(|| base.join(format!("{group}/demo")));
+    if !fresh && !home.join("projects/smoke/project.json").exists() {
+        println!("BLOCKED {group} has not run (no project in {})", home.display());
+        return Ok(0);
+    }
+    let mut s = S::boot(&home, &repo, fresh)?;
+    let result = match id.as_str() {
+        "r2" => r2(&mut s),
+        "r3" => r3(&mut s),
+        "r4" => r4(&mut s),
+        "r5" => r5(&mut s),
+        "r6" => r6(&mut s),
+        "r7" => r7(&mut s),
+        "r8a" => r8a(&mut s),
+        "r8b" => r8b(&mut s),
+        "r9" => r9(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9)"),
+    };
+    s.hub.shutdown();
+    match result {
+        Ok(detail) => {
+            println!("PASS {detail}");
+            Ok(0)
+        }
+        Err(e) if e.starts_with("BLOCKED") => {
+            println!("{e}");
+            Ok(0)
+        }
+        Err(e) => {
+            println!("FAIL {e}");
+            Ok(1)
+        }
+    }
+}

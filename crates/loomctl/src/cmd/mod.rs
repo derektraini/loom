@@ -1,6 +1,8 @@
 pub mod doctor;
 pub mod oneshot;
 pub mod session;
+pub mod smoke;
+pub mod status;
 
 use std::io::Write;
 

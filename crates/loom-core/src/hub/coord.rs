@@ -240,7 +240,10 @@ impl Hub {
             return;
         }
         if run.q.attempt == 0 && (is_user || matches!(run.q.event, Event::ThreadReports { .. })) {
-            let event = if is_user { Event::Repair { original, problem: problem.to_owned() } } else { run.q.event };
+            // A reply that was not an envelope gets a repair prompt; an error or timeout simply
+            // gets the same event once more (nothing was dispatched, so this is not a replay).
+            let invalid = problem.contains("not a valid envelope");
+            let event = if is_user && invalid { Event::Repair { original, problem: problem.to_owned() } } else { run.q.event };
             let Some(p) = self.projects.get_mut(slug) else { return };
             p.seq += 1;
             p.queue.push(QueuedEvent { seq: p.seq, event, id: run.q.id, hop: run.q.hop, attempt: 1 });

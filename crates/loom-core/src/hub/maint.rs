@@ -268,9 +268,8 @@ impl Hub {
             }
             self.unregister_child(pgid);
             if live.in_turn || live.preparing {
-                if !self.stopping {
-                    self.tr_push(slug, &tid, "system", "Stopped because the project was paused.", |_| {});
-                }
+                let why = if self.stopping { "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped." } else { "Stopped because the project was paused. Nothing will be re-sent on resume." };
+                self.tr_push(slug, &tid, "system", why, |_| {});
                 self.set_state(slug, &tid, &Ev::Lost(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));
             }
         }

@@ -60,6 +60,7 @@ For every turn the **first** rule whose `when` matches is used.
 | `event` | the `type` attribute of the **last** `<event type="...">` tag in the prompt / message |
 | `contains` | substring of the prompt / message; a list means all of them |
 | `not_contains` | substring that must be absent; a list means none of them |
+| `event_contains` | substring of the **body of the last `<event>`** only. Use this for coordinator rules: the prompt also carries the recent conversation, so `contains` matches earlier messages too. |
 | `turn` | 1-based count of user messages for this session id, **persisted across respawns** |
 | `thread` | `LOOM_THREAD_ID` |
 | `attempt` | 1-based count of invocations that received exactly this text for this role (retry tests) |

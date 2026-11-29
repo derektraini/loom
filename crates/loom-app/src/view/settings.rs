@@ -170,7 +170,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(setting(k, "Provider", "Which signed-in CLI runs threads.", thread_provider))
         .child(setting(k, "Model", "", thread_model))
         .child(setting(k, "Effort", "", thread_effort))
-        .child(setting(k, "Permission mode", "auto lets Claude decide what is safe and asks you about the rest, in the thread.", perm))
+        .child(setting(k, "Permission mode", "auto: the CLI's own classifier decides and rarely asks. acceptEdits or manual: commands and writes ask you, in the thread.", perm))
         .child(setting(k, "Threads running at once", "Enforced by Loom. The ceiling is 2.", cap))
         .child(setting(k, "Ask before starting threads", "Claude proposes threads and waits for your go-ahead.", Switch::new(go).label("Ask before starting threads").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { require_go_ahead: Some(!go), ..ProjectPatch::default() })).build(k).key("settings-go-ahead")))
         .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit continues at the reported reset time.", Switch::new(auto).label("Continue when limits reset").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { auto_continue_on_limit: Some(!auto), ..ProjectPatch::default() })).build(k).key("settings-auto-continue")))

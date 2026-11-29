@@ -89,6 +89,7 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
         limit_resets_at: None,
         run_seq: 1,
         pending_prompt: false,
+        allowed_tools: Vec::new(),
     }
 }
 

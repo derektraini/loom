@@ -226,8 +226,8 @@ pub(crate) struct Live {
     pub stream: String,
     pub stream_dirty: bool,
     pub last_emit: Instant,
-    /// Session rules offered with open permission requests, by request id.
-    pub rules: HashMap<String, Option<serde_json::Value>>,
+    /// Open permission requests by request id: the tool asked for.
+    pub rules: HashMap<String, String>,
     pub stderr_tail: VecDeque<String>,
     /// The worktree is still being created; messages wait in `ThreadRt::outbox`.
     pub preparing: bool,
