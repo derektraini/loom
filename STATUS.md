@@ -14,7 +14,7 @@ Overnight hillclimb build. One row per milestone; evidence is in `evidence/<mile
 | M6 Library + review | DONE | [scorecard](evidence/m6/scorecard.md) · [scenes](evidence/m6/scenes/) | PASS 62 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M7 Usage + lifecycle | DONE | [scorecard](evidence/m7/scorecard.md) · [scenes](evidence/m7/scenes/) | PASS 73 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Code for M2-M7 landed together ahead of the ladder; this commit records the milestone verify run. |
 | M8 pi | DONE | [scorecard](evidence/m8/scorecard.md) · [scenes](evidence/m8/scenes/) | PASS 77 · FAIL 0 · BLOCKED 0 · DEFERRED 0. pi adapter (RPC threads, JSON-mode coordinator), fake pi mode, real pi smoke through the repo-local install. |
-| M9 Schedules + polish | pending | | |
+| M9 Schedules + polish | DONE | [scorecard](evidence/m9/scorecard.md) · [scenes](evidence/m9/scenes/) | PASS 84 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Schedules, notifications policy + dot, visual review pass (see evidence/visual-review.json). |
 | M10 Wrap | pending | | |
 
 ## Spikes

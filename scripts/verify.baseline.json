@@ -75,5 +75,12 @@
  "M8.pi-engine",
  "M8.pi-hub",
  "M8.pi-parser",
- "M8.real.R10"
+ "M8.real.R10",
+ "M9.a11y",
+ "M9.cron",
+ "M9.dot",
+ "M9.notify-policy",
+ "M9.scene.scheduled",
+ "M9.schedule",
+ "M9.visual"
 ]
