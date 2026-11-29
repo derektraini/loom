@@ -92,7 +92,7 @@ impl Hub {
             .live
             .iter()
             .filter(|(_, l)| l.in_turn && l.session.is_some())
-            .map(|(tid, l)| crate::activity::ThreadActivity { tid: tid.clone(), action: l.action.clone(), action_since: l.action_since, turn_started: l.turn_started, last_event: l.last_event, queued: 0 })
+            .map(|(tid, l)| crate::activity::ThreadActivity { tid: tid.clone(), action: l.action.clone(), action_since: l.action_since, turn_started: l.turn_started, last_event: l.last_event, queued: p.rt.get(tid).map_or(0, |rt| rt.held.len()) })
             .collect();
         items.sort_by(|a, b| a.tid.cmp(&b.tid));
         let same = items.len() == p.activity_sent.len()
@@ -142,6 +142,14 @@ impl Hub {
             let pending: Vec<(u64, String)> = items.iter().filter(|i| i.kind == "user" && i.status == "pending").map(|i| (i.n, i.text.clone())).collect();
             // A message caught between "about to write" and "written" may have reached the worker.
             let mid_send = items.iter().any(|i| i.kind == "user" && i.status == "sending");
+            // Messages the user queued never left Loom: they are still queued (listed, removable,
+            // sendable by hand, and sent after the next turn that completes). Never sent at launch.
+            let queued: VecDeque<(u64, String)> = items.iter().filter(|i| i.kind == "user" && i.status == "queued").map(|i| (i.n, i.text.clone())).collect();
+            if !queued.is_empty() {
+                if let Some(p) = self.projects.get_mut(slug) {
+                    p.rt.entry(tid.clone()).or_default().held = queued;
+                }
+            }
             match state {
                 // A queued thread whose prompt never left the app is certain-not-dispatched: it may start.
                 ThreadState::Queued if !mid_send && (pending_prompt || !pending.is_empty()) => {

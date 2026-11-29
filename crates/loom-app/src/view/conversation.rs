@@ -3,7 +3,7 @@
 
 use crate::state::UiState;
 use crate::theme;
-use loom_core::hub::{Command, Route};
+use loom_core::hub::{Command, Route, SendMode};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, TextArea};
@@ -292,13 +292,12 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
     let action = if busy && !can_send {
         IconButton::new(&theme::STOP).variant(IconButtonVariant::Neutral).label("Stop").on_press(move |s: &mut UiState| s.send(Command::StopCoordinator { slug: slug.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-stop")
     } else {
-        IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send").disabled(!can_send).on_press(|s: &mut UiState| s.submit()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-send")
+        IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send").disabled(!can_send).on_press(|s: &mut UiState| s.submit(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-send")
     };
     let hint = if paused { "Paused".to_owned() } else { format!("{} · {} effort", p.coordinator.model, p.coordinator.effort) };
-    col()
+    let composer = col()
         .key("composer")
         .w_full()
-        .max_w(COLUMN)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
         .radius(k.radius.lg)
@@ -311,9 +310,51 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .auto_grow(1, 8)
                 .disabled(paused)
                 .on_edit(|s: &mut UiState| &mut s.draft)
-                .on_submit(|s: &mut UiState, _: &mut Tx| s.submit())
+                .on_submit(|s: &mut UiState, _: &mut Tx| s.submit(SendMode::Steer))
+                // Cmd+Enter interrupts and sends; Option+Enter queues.
+                .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| match crate::compose::send_mode(ev) {
+                    Some(mode) => {
+                        s.submit(mode);
+                        true
+                    }
+                    None => false,
+                })
                 .build(k)
                 .key("composer-input"),
         )
-        .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, hint)).child(spacer()).child(action))
+        .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, hint)).child(spacer()).child(action));
+    let held = s.view().map(|v| v.held.as_slice()).unwrap_or(&[]);
+    let mut out = col().w_full().max_w(COLUMN).gap(6.0);
+    if !held.is_empty() {
+        // Messages waiting for the coordinator's turn to end: listed, each removable.
+        let mut q = col().key("composer-queue").w_full().gap(4.0).role("list").label("Queued messages");
+        for h in held {
+            let (sl, id) = (p.slug.clone(), h.id);
+            q = q.child(theme::motion::appear(
+                queued_row(k, &h.text, format!("cqueue:{id}"), None, IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove queued message").on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: None, id })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("cqueue:{id}:remove"))),
+                theme::motion::POPOVER,
+            ));
+        }
+        out = out.child(q);
+    }
+    out.child(composer).child(text(crate::compose::coordinator_hint(busy, paused)).key("composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0))
+}
+
+/// One queued message in a composer's queue: the word "Queued", the text, and its controls.
+pub fn queued_row(k: &Kit, body: &str, key: String, send_now: Option<El>, remove: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+        .role("listitem")
+        .child(text("Queued").font(k.ty.text_xsmall_medium).color(k.c.text_muted).nowrap())
+        .child(text(body.replace('\n', " ")).font(k.ty.small).color(k.c.text_base).truncate().grow(1.0).shrink())
+        .children(send_now)
+        .child(remove)
 }

@@ -333,6 +333,12 @@ impl Hub {
         if let Some(rt) = self.rt(slug, tid) {
             rt.outbox.push_back((n, text.to_owned()));
         }
+        self.dispatch_outbox(slug, tid);
+    }
+
+    /// Deliver what is in a thread's outbox: steer a running turn, start one if a slot is free,
+    /// or wait for a slot.
+    fn dispatch_outbox(&mut self, slug: &str, tid: &str) {
         let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
         if in_turn || self.has_slot(slug) {
             // Mid-turn messages steer the running process; they take no extra slot.
@@ -341,6 +347,97 @@ impl Hub {
             self.set_state(slug, tid, &Ev::Enqueued);
         }
         self.update_keep_awake();
+    }
+
+    /// A thread-composer message with a send mode (Enter / Cmd+Enter / Option+Enter).
+    pub(crate) fn send_thread_with(&mut self, slug: &str, tid: &str, text: &str, mode: SendMode) {
+        let text = text.trim();
+        let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)) else {
+            self.toast(format!("Thread {tid} not found"));
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
+        // A provider that cannot be steered mid-turn gets the message queued instead.
+        let steers = self.providers.get(&t.provider).is_none_or(|p| p.caps().steer_mid_turn);
+        let mode = if mode == SendMode::Steer && in_turn && !steers { SendMode::Queue } else { mode };
+        match mode {
+            SendMode::Queue if in_turn => {
+                // Held by Loom, not written to the worker: it can still be removed.
+                let n = self.tr_push(slug, tid, "user", text, |i| i.status = "queued".into());
+                if let Some(rt) = self.rt(slug, tid) {
+                    rt.held.push_back((n, text.to_owned()));
+                }
+                self.emit_activity(slug);
+            }
+            SendMode::Interrupt if in_turn => {
+                // Persist first; it is delivered when the interrupted turn has ended.
+                let n = self.tr_push(slug, tid, "user", text, |i| i.status = "pending".into());
+                if let Some(rt) = self.rt(slug, tid) {
+                    rt.outbox.push_back((n, text.to_owned()));
+                    rt.after_interrupt = true;
+                }
+                let interrupted = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)).and_then(|l| l.session.as_mut()).map(|s| s.interrupt().is_ok()).unwrap_or(false);
+                if !interrupted {
+                    // No protocol interrupt: close the process; the next spawn resumes the session.
+                    self.close_session(slug, tid);
+                    self.set_state(slug, tid, &Ev::TurnInterrupted);
+                    if let Some(rt) = self.rt(slug, tid) {
+                        rt.after_interrupt = false;
+                    }
+                    self.dispatch_outbox(slug, tid);
+                }
+            }
+            _ => self.send_to_thread(slug, tid, text),
+        }
+    }
+
+    /// After a turn ended: send what an interrupt was for, or the next queued message.
+    fn after_turn(&mut self, slug: &str, tid: &str, completed: bool) {
+        if self.projects.get(slug).is_none_or(|p| p.meta.status != ProjectStatus::Active) {
+            return;
+        }
+        let idle = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_none_or(|l| !l.in_turn && l.pending_turns == 0);
+        let Some(rt) = self.rt(slug, tid) else { return };
+        if std::mem::take(&mut rt.after_interrupt) && !rt.outbox.is_empty() {
+            self.dispatch_outbox(slug, tid);
+            return;
+        }
+        // Queued messages go one at a time, after a turn that finished normally. After a stop,
+        // an error or a limit they stay queued (listed, removable, sendable by hand).
+        if completed && idle {
+            let Some((n, text)) = rt.held.pop_front() else { return };
+            rt.outbox.push_back((n, text));
+            self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "pending".into());
+            self.dispatch_outbox(slug, tid);
+        }
+    }
+
+    pub(crate) fn remove_queued(&mut self, slug: &str, tid: &str, n: u64) {
+        let Some(rt) = self.rt(slug, tid) else { return };
+        let before = rt.held.len();
+        rt.held.retain(|(x, _)| *x != n);
+        if rt.held.len() == before {
+            self.toast("That message was already sent.");
+            return;
+        }
+        self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "removed".into());
+        self.emit_activity(slug);
+    }
+
+    pub(crate) fn send_queued_now(&mut self, slug: &str, tid: &str, n: u64) {
+        let Some(rt) = self.rt(slug, tid) else { return };
+        let Some(at) = rt.held.iter().position(|(x, _)| *x == n) else { return };
+        let item = rt.held.remove(at).unwrap();
+        rt.outbox.push_back(item);
+        self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "pending".into());
+        if self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.state == ThreadState::Resolved) {
+            self.set_state(slug, tid, &Ev::Woken);
+        }
+        self.dispatch_outbox(slug, tid);
+        self.emit_activity(slug);
     }
 
     /// Deliver every pending message for a thread, spawning (or resuming) its process if needed.
@@ -384,8 +481,13 @@ impl Hub {
             match sent {
                 Ok(()) => {
                     // One more turn is owed, unless the provider folds a steer into the running one.
+                    // claude says which when it takes the message (`MessageTaken`); until then
+                    // the turn is counted as owed, which is the safe side for the worker slots.
                     if !mid_turn || separate_turns {
                         live.pending_turns += 1;
+                    }
+                    if mid_turn && separate_turns {
+                        live.steering.push_back(n);
                     }
                     live.gap_since = None;
                     if !mid_turn {
@@ -398,7 +500,13 @@ impl Hub {
                     // A message steered in while a permission prompt is open does not answer it:
                     // the thread is still waiting on the user.
                     let waiting_on_prompt = !live.rules.is_empty();
-                    self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sent".into());
+                    self.tr_update(slug, tid, |i| i.n == n, |i| {
+                        i.status = "sent".into();
+                        // Written mid-turn: the agent reads it at its next step.
+                        if mid_turn {
+                            i.detail = "steering".into();
+                        }
+                    });
                     if let Some(t) = self.thread_mut(slug, tid) {
                         t.pending_prompt = false;
                     }
@@ -632,6 +740,15 @@ impl Hub {
                 }
             }
             AgentEvent::ThinkingDelta { .. } | AgentEvent::StructuredDelta { .. } | AgentEvent::Raw { .. } => {}
+            AgentEvent::MessageTaken { mid_turn } => {
+                // The provider took the oldest message we wrote mid-turn. Folded into the running
+                // turn (a steer), it owes no turn of its own; otherwise it starts one, as counted.
+                let Some(n) = live.steering.pop_front() else { return };
+                if mid_turn {
+                    live.pending_turns = live.pending_turns.saturating_sub(1).max(1);
+                }
+                self.tr_update(slug, tid, |i| i.n == n, |i| i.detail = if mid_turn { "steered".into() } else { String::new() });
+            }
             AgentEvent::Message { blocks } => {
                 live.stream.clear();
                 live.stream_dirty = false;
@@ -791,6 +908,7 @@ impl Hub {
             t.limit_continued = false;
         }
         let already_continued = t.limit_continued;
+        let completed = matches!(reason, EndReason::Completed);
         let turn = t.turns;
         let meta = t.clone();
         match reason {
@@ -895,6 +1013,7 @@ impl Hub {
                 self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
             }
         }
+        self.after_turn(slug, tid, completed);
         self.save_thread(slug, tid);
         self.emit_threads(slug);
         self.start_queued();
@@ -929,7 +1048,7 @@ pub(crate) fn park_text(park: &LimitPark, auto_setting: bool, already_continued:
 }
 
 fn new_live(run: u64) -> Live {
-    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None, action: String::new(), action_since: 0, turn_started: 0, last_event: 0 }
+    Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None, steering: VecDeque::new(), action: String::new(), action_since: 0, turn_started: 0, last_event: 0 }
 }
 
 /// claude runs a message that arrives mid-turn as a separate turn afterwards (one more

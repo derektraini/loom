@@ -5,7 +5,7 @@
 //! The last line is the verdict `scripts/verify.py` reads: `PASS …`, `FAIL …` or `BLOCKED …`.
 
 use crate::args::Args;
-use loom_core::hub::{self, Command, HubHandle, HubOptions, PermChoice, ProjectPatch, UiEvent};
+use loom_core::hub::{self, Command, HubHandle, HubOptions, PermChoice, ProjectPatch, SendMode, UiEvent};
 use loom_core::model::*;
 use loom_core::store::Store;
 use loom_engine::Provider;
@@ -403,6 +403,67 @@ fn r12(s: &mut S) -> Check {
     Ok(format!("claude reported 5h {:.0}% (resets in {} min) and 7d {:.0}% (resets in {:.1} d), status {}; persisted to limits.json", five * 100.0, (r5 - now) / 60, seven * 100.0, (r7 - now) as f64 / 86_400.0, m.status))
 }
 
+/// P3: Enter while a real `claude` turn runs steers that turn (no second turn).
+fn r13(s: &mut S) -> Check {
+    long_running(s)?;
+    s.hub.send(Command::SendThreadWith { slug: "smoke".into(), tid: "t-0001".into(), text: "One more instruction for this same task: when the command has finished, end your reply with the single word BANANA.".into(), mode: SendMode::Steer });
+    s.wait("the turn to end", 240, |s| s.settled("t-0001"))?;
+    // Give a (wrong) second turn the chance to show up before counting.
+    std::thread::sleep(Duration::from_secs(3));
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    let tr = s.store.transcript("smoke", "t-0001");
+    let msg = tr.iter().find(|i| i.kind == "user" && i.text.contains("BANANA")).ok_or("the steering message is not in the transcript")?;
+    if msg.status != "sent" {
+        return Err(format!("the steering message was not delivered: status {}", msg.status));
+    }
+    if msg.detail != "steered" || t.turns != 1 {
+        return Err(format!("the message was not folded into the running turn: detail {:?}, turns {} (state {:?}, {})", msg.detail, t.turns, t.state, t.reason));
+    }
+    // Everything the turn said: the reply text comes before the report block that closes it.
+    let said: String = tr.iter().filter(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    if !said.to_uppercase().contains("BANANA") {
+        return Err(format!("the turn took the message but its reply does not show it: {:?}", clip(&said, 160)));
+    }
+    Ok(format!("a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: {:?}", clip(&said.replace('\n', " "), 60)))
+}
+
+/// P3: the same for a real `pi` thread, through pi's own steering channel.
+fn r14(s: &mut S) -> Check {
+    let pi = loom_engine::pi::Pi::resolve().probe();
+    if pi.path.is_none() {
+        return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
+    }
+    if !pi.usable() {
+        return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
+    }
+    let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
+    s.hub.send(Command::UpdateProject { slug: "smoke".into(), patch: ProjectPatch { threads: Some(choice), ..ProjectPatch::default() } });
+    s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.provider == "pi"))?;
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Pi long task".into(), prompt: format!("Run exactly this shell command with your bash tool, in the foreground, and nothing else: `{LONG_COMMAND}`. When it finishes reply DONE."), repo: None });
+    let running = |s: &S| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working) && s.store.transcript("smoke", "t-0001").iter().any(|i| i.kind == "tool" && i.status == "running");
+    s.wait("the pi thread in its tool call", 180, |s| running(s) || s.settled("t-0001"))?;
+    if !running(s) {
+        return Err(format!("BLOCKED the pi worker did not run the long command, so there was no run to steer; {}", s.dump()));
+    }
+    s.hub.send(Command::SendThreadWith { slug: "smoke".into(), tid: "t-0001".into(), text: "One more instruction for this same task: when the command has finished, end your reply with the single word BANANA.".into(), mode: SendMode::Steer });
+    s.wait("the pi run to settle", 240, |s| s.settled("t-0001"))?;
+    std::thread::sleep(Duration::from_secs(3));
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    let tr = s.store.transcript("smoke", "t-0001");
+    let msg = tr.iter().find(|i| i.kind == "user" && i.text.contains("BANANA")).ok_or("the steering message is not in the transcript")?;
+    if msg.status != "sent" || matches!(t.state, ThreadState::WaitingOnYou) {
+        return Err(format!("pi did not accept the steer: status {}, state {:?} ({})", msg.status, t.state, t.reason));
+    }
+    if t.turns != 1 {
+        return Err(format!("the steer became a run of its own: turns {}", t.turns));
+    }
+    let said: String = tr.iter().filter(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    if !said.to_uppercase().contains("BANANA") {
+        return Err(format!("pi took the steer but its reply does not show it: {:?}", clip(&said, 160)));
+    }
+    Ok(format!("pi {} accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it", pi.version.unwrap_or_default()))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -435,7 +496,9 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r10" => r10(&mut s),
         "r11" => r11(&mut s),
         "r12" => r12(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12)"),
+        "r13" => r13(&mut s),
+        "r14" => r14(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14)"),
     };
     s.hub.shutdown();
     match result {

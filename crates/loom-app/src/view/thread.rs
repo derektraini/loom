@@ -3,7 +3,7 @@
 
 use crate::state::{Screen, UiState};
 use crate::theme;
-use loom_core::hub::{Command, PermChoice};
+use loom_core::hub::{Command, PermChoice, SendMode};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem, TextArea};
@@ -127,7 +127,9 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
 
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
     let mut list = col().key("thread-list").w_full().px(14.0).py(12.0).gap(10.0);
-    for it in items {
+    // Queued and removed messages are not part of the conversation yet (or ever): the queue sits
+    // by the composer.
+    for it in items.iter().filter(|i| !(i.kind == "user" && matches!(i.status.as_str(), "queued" | "removed"))) {
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
             "permission" => item(k, &slug, tid, it),
@@ -158,11 +160,19 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             .auto_grow(1, 6)
             .disabled(paused)
             .on_edit(|s: &mut UiState| &mut s.thread_draft)
-            .on_submit(|s: &mut UiState, _: &mut Tx| s.submit_thread())
+            .on_submit(|s: &mut UiState, _: &mut Tx| s.submit_thread(SendMode::Steer))
+            // Cmd+Enter interrupts and sends; Option+Enter queues.
+            .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| match crate::compose::send_mode(ev) {
+                Some(mode) => {
+                    s.submit_thread(mode);
+                    true
+                }
+                None => false,
+            })
             .build(k)
             .key("thread-composer-input"),
     )
-    .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
+    .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
 
     col()
         .key("thread")
@@ -171,7 +181,29 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         .child(top)
         .child(k.scroll_bar(col().key("thread-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(list)))
-        .child(col().w_full().px(12.0).pb(12.0).pt(4.0).child(composer))
+        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(crate::compose::thread_hint(working, &t.provider, paused)).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
+}
+
+/// The thread's queued messages: each waits for the turn in flight to end. They can be removed,
+/// or sent at once. After a stop or an error they stay here until sent or removed.
+fn queue(k: &Kit, slug: &str, tid: &str, items: &[TranscriptItem], working: bool) -> Option<El> {
+    let queued: Vec<&TranscriptItem> = items.iter().filter(|i| i.kind == "user" && i.status == "queued").collect();
+    if queued.is_empty() {
+        return None;
+    }
+    let mut q = col().key("thread-queue").w_full().gap(4.0).role("list").label("Queued messages");
+    for it in queued {
+        let n = it.n;
+        let (sl, th) = (slug.to_owned(), tid.to_owned());
+        let send = Button::new(if working { "Steer now" } else { "Send now" }).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::SendQueuedNow { slug: sl.clone(), tid: th.clone(), id: n })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("tqueue:{n}:send"));
+        let (sl, th) = (slug.to_owned(), tid.to_owned());
+        let remove = IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove queued message").on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: Some(th.clone()), id: n })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("tqueue:{n}:remove"));
+        q = q.child(theme::motion::appear(super::conversation::queued_row(k, &it.text, format!("tqueue:{n}"), Some(send), remove), theme::motion::POPOVER));
+    }
+    if !working {
+        q = q.child(theme::faint(k, "Held: the last turn did not finish normally. Send or remove them; they also go after the next turn that completes.").wrap());
+    }
+    Some(q)
 }
 
 /// The dither frame for an inline "working" indicator: the strip's live field, or its still
@@ -184,12 +216,17 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
     let key = format!("item:{}", it.n);
     match it.kind.as_str() {
         "user" => {
-            let note = match it.status.as_str() {
+            let note = match (it.status.as_str(), it.detail.as_str()) {
+                ("sent", "steering") => Some("steering: the agent reads it at its next step"),
+                ("sent", "steered") => Some("steered into the running turn"),
+                _ => None,
+            };
+            let note = note.or(match it.status.as_str() {
                 "pending" | "sending" => Some("waiting to be delivered"),
                 "uncertain" => Some("delivery uncertain; not re-sent"),
                 "failed" => Some("not delivered"),
                 _ => None,
-            };
+            });
             col().key(key).w_full().pl(28.0).items_end().gap(2.0).child(col().shrink().max_w(320.0).px(12.0).py(8.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(it.text.clone()).font(k.ty.small).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))).children(note.map(|n| theme::faint(k, n)))
         }
         "assistant" => col().key(key).w_full().child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k)),

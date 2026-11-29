@@ -34,7 +34,7 @@ into `main` is Derek's call; nothing here touches `main`.
 |---|---|---|---|
 | P1 Activity strip + dither field | DONE | [scorecard](evidence/p1/scorecard.md) · [scenes](evidence/p1/scenes/) | P1 checks: PASS 17 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 128 · FAIL 0 · BLOCKED 1 · DEFERRED 3. Activity strip, dither field, launch and first-project moments, approvals above the composer, motion tokens. |
 | P2 Usage-limit park and resume + limits strip | DONE with gaps | [scorecard](evidence/p2/scorecard.md) · [scenes](evidence/p2/scenes/) | P2 checks: PASS 9 · FAIL 0 · BLOCKED 1 · DEFERRED 0. Whole ladder at this tag: PASS 137 · FAIL 0 · BLOCKED 2 · DEFERRED 3 (P2.limit-real: BLOCKED). Usage-limit park and resume (restart-safe, reset + grace, manual-only said in place), account-wide limit meters, the Overview limits strip. |
-| P3 Composer send modes | PENDING | | |
+| P3 Composer send modes | DONE | [scorecard](evidence/p3/scorecard.md) · [scenes](evidence/p3/scenes/) | P3 checks: PASS 13 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 150 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Composer send modes: steer (acknowledged by the CLI), interrupt-and-send, queue with remove controls; state-aware hint lines; coordinator and pi parity said in place. |
 | P4 Per-turn checkpoints + revert | PENDING | | |
 | P5 Diff line annotation | PENDING | | |
 
@@ -52,6 +52,12 @@ into `main` is Derek's call; nothing here touches `main`.
 10. **Resume sends one app-written line** ("The usage limit has reset. Continue where you left off.") into the same provider session. The user's own message is never sent again; `P2.park-resume` counts the writes.
 11. **Limit meters are account-wide and persisted** (`limits.json`), replacing the per-project copy, so the Overview shows the last known bars at launch with an "as reported … ago" line. A window whose reset has passed since then is drawn faint and labelled "reset since last report" rather than shown as still full.
 12. **pi: no bars.** pi's RPC reports neither utilisation nor a reset time, so the limits strip draws nothing for it and, in a project that uses pi, says so in one line; a pi limit stop is always manual-resume, and the thread says pi does not report a reset.
+13. **Steering is real for claude, and measured, not assumed.** A spike against the installed CLI (2.1.326) showed a message written mid-turn is folded into the running turn at the next tool boundary, with no second `result`. Sessions now pass `--replay-user-messages`; the CLI's echo says when each message was taken, so a steer is marked "steered into the running turn" and is not counted as an owed turn (phase 1 assumed every mid-turn message ran as its own turn and held a worker slot up to 30 s for it). If no tool step is left, the message does run as its own turn, and is not marked steered.
+14. **The coordinator cannot be steered** (each of its turns is a one-shot process with no input channel). While it is busy, Enter falls back to the queue and the hint says so; Cmd+Enter stops the turn and sends; Option+Enter queues. A message typed while it is busy used to enter the conversation at once and wait; it now waits in the visible queue, where it can still be removed.
+15. **The queue is Loom's, for both providers.** A queued message is not written to the CLI until its turn comes, which is what lets it be removed. pi's own `followUp` queue is not used.
+16. **Queued messages go one per completed turn, in order.** After a stop, an error or a limit they stay queued (listed, removable, "Send now") and are never sent at launch.
+17. **Found and fixed: a pi adapter race.** pi answers a prompt command before its run starts; a line in that gap cleared the adapter's "run in flight" flag, so a message sent right then went out without `streamingBehavior` and pi rejected it. The flag is now lowered only when a run actually ends.
+18. **The fake CLI now folds mid-turn messages at tool boundaries** (when started with `--replay-user-messages`), like the real one. One loomctl test that relied on the old behaviour to get two turns now waits between its messages.
 
 ### Phase 2: decisions for Derek
 

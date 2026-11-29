@@ -171,7 +171,9 @@ fn session_auto_allow_answers_for_scripts() {
     assert_eq!(out.lines.iter().filter(|l| l["message"].as_str().is_some_and(|m| m.starts_with("auto-allowed"))).count(), 1);
     assert_eq!(out.summary()["turns"], 2);
     let fx = Fx::new("session-auto-flag");
-    let out = fx.run(&["session", "--auto-allow"], "use bash\nuse write\n");
+    // Two turns: wait for the first to end, or the second message is folded into it as a steer
+    // (which is what the real CLI does with a message that arrives mid-turn).
+    let out = fx.run(&["session", "--auto-allow"], "use bash\n/wait\nuse write\n");
     assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
     assert_eq!(out.of_type("permission_requested").len(), 2);
     assert_eq!(out.of_type("tool_finished").iter().filter(|f| f["is_error"] == false).count(), 2);

@@ -111,7 +111,12 @@ Steps run in order; the stream is shaped like the real CLI's.
 - **Interrupt**: a `control_request` `interrupt` is acknowledged at any time; mid-turn it ends the
   turn with `terminal_reason:"aborted_streaming"` (`is_error:true`, zero usage). The process then
   exits 1 when stdin closes, like the real CLI.
-- **Queued input**: a user message that arrives mid-turn runs as the next turn.
+- **Queued input**: a user message that arrives mid-turn runs as the next turn. With
+  `--replay-user-messages` (which the engine always passes for sessions) it behaves like the
+  real CLI instead: every message is echoed with `isReplay: true` when it is taken, and a message
+  that arrived mid-turn is **folded into the running turn at the next tool boundary** (after a
+  `tool` step's result): echoed, logged under `steered`, and answered with a `Noted: <text>`
+  message. If no tool step follows, it still runs as the next turn.
 - **stdin EOF**: exit 0 once idle; a turn in progress is finished first.
 - **Usage**: every turn reports `{input_tokens:100, output_tokens:20, cache_read_input_tokens:1000,
   cache_creation_input_tokens:50}`. `total_cost_usd` is **cumulative per session id across

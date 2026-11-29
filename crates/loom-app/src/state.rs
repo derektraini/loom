@@ -116,6 +116,8 @@ pub struct ProjectView {
     pub activity: Vec<loom_core::activity::ThreadActivity>,
     /// The coordinator's last outcome as a sentence, and the UI clock it stays up until.
     pub outcome: Option<(String, f64)>,
+    /// Messages queued behind the coordinator's current turn.
+    pub held: Vec<HeldMessage>,
 }
 
 pub struct UiState {
@@ -359,26 +361,28 @@ impl UiState {
         }
     }
 
-    /// Send the conversation composer's draft to the coordinator.
-    pub fn submit(&mut self) {
+    /// Send the conversation composer's draft to the coordinator: Enter (`Steer`), Cmd+Enter
+    /// (`Interrupt`) or Option+Enter (`Queue`).
+    pub fn submit(&mut self, mode: loom_core::hub::SendMode) {
         let text = self.draft.text.trim().to_owned();
         let Some(slug) = self.current.clone() else { return };
         if text.is_empty() {
             return;
         }
         self.draft.clear();
-        self.send(Command::SendUser { slug, text });
+        self.send(Command::SendUserWith { slug, text, mode });
     }
 
-    /// Send the thread composer's draft straight to the open thread (never through the coordinator).
-    pub fn submit_thread(&mut self) {
+    /// Send the thread composer's draft straight to the open thread (never through the
+    /// coordinator), in one of the three send modes.
+    pub fn submit_thread(&mut self, mode: loom_core::hub::SendMode) {
         let text = self.thread_draft.text.trim().to_owned();
         let (Some(slug), Some(tid)) = (self.current.clone(), self.open_thread.clone()) else { return };
         if text.is_empty() {
             return;
         }
         self.thread_draft.clear();
-        self.send(Command::SendThread { slug, tid, text });
+        self.send(Command::SendThreadWith { slug, tid, text, mode });
     }
 
     /// Load the settings drafts from the current project (once per visit).
@@ -504,6 +508,7 @@ impl UiState {
             }
             UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
             UiEvent::Limits(limits) => self.limits = limits,
+            UiEvent::CoordQueue { slug, items } => self.views.entry(slug).or_default().held = items,
             UiEvent::ThreadNote { slug, tid, text } => {
                 let clock = self.clock;
                 self.note(StripNote { slug, tid, text, tone: crate::strip::Tone::Normal, finished: false, at: clock, until: clock + crate::strip::NOTE_SECS });

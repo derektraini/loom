@@ -43,6 +43,8 @@ const EXCERPT_CHARS: usize = 1200;
 #[derive(Debug, Default)]
 pub struct ClaudeParser {
     in_turn: bool,
+    /// The turn in flight has produced output (so a message taken now is a steer, not its start).
+    progressed: bool,
     native_id: Option<String>,
     model: Option<String>,
     /// Stream block indexes of the current API message that are `StructuredOutput` tool calls.
@@ -124,6 +126,7 @@ impl ClaudeParser {
                     out.push(AgentEvent::SessionStarted { native_id: id, model });
                 }
                 self.in_turn = true;
+                self.progressed = false;
                 self.last_text.clear();
                 self.last_message_id = None;
                 self.structured_blocks.clear();
@@ -139,6 +142,7 @@ impl ClaudeParser {
     }
 
     fn on_stream_event(&mut self, v: &Value) -> Vec<AgentEvent> {
+        self.progressed = true;
         // Deltas of a subagent's stream do not belong to this session's transcript.
         if !v.get("parent_tool_use_id").is_none_or(Value::is_null) {
             return Vec::new();
@@ -183,6 +187,7 @@ impl ClaudeParser {
     }
 
     fn on_assistant(&mut self, v: &Value) -> Vec<AgentEvent> {
+        self.progressed = true;
         if !v.get("parent_tool_use_id").is_none_or(Value::is_null) {
             return Vec::new();
         }
@@ -240,6 +245,12 @@ impl ClaudeParser {
     fn on_user(&mut self, v: &Value) -> Vec<AgentEvent> {
         if !v.get("parent_tool_use_id").is_none_or(Value::is_null) {
             return Vec::new();
+        }
+        // `--replay-user-messages`: the CLI echoes each message we wrote at the moment it takes
+        // it off its queue. Mid-turn that is a steer (spike: it is folded in at the next tool
+        // boundary and no separate `result` follows); otherwise it is the start of a turn.
+        if v["isReplay"].as_bool() == Some(true) {
+            return vec![AgentEvent::MessageTaken { mid_turn: self.in_turn && self.progressed }];
         }
         let mut out = Vec::new();
         for item in v["message"]["content"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
@@ -457,7 +468,9 @@ fn path_arg(p: &Path) -> String {
 
 /// argv (without the binary) for a long-lived thread session.
 pub fn thread_argv(spec: &SessionSpec) -> Vec<String> {
-    let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    // `--replay-user-messages` makes the CLI acknowledge each message when it is taken, which is
+    // how a mid-turn steer is told apart from a message that will run as its own turn.
+    let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -758,6 +771,10 @@ impl LineHandler for Handler {
                     shared.pending.lock().unwrap().insert(req.clone(), PendingPermission { input: input.clone(), session_rule: session_rule.clone() });
                 }
                 AgentEvent::TurnEnded { .. } => shared.pending.lock().unwrap().clear(),
+                // A steer folded into the running turn gets no `result` of its own: stop expecting one.
+                AgentEvent::MessageTaken { mid_turn: true } => {
+                    let _ = shared.sent.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(1)));
+                }
                 AgentEvent::Raw { line } if line.contains("\"control_") => on_unhandled_control(shared, line),
                 _ => {}
             }
@@ -908,7 +925,7 @@ mod tests {
         assert_eq!(
             a,
             vec![
-                "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
                 "--session-id", "11111111-2222-4333-8444-555555555555", "--model", "haiku", "--effort", "low",
                 "--permission-mode", "auto", "--permission-prompt-tool", "stdio",
                 "--append-system-prompt-file", "/tmp/brief.md", "--add-dir", "/p/library", "--add-dir", "/p/memory",
@@ -921,7 +938,7 @@ mod tests {
         assert!(!a.contains(&"--session-id".to_string()));
         // Minimal spec: optional flags disappear, the prompt channel stays.
         let a = thread_argv(&SessionSpec { native_id: "x".into(), ..Default::default() });
-        assert_eq!(a[7..], ["--session-id", "x", "--permission-prompt-tool", "stdio"]);
+        assert_eq!(a[8..], ["--session-id", "x", "--permission-prompt-tool", "stdio"]);
     }
 
     #[test]

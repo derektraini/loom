@@ -4,6 +4,7 @@
 //! in `docs/keys.md`.
 
 pub mod bridge;
+pub mod compose;
 pub mod dither;
 pub mod scenes;
 pub mod state;

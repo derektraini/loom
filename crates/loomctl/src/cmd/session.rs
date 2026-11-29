@@ -239,6 +239,8 @@ impl Driver {
                 }
                 self.reasons.push(reason);
             }
+            // A message folded into the running turn (a steer) will not end a turn of its own.
+            AgentEvent::MessageTaken { mid_turn: true } => self.open_turns = self.open_turns.saturating_sub(1).max(1),
             AgentEvent::Exited { code } => self.exit_code = Some(code),
             _ => {}
         }

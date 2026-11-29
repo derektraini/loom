@@ -252,6 +252,24 @@ fn is_error_beats_subtype_success() {
 }
 
 #[test]
+fn a_replayed_user_message_says_whether_it_was_taken_mid_turn() {
+    // Shapes from a live run of 2.1.326 with `--replay-user-messages` (phase 2 spike): the echo
+    // of the message that starts a turn arrives before any output; the echo of a message sent
+    // mid-turn arrives after a tool result, inside the same turn, and no `result` follows it.
+    let replay = |text: &str| json!({"type": "user", "isReplay": true, "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+    let mut p = ClaudeParser::new();
+    feed(&mut p, init());
+    assert_eq!(feed(&mut p, replay("start the task")), vec![AgentEvent::MessageTaken { mid_turn: false }]);
+    feed(&mut p, json!({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "sleep 12"}}]}}));
+    feed(&mut p, json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "ok", "is_error": false}]}}));
+    assert_eq!(feed(&mut p, replay("also say BANANA")), vec![AgentEvent::MessageTaken { mid_turn: true }]);
+    feed(&mut p, json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done. BANANA"}));
+    // After the turn ended, the next echo is the start of a new turn again.
+    feed(&mut p, init());
+    assert_eq!(feed(&mut p, replay("next")), vec![AgentEvent::MessageTaken { mid_turn: false }]);
+}
+
+#[test]
 fn usage_limit_is_detected_from_the_rate_limit_event_or_the_text() {
     let mut p = ClaudeParser::new();
     feed(&mut p, init());

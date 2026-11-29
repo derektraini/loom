@@ -521,7 +521,15 @@ impl LineHandler for Handler {
     fn line(&mut self, line: &str) -> Vec<AgentEvent> {
         let events = self.parser.feed_line(line);
         if let Some(shared) = &self.shared {
-            shared.in_turn.store(self.parser.in_turn(), Ordering::SeqCst);
+            // `send` raises the flag the moment a prompt is written. Only a turn that actually
+            // ended lowers it: pi answers the prompt command before its run starts, and a line
+            // in that gap must not make the next message look like the start of a new run (pi
+            // rejects a prompt without `streamingBehavior` while it is streaming).
+            if self.parser.in_turn() {
+                shared.in_turn.store(true, Ordering::SeqCst);
+            } else if events.iter().any(|e| matches!(e, AgentEvent::TurnEnded { .. })) {
+                shared.in_turn.store(false, Ordering::SeqCst);
+            }
         }
         events
     }

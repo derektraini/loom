@@ -34,6 +34,8 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("strip-finished", strip_finished),
     // A parked thread, opened: its park line and Resume now.
     ("thread-parked", thread_parked),
+    // Both composers with queued messages and their state-aware hints.
+    ("composer-queue", composer_queue),
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -282,6 +284,31 @@ fn strip_parked(s: &mut UiState) {
 fn thread_parked(s: &mut UiState) {
     strip_parked(s);
     s.open_thread = Some("t-0002".into());
+}
+
+fn composer_queue(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0002".into());
+    let v = s.view_mut().unwrap();
+    v.busy = true;
+    v.conv.push(conv(8, "user", "Can you also check why the cart badge count lags behind?"));
+    v.held = vec![
+        HeldMessage { id: 1, text: "And tell me which of the two threads is closer to done.".into(), ts: NOW - 20 },
+        HeldMessage { id: 2, text: "Remind me to bump the changelog before the release.".into(), ts: NOW - 5 },
+    ];
+    v.activity = vec![loom_core::activity::ThreadActivity { queued: 2, ..act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4) }];
+    v.transcripts.insert(
+        "t-0002".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.") },
+            item(2, "assistant", "Adding the button component and wiring it into the cart footer."),
+            tool(3, "Edit", "/src/cart/ApplePayButton.tsx", "running"),
+            TranscriptItem { status: "sent".into(), detail: "steered".into(), ..item(4, "user", "Use the existing PayButton styles, not new ones.") },
+            TranscriptItem { status: "queued".into(), ..item(5, "user", "When that is done, add a Storybook story for it.") },
+            TranscriptItem { status: "queued".into(), ..item(6, "user", "Then run the cart tests.") },
+        ],
+    );
+    settle_field(s);
 }
 
 fn strip_finished(s: &mut UiState) {

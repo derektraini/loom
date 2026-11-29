@@ -10,7 +10,8 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 |---|---|
 | Sidebar | `sidebar-new`, `project:<slug>`, `archived:<slug>`, `sidebar-archived`, `sidebar-providers` |
 | Conversation | `conv`, `conv-list`, `entry:<n>`, `conv-stream`, `thread-card:<tid>`, `suggest:<n>:start:<i>`, `suggest:<n>:start-all`, `proposal:<n>:apply`, `proposal:<n>:dismiss`, `route:<n>:answer`, `route:<n>:new`, `route:<n>:existing`, `route:<n>:thread:<tid>` |
-| Composer | `composer`, `composer-input`, `composer-send`, `composer-stop` |
+| Composer | `composer`, `composer-input`, `composer-send`, `composer-stop`, `composer-hint`, `composer-queue`, `cqueue:<id>`, `cqueue:<id>:remove` |
+| Thread composer | `thread-composer-input`, `thread-composer-send`, `thread-composer-hint`, `thread-queue`, `tqueue:<n>`, `tqueue:<n>:send`, `tqueue:<n>:remove` |
 | Banners | `banner-paused`, `banner-resume`, `banner-restart`, `banner-restart-btn`, `banner-cli-missing`, `banner-recheck` |
 | Toolbar | `overview-toggle`, `overview-dot`, `settings-open` |
 | Overview | `overview-tabs`, `group:<state>`, `thread:<tid>`, `overview-empty` |

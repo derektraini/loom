@@ -41,6 +41,19 @@ pub enum PermChoice {
     Deny,
 }
 
+/// How a composer message is sent (Enter, Cmd+Enter, Option+Enter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    /// Idle: send. Turn running: steer it (inject the message into the current turn). Where a
+    /// turn cannot be steered (the coordinator's one-shot, a provider without steering) this
+    /// falls back to `Queue`, and the composer's hint line says so.
+    Steer,
+    /// Stop the current turn, then send.
+    Interrupt,
+    /// Hold the message until the current turn ends, then send it. Listed and removable until then.
+    Queue,
+}
+
 /// Editable project settings; `None` leaves a field unchanged.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectPatch {
@@ -74,6 +87,15 @@ pub enum Command {
     /// Start a thread directly, without the coordinator (manual chooser, suggestions, schedules).
     StartThread { slug: String, title: String, prompt: String, repo: Option<String> },
     SendThread { slug: String, tid: String, text: String },
+    /// The composers' three send modes. `SendUser` / `SendThread` are `SendMode::Steer` for a
+    /// thread and "send or enqueue" for the coordinator, as before.
+    SendUserWith { slug: String, text: String, mode: SendMode },
+    SendThreadWith { slug: String, tid: String, text: String, mode: SendMode },
+    /// Remove a queued message before it is sent: a thread's (`tid`, transcript item `id`) or
+    /// the coordinator's (`tid: None`, held id).
+    RemoveQueued { slug: String, tid: Option<String>, id: u64 },
+    /// Send a thread's queued message now instead of waiting for a turn to end.
+    SendQueuedNow { slug: String, tid: String, id: u64 },
     OpenThread { slug: String, tid: String },
     AnswerPermission { slug: String, tid: String, req: String, choice: PermChoice },
     StopThread { slug: String, tid: String },
@@ -150,6 +172,8 @@ pub enum UiEvent {
     ThreadNote { slug: String, tid: String, text: String },
     /// The plan-limit meters of each signed-in CLI that reports them (replaces the list).
     Limits(Vec<RateMeters>),
+    /// Messages queued behind the coordinator's current turn (replaces the list).
+    CoordQueue { slug: String, items: Vec<HeldMessage> },
 }
 
 pub(crate) enum HubMsg {
@@ -251,6 +275,8 @@ pub(crate) struct Live {
     pub pending_turns: u32,
     /// When the last turn ended with turns still owed (a bounded wait for the next to start).
     pub gap_since: Option<Instant>,
+    /// Transcript numbers of messages written mid-turn that the provider has not taken yet.
+    pub steering: VecDeque<u64>,
     /// The current action in plain words, when it became current, when the turn started and when
     /// the last event of any kind arrived (unix seconds): the activity strip's source.
     pub action: String,
@@ -290,6 +316,10 @@ pub(crate) struct ThreadRt {
     pub loaded: bool,
     /// Messages accepted (and persisted as `pending`) but not yet delivered: `(transcript n, text)`.
     pub outbox: VecDeque<(u64, String)>,
+    /// Messages queued by the user until the current turn ends (persisted as `queued`).
+    pub held: VecDeque<(u64, String)>,
+    /// The turn in flight was interrupted to send what is in the outbox.
+    pub after_interrupt: bool,
 }
 
 pub(crate) struct QueuedEvent {
@@ -338,6 +368,8 @@ pub(crate) struct Proj {
     pub last_curated: i64,
     /// The activity list last handed to the UI.
     pub activity_sent: Vec<crate::activity::ThreadActivity>,
+    /// User messages queued behind the coordinator's current turn (`coordinator/held.json`).
+    pub held: Vec<HeldMessage>,
 }
 
 pub(crate) struct Hub {
@@ -508,6 +540,7 @@ impl Hub {
             curating: false,
             last_curated: 0,
             activity_sent: Vec::new(),
+            held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
         };
         self.projects.insert(slug.to_owned(), proj);
         self.recover_project(slug);
@@ -600,6 +633,7 @@ impl Hub {
         self.emit(UiEvent::Conversation { slug: slug.to_owned(), entries: p.conv.clone() });
         self.emit_threads(slug);
         self.emit_coord(slug);
+        self.emit_coord_queue(slug);
         self.emit(UiEvent::Instructions { slug: slug.to_owned(), text: self.store.instructions(slug) });
         self.emit_memory(slug);
         self.emit_library(slug, Vec::new());
@@ -705,6 +739,19 @@ impl Hub {
             Command::SendThread { slug, tid, text } => {
                 if self.accepting(&slug) {
                     self.send_to_thread(&slug, &tid, &text);
+                }
+            }
+            Command::SendUserWith { slug, text, mode } => self.send_user_with(&slug, text, mode),
+            Command::SendThreadWith { slug, tid, text, mode } => {
+                if self.accepting(&slug) {
+                    self.send_thread_with(&slug, &tid, &text, mode);
+                }
+            }
+            Command::RemoveQueued { slug, tid: Some(tid), id } => self.remove_queued(&slug, &tid, id),
+            Command::RemoveQueued { slug, tid: None, id } => self.remove_held(&slug, id),
+            Command::SendQueuedNow { slug, tid, id } => {
+                if self.accepting(&slug) {
+                    self.send_queued_now(&slug, &tid, id);
                 }
             }
             Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),

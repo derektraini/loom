@@ -79,6 +79,9 @@ pub enum AgentEvent {
         seven_day_resets_at: Option<i64>,
     },
     TurnEnded { reason: EndReason, final_text: String, structured: Option<Value> },
+    /// The provider took a message we sent off its input queue. `mid_turn` means it was folded
+    /// into the turn already running (a steer), so no separate turn will follow for it.
+    MessageTaken { mid_turn: bool },
     /// The child process is gone. Always the last event of a run.
     Exited { code: Option<i32> },
     /// Stderr tail or diagnostics worth showing in a failure banner.

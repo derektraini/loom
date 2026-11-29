@@ -118,6 +118,12 @@ impl Out {
         }));
     }
 
+    /// The echo `--replay-user-messages` produces when a message is taken off the input queue.
+    pub fn user_replay(&self, text: &str) {
+        self.line(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+                         "parent_tool_use_id": null, "session_id": self.session_id, "isReplay": true}));
+    }
+
     pub fn user_text(&self, text: &str) {
         self.line(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]},
                          "parent_tool_use_id": null, "session_id": self.session_id}));

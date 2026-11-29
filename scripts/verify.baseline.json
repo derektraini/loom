@@ -135,5 +135,18 @@
  "P2.real.R12",
  "P2.scene.thread-parked",
  "P2.ui-manual",
- "P2.ui-park"
+ "P2.ui-park",
+ "P3.coordinator",
+ "P3.engine-replay",
+ "P3.hints",
+ "P3.interrupt",
+ "P3.pi",
+ "P3.queue",
+ "P3.queue-held",
+ "P3.real.R13",
+ "P3.real.R14",
+ "P3.scene.composer-queue",
+ "P3.steer",
+ "P3.ui-coordinator",
+ "P3.ui-thread"
 ]

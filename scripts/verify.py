@@ -201,6 +201,19 @@ CHECKS = [
     ("P2.scene.thread-parked", P2, "T2", "Scene: a parked thread with its park line and Resume now", "scene", "thread-parked"),
     ("P2.real.R12", P2, "T2", "REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted", "real", "r12"),
     ("P2.limit-real", P2, "T2", "REAL: a genuine usage-limit stop parks and resumes a thread", "note", ""),
+    ("P3.engine-replay", P3, "T3", "Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (shapes from a live run)", "test", "-p loom-engine --test claude_fixtures a_replayed_user_message"),
+    ("P3.steer", P3, "T3", "Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise", "test", "-p loom-core --test hub_phase2 enter_steers_the_running_turn a_steer_with_no_tool_step_left"),
+    ("P3.queue", P3, "T3", "Option+Enter queues: held by Loom (nothing written to the worker), counted for the strip, removable, sent one per completed turn in order", "test", "-p loom-core --test hub_phase2 option_enter_queues"),
+    ("P3.interrupt", P3, "T3", "Cmd+Enter interrupts the running turn, then sends: same session, the message delivered once after the stop", "test", "-p loom-core --test hub_phase2 cmd_enter_interrupts"),
+    ("P3.queue-held", P3, "T3", "Queued messages are not sent by a stop or at launch: they stay queued across a restart and can be sent by hand", "test", "-p loom-core --test hub_phase2 queued_messages_are_held"),
+    ("P3.coordinator", P3, "T3", "Coordinator composer: its one-shot turn cannot be steered, so Enter and Option+Enter queue while it is busy (listed, removable, in order); Cmd+Enter stops the turn and sends", "test", "-p loom-core --test hub_phase2 the_coordinator_cannot_be_steered"),
+    ("P3.pi", P3, "T3", "pi parity: Enter uses pi's own steering channel mid-run; Option+Enter is held by Loom and sent as a plain prompt after the run", "test", "-p loom-core --test hub_phase2 pi_threads_steer_natively"),
+    ("P3.hints", P3, "T3", "The modifier picks the mode, and the hint line says what Enter does right now (send / steer / queue-because-it-cannot-steer) and names the other two", "test", "-p loom-app --lib compose"),
+    ("P3.ui-thread", P3, "T3", "UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once", "test", "-p loom-app --test ui_phase2 the_thread_composer_steers"),
+    ("P3.ui-coordinator", P3, "T3", "UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends", "test", "-p loom-app --test ui_phase2 the_coordinator_composer_queues"),
+    ("P3.scene.composer-queue", P3, "T3", "Scene: both composers with queued messages and hint lines", "scene", "composer-queue"),
+    ("P3.real.R13", P3, "T3", "REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply", "real", "r13"),
+    ("P3.real.R14", P3, "T3", "REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it)", "real", "r14"),
     ("P1.real.R11", P1, "T1", "REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends", "real", "r11"),
 ]
 
@@ -228,6 +241,7 @@ SCENE_KEYS = {
     "strip-tool": ["strip", "strip-field", "strip-chip:t-0002", "strip-chip:t-0004"],
     "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "cperm:req-1:allow", "cperm:req-1:deny"],
     "strip-parked": ["strip", "strip-field", "strip-chip:t-0002", "limits", "limits-5h", "limits-7d", "limits-5h-reset"],
+    "composer-queue": ["composer-queue", "cqueue:1", "cqueue:1:remove", "cqueue:2", "composer-hint", "thread-queue", "tqueue:5", "tqueue:5:remove", "tqueue:5:send", "thread-composer-hint"],
     "thread-parked": ["thread-park", "thread-continue", "thread-state", "strip-chip:t-0002"],
     "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
 }

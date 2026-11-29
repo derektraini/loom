@@ -382,6 +382,14 @@ pub struct Schedule {
     pub next_run: Option<i64>,
 }
 
+/// A message the user queued behind the coordinator's current turn (the composer's queue mode).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeldMessage {
+    pub id: u64,
+    pub text: String,
+    pub ts: i64,
+}
+
 /// Live plan-limit meters from the provider's `rate_limit_event`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RateMeters {

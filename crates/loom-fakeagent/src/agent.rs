@@ -57,6 +57,9 @@ struct Agent {
     state: SessionState,
     role: String,
     bidirectional: bool,
+    /// `--replay-user-messages`: echo each user message when it is taken, and fold a message
+    /// that arrives mid-turn into the running turn at the next tool boundary (as the real CLI does).
+    replay: bool,
     wants_schema: bool,
     rx: Receiver<Input>,
     queue: VecDeque<String>,
@@ -154,6 +157,7 @@ pub fn run(args: &[String]) -> i32 {
         state,
         role,
         bidirectional,
+        replay: args.iter().any(|a| a == "--replay-user-messages"),
         wants_schema,
         rx,
         queue,
@@ -286,6 +290,9 @@ impl Agent {
         self.usage_override = rule.get("usage").filter(|u| u.is_object()).cloned();
 
         self.out.init();
+        if self.replay {
+            self.out.user_replay(&text);
+        }
         let outcome = self.play(&rule);
         self.finish_turn(outcome);
         self.in_turn = false;
@@ -508,6 +515,18 @@ impl Agent {
             }
         }
         self.out.tool_result(&id, step["result"].as_str().unwrap_or("ok"), step["is_error"].as_bool().unwrap_or(false));
+        // A tool boundary: messages that arrived during the turn are taken into it now (a steer).
+        // Without the replay flag they stay queued and run as the next turn (the old behaviour).
+        if self.replay {
+            self.pump(Duration::from_millis(0));
+            while let Some(text) = self.queue.pop_front() {
+                self.out.user_replay(&text);
+                self.log.push("steered", json!({"turn": self.state.turns, "text": text}));
+                if let Flow::Stop(o) = self.say(&format!("Noted: {text}"), 0, 1) {
+                    return Flow::Stop(o);
+                }
+            }
+        }
         Flow::Continue
     }
 

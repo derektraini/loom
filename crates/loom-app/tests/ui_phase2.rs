@@ -222,3 +222,122 @@ fn a_limit_with_no_reset_time_waits_on_you_and_says_manual_resume_only() {
     pump_until(&mut rt, 20.0, "finished", |rt| rt.state.thread("t-0001").is_some_and(|t| t.turns == 2 && t.limit_park.is_none()));
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+// ---- P3: composer send modes -----------------------------------------------------------------
+
+fn key_enter(rt: &mut rune::Runtime<loom_app::state::UiState>, cmd: bool, alt: bool) {
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd, alt, ..Mods::default() } });
+    rt.frame(1.0 / 60.0);
+}
+
+fn type_in(rt: &mut rune::Runtime<loom_app::state::UiState>, field: &str, text: &str) {
+    click(rt, field);
+    type_text(rt, text);
+}
+
+fn keys_with(rt: &rune::Runtime<loom_app::state::UiState>, prefix: &str, suffix: &str) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with(prefix) && k.ends_with(suffix)).collect()
+}
+
+#[test]
+fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
+    let long = json!([{"text": "Starting.", "delay_ms": 5}, {"tool": "Bash", "input": {"command": "sleep 3"}, "run_ms": 2500, "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}]);
+    let rules = json!([
+        coord("long job", "Started **Long job**.", json!([{"type": "start_thread", "title": "Long job", "prompt": "do the long job", "repo": "demo", "kind": "code"}])),
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "do the long job"}, "script": long},
+        {"when": {"role": "thread", "contains": "queued request"}, "script": [{"report": {"status": "done", "summary": "Queued one done"}}]},
+        {"when": {"role": "thread", "contains": "run forever"}, "script": [{"text": "tick ", "delay_ms": 50, "repeat": 400}]},
+        {"when": {"role": "thread", "contains": "do this instead"}, "script": [{"report": {"status": "done", "summary": "Did the other thing"}}]},
+    ]);
+    let f = Fake::new("p3-thread", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    send_message(&mut rt, "A long job please");
+    pump_until(&mut rt, 20.0, "the thread card", |rt| has(rt, "thread-card:t-0001"));
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 20.0, "the tool running", |rt| strip(rt).contains("running sleep 3"));
+
+    // While a turn runs, the hint says Enter steers, and names the other two modes.
+    let hint = text_under(&rt, "thread-composer-hint");
+    assert!(hint.starts_with("Enter steers the running turn") && hint.contains("Cmd+Enter stops it and sends") && hint.contains("Option+Enter queues"), "{hint}");
+
+    // Enter: steer. The message is sent now and marked as steering, then as steered.
+    type_in(&mut rt, "thread-composer-input", "also update the changelog");
+    enter(&mut rt);
+    pump_until(&mut rt, 5.0, "the steer in the transcript", |rt| screen_text(rt).contains("also update the changelog"));
+    assert!(!has(&rt, "thread-queue"), "a steer is not queued");
+
+    // Option+Enter: queue. Listed by the composer with remove controls; the strip says queued.
+    type_in(&mut rt, "thread-composer-input", "queued request");
+    key_enter(&mut rt, false, true);
+    type_in(&mut rt, "thread-composer-input", "drop me");
+    key_enter(&mut rt, false, true);
+    pump_until(&mut rt, 5.0, "two queued rows", |rt| keys_with(rt, "tqueue:", ":remove").len() == 2);
+    assert!(text_under(&rt, "thread-queue").contains("queued request") && text_under(&rt, "thread-queue").contains("drop me"));
+    assert!(rt.state.thread_draft.text.is_empty(), "the draft was taken");
+    pump_until(&mut rt, 5.0, "queued on the strip", |rt| strip(rt).contains("2 queued"));
+    let drop = rt.state.view().unwrap().transcripts["t-0001"].iter().find(|i| i.text == "drop me").unwrap().n;
+    click(&mut rt, &format!("tqueue:{drop}:remove"));
+    pump_until(&mut rt, 5.0, "one queued row", |rt| keys_with(rt, "tqueue:", ":remove").len() == 1);
+    assert!(!screen_text(&rt).contains("drop me"));
+
+    // The turn ends: the steer was folded into it, and the queued message is sent as the next turn.
+    pump_until(&mut rt, 20.0, "the steer acknowledged", |rt| screen_text(rt).contains("steered into the running turn"));
+    pump_until(&mut rt, 20.0, "the queued turn", |rt| screen_text(rt).contains("Queued one done"));
+    pump_until(&mut rt, 10.0, "idle", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state != ThreadState::Working));
+    assert!(!has(&rt, "thread-queue"));
+    assert_eq!(rt.state.thread("t-0001").unwrap().turns, 2, "the steer did not become a turn of its own");
+    assert!(text_under(&rt, "thread-composer-hint").starts_with("Enter sends straight to this thread"), "idle: the hint changes back");
+
+    // Cmd+Enter: interrupt and send.
+    type_in(&mut rt, "thread-composer-input", "run forever");
+    enter(&mut rt);
+    pump_until(&mut rt, 20.0, "working again", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working) && strip(rt).contains("writing a reply"));
+    type_in(&mut rt, "thread-composer-input", "do this instead");
+    key_enter(&mut rt, true, false);
+    pump_until(&mut rt, 20.0, "the interrupting message answered", |rt| screen_text(rt).contains("Did the other thing"));
+    assert!(screen_text(&rt).contains("Stopped."));
+    let sent: Vec<String> = loom_fakeagent::invocations(&f.log).iter().flat_map(|c| c["turns"].as_array().cloned().unwrap_or_default()).filter_map(|t| t["text"].as_str().map(str::to_owned)).filter(|t| !t.contains("<event")).collect();
+    assert_eq!(sent, ["do the long job", "queued request", "run forever", "do this instead"], "each message reached the CLI once, in order; the removed one never did");
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_coordinator_composer_queues_while_busy_and_cmd_enter_interrupts() {
+    let rules = json!([
+        {"when": {"role": "coordinator", "event_contains": "first question"}, "delay_ms": 1500, "envelope": {"say": "First answer.", "actions": []}},
+        coord("second question", "Second answer.", json!([])),
+        {"when": {"role": "coordinator", "event_contains": "slow question"}, "delay_ms": 9000, "envelope": {"say": "Slow answer.", "actions": []}},
+        coord("urgent question", "Urgent answer.", json!([])),
+    ]);
+    let f = Fake::new("p3-coord", rules);
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    assert!(text_under(&rt, "composer-hint").starts_with("Enter sends"));
+    send_message(&mut rt, "first question");
+    pump_until(&mut rt, 10.0, "the coordinator busy", |rt| rt.state.view().unwrap().busy);
+    // Busy: the hint says Enter queues, and why.
+    pump_until(&mut rt, 5.0, "the busy hint", |rt| text_under(rt, "composer-hint").starts_with("Enter queues this behind the coordinator's turn (it cannot be steered mid-turn)"));
+    send_message(&mut rt, "second question");
+    type_in(&mut rt, "composer-input", "drop me");
+    key_enter(&mut rt, false, true);
+    pump_until(&mut rt, 5.0, "two queued rows", |rt| keys_with(rt, "cqueue:", ":remove").len() == 2);
+    assert!(inside(&rt, "composer-queue", &keys_with(&rt, "cqueue:", ":remove")[0]));
+    assert!(!rt.state.view().unwrap().conv.iter().any(|e| e.text == "second question"), "queued, not yet in the conversation");
+    let drop = rt.state.view().unwrap().held.iter().find(|h| h.text == "drop me").unwrap().id;
+    click(&mut rt, &format!("cqueue:{drop}:remove"));
+    pump_until(&mut rt, 20.0, "both answers", |rt| screen_text(rt).contains("Second answer."));
+    assert!(screen_text(&rt).contains("First answer.") && !has(&rt, "composer-queue"));
+    assert!(!rt.state.view().unwrap().conv.iter().any(|e| e.text.contains("drop me")));
+
+    // Cmd+Enter stops the coordinator's turn and sends.
+    send_message(&mut rt, "slow question");
+    pump_until(&mut rt, 10.0, "the slow turn", |rt| rt.state.view().unwrap().busy && screen_text(rt).contains("slow question"));
+    type_in(&mut rt, "composer-input", "urgent question");
+    key_enter(&mut rt, true, false);
+    pump_until(&mut rt, 8.0, "the urgent answer", |rt| screen_text(rt).contains("Urgent answer."));
+    assert!(screen_text(&rt).contains("Stopped to send your next message."));
+    assert!(!screen_text(&rt).contains("Slow answer."));
+    loom_app::bridge::shutdown(&mut rt.state);
+}

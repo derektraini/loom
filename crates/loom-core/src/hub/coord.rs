@@ -34,6 +34,67 @@ impl Hub {
         self.enqueue(slug, Event::UserMessage { id: format!("m-{n}"), text }, Some(format!("m-{n}")), 0, 0);
     }
 
+    /// A composer message with a send mode. The coordinator is a one-shot process per turn, so
+    /// it cannot be steered: while it is busy, `Steer` and `Queue` both hold the message (listed,
+    /// removable) until it is free; `Interrupt` stops the turn in flight and sends at once.
+    pub(crate) fn send_user_with(&mut self, slug: &str, text: String, mode: SendMode) {
+        let text = text.trim().to_owned();
+        if text.is_empty() || !self.accepting(slug) {
+            return;
+        }
+        let Some(p) = self.projects.get(slug) else { return };
+        let (running, busy) = (p.coord.is_some(), p.coord.is_some() || !p.queue.is_empty());
+        match mode {
+            SendMode::Interrupt if running => {
+                // Persist and queue the new message first, so it is what the coordinator picks
+                // up when the stopped turn is cleared.
+                let n = self.conv_push(slug, "user", text.clone(), |_| {});
+                self.queue_push(slug, Event::UserMessage { id: format!("m-{n}"), text }, Some(format!("m-{n}")), 0, 0, Origin::User, 0);
+                self.stop_coordinator(slug, "Stopped to send your next message.");
+            }
+            SendMode::Steer | SendMode::Queue if busy => {
+                let now = self.now();
+                let Some(p) = self.projects.get_mut(slug) else { return };
+                let id = p.held.iter().map(|h| h.id).max().unwrap_or(0) + 1;
+                p.held.push(HeldMessage { id, text, ts: now });
+                self.save_held(slug);
+            }
+            _ => self.send_user(slug, text),
+        }
+    }
+
+    fn save_held(&self, slug: &str) {
+        if let Some(p) = self.projects.get(slug) {
+            let _ = store::write_json(&self.store.project_dir(slug).join("coordinator/held.json"), &p.held);
+        }
+        self.emit_coord_queue(slug);
+    }
+
+    pub(crate) fn emit_coord_queue(&self, slug: &str) {
+        if let Some(p) = self.projects.get(slug) {
+            self.emit(UiEvent::CoordQueue { slug: slug.to_owned(), items: p.held.clone() });
+        }
+    }
+
+    pub(crate) fn remove_held(&mut self, slug: &str, id: u64) {
+        if let Some(p) = self.projects.get_mut(slug) {
+            p.held.retain(|h| h.id != id);
+        }
+        self.save_held(slug);
+    }
+
+    /// The coordinator is free: the messages queued behind it enter the conversation, in order.
+    fn release_held(&mut self, slug: &str) {
+        let Some(p) = self.projects.get_mut(slug) else { return };
+        let held = std::mem::take(&mut p.held);
+        for h in held {
+            // Persist first, as for any user message.
+            let n = self.conv_push(slug, "user", h.text.clone(), |_| {});
+            self.queue_push(slug, Event::UserMessage { id: format!("m-{n}"), text: h.text }, Some(format!("m-{n}")), 0, 0, Origin::User, 0);
+        }
+        self.save_held(slug);
+    }
+
     pub(crate) fn enqueue(&mut self, slug: &str, event: Event, id: Option<String>, hop: u8, attempt: u8) {
         let origin = match &event {
             Event::UserMessage { .. } | Event::Repair { .. } => Origin::User,
@@ -56,6 +117,9 @@ impl Hub {
     /// Start the next coordinator turn if none is running. User messages go ahead of reports.
     pub(crate) fn pump(&mut self, slug: &str) {
         let now = self.now();
+        if self.projects.get(slug).is_some_and(|p| p.coord.is_none() && !p.held.is_empty() && p.meta.status == ProjectStatus::Active) {
+            self.release_held(slug);
+        }
         let Some(p) = self.projects.get_mut(slug) else { return };
         if p.coord.is_some() || p.queue.is_empty() || p.meta.status != ProjectStatus::Active {
             self.emit_coord(slug);
