@@ -774,7 +774,7 @@ impl UiState {
                     if let Some(Confirm::Replace { names, .. }) = &mut self.confirm {
                         *names = clashes;
                     } else {
-                        self.toast(format!("{} file(s) already exist in the library and were not replaced.", clashes.len()));
+                        self.toast(format!("{} already in the library and not replaced.", loom_core::words::plural(clashes.len(), "file")));
                     }
                 } else if matches!(self.confirm, Some(Confirm::Replace { .. })) {
                     self.confirm = None;

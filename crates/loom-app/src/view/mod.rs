@@ -17,6 +17,7 @@ pub mod todos;
 
 use crate::state::{Confirm, Screen, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use rune::{Cx, El, col, row, text};
 use rune_kit::shell::{self, SplitView, Toolbar};
@@ -56,7 +57,9 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
 fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> El {
     let title = s.project().map(|p| p.name.clone()).unwrap_or_else(|| "Loom".to_owned());
     let has_project = s.project().is_some();
-    let mut toolbar = Toolbar::new().title(title);
+    // The project's name, cut at the end when the toolbar is narrow, with the whole name as
+    // tooltip (the kit's own title would cut it with none).
+    let mut toolbar = Toolbar::new().center(trunc::end(text(title.clone()).key("title").font(k.ty.ui_medium).color(k.c.text_base), title));
     if has_project {
         let open = s.inspector.is_open();
         let attention = s.view().is_some_and(|v| v.attention);
@@ -126,7 +129,7 @@ fn confirm_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
             if *worktrees > 0 {
                 body = body.child(
                     rune_kit::Checkbox::new(remove)
-                        .label(format!("Also remove {worktrees} clean thread worktree(s) (dirty ones are kept)"))
+                        .label(format!("Also remove {} (dirty ones are kept)", loom_core::words::plural(*worktrees, "clean thread worktree")))
                         .on_toggle(|s: &mut UiState| {
                             if let Some(Confirm::Delete { remove_worktrees, .. }) = &mut s.confirm {
                                 *remove_worktrees = !*remove_worktrees;

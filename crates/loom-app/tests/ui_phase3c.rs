@@ -76,7 +76,10 @@ fn the_import_list_opens_from_the_overview_with_its_rows_in_words() {
     let order: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("import-row:") && k.matches(':').count() == 1).collect();
     assert_eq!(order, [row_key(CLAUDE_ID), row_key(PI_ID), row_key(GONE_ID)]);
     let claude = text_under(&rt, &row_key(CLAUDE_ID));
-    assert!(claude.contains("Fix the flaky checkout test") && claude.contains("active 5m ago") && claude.contains(&s(&f.repo)) && claude.contains("claude") && claude.contains("Resumes the claude session"), "{claude}");
+    // R2: the directory reads relative to the project root; the project folder itself is its
+    // folder's name, and the absolute path is not on screen.
+    let folder = f.repo.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(claude.contains("Fix the flaky checkout test") && claude.contains("active 5m ago") && claude.contains(&folder) && !claude.contains(&s(&f.repo)) && claude.contains("claude") && claude.contains("Resumes the claude session"), "{claude}");
     assert!(!claude.contains("differs from the project folder"), "the project folder itself: {claude}");
     let pi = text_under(&rt, &row_key(PI_ID));
     assert!(pi.contains("Draft the release notes") && pi.contains("pi") && pi.contains("Resumes the pi session") && pi.contains("differs from the project folder (subfolder)") && pi.contains("active 3h ago"), "{pi}");

@@ -7,6 +7,7 @@
 
 use crate::state::UiState;
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::prompts::{self, Prompt};
 use rune::{Align, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row, spacer, text};
@@ -346,7 +347,7 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                 .description(preview.clone())
                 .checked(selected)
                 .on_press_tx(move |s: &mut UiState, tx: &mut Tx| choose(s, &body_text, tx))
-                .child(col().grow(1.0).shrink().gap(1.0).child(text(pr.name.clone()).font(k.ty.small_medium).color(k.c.text_base).truncate()).child(theme::faint(k, preview).truncate()))
+                .child(col().grow(1.0).shrink().gap(1.0).child(trunc::end(text(pr.name.clone()).font(k.ty.small_medium).color(k.c.text_base), pr.name.clone())).child(trunc::end(theme::faint(k, preview.clone()), preview)))
                 .child(scope_pill(k, *global))
                 .child(row().gap(2.0).group_opacity(if selected { 1.0 } else { 0.0 }, 1.0).child(edit).child(del));
             body = body.child(col().w_full().px(4.0).child(item));
@@ -358,8 +359,8 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .py(6.0)
         .gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(theme::faint(k, "Up and Down move · Enter inserts without sending · Esc closes").truncate().grow(1.0).shrink())
-        .child(theme::faint(k, format!("{} prompt{}", list.len(), if list.len() == 1 { "" } else { "s" })).nowrap().key("picker-count"));
+        .child(trunc::end(theme::faint(k, "Up and Down move · Enter inserts without sending · Esc closes"), "Up and Down move · Enter inserts without sending · Esc closes").grow(1.0).shrink())
+        .child(theme::faint(k, loom_core::words::plural(list.len(), "prompt")).nowrap().key("picker-count"));
     let panel = col()
         .key("picker")
         .w(460.0)
@@ -430,7 +431,7 @@ pub fn manager(s: &UiState, k: &Kit) -> El {
                     .border(1.0, k.c.border_weak)
                     .role("group")
                     .label(pr.name.clone())
-                    .child(col().grow(1.0).shrink().gap(2.0).child(text(pr.name.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate()).child(theme::faint(k, preview).truncate()))
+                    .child(col().grow(1.0).shrink().gap(2.0).child(trunc::end(text(pr.name.clone()).font(k.ty.ui_medium).color(k.c.text_base), pr.name.clone())).child(trunc::end(theme::faint(k, preview.clone()), preview)))
                     .child(
                         IconButton::new(&EDIT)
                             .variant(IconButtonVariant::GhostMuted)

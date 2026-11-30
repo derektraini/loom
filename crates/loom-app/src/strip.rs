@@ -8,7 +8,8 @@
 
 use crate::dither::Mode;
 use crate::state::UiState;
-use loom_core::model::{ThreadMeta, ThreadState, clip};
+use loom_core::model::{ThreadMeta, ThreadState};
+use loom_core::words;
 
 /// How long an outcome sentence ("Coordinator sent … to a new thread") stays up, in seconds.
 pub const OUTCOME_SECS: f64 = 7.0;
@@ -234,7 +235,7 @@ pub fn model(s: &UiState) -> Model {
         // A permission prompt holds a running turn, so it leads; then oldest first.
         ts.sort_by_key(|t| (waiting_kind(t) != "permission", t.updated));
         for t in ts {
-            let what = if t.limit_park.is_some() { format!("usage limit in {} (resume it manually)", clip(&t.title, 40)) } else { format!("{} in {}", waiting_kind(t), clip(&t.title, 40)) };
+            let what = if t.limit_park.is_some() { format!("usage limit in {} (resume it manually)", t.title) } else { format!("{} in {}", waiting_kind(t), t.title) };
             waiting_items.push(((*slug).to_owned(), Some(t.id.clone()), what));
         }
         for e in v.conv.iter().filter(|e| e.kind == "route_choice" && e.status == "open") {
@@ -242,7 +243,7 @@ pub fn model(s: &UiState) -> Model {
             waiting_items.push(((*slug).to_owned(), None, "a routing choice in the conversation".to_owned()));
         }
     }
-    let waiting = waiting_items.first().map(|(slug, tid, what)| Waiting { count: waiting_items.len(), text: format!("{} waiting on you: {what}", waiting_items.len()), slug: slug.clone(), tid: tid.clone() });
+    let waiting = waiting_items.first().map(|(slug, tid, what)| Waiting { count: waiting_items.len(), text: format!("{} waiting on you: {what}", words::number(waiting_items.len())), slug: slug.clone(), tid: tid.clone() });
 
     // ---- the coordinator -------------------------------------------------------------------
     let mut coordinator = None;
@@ -262,7 +263,7 @@ pub fn model(s: &UiState) -> Model {
             Some(name(text))
         } else {
             let n = v.threads.iter().filter(|t| t.state == ThreadState::Working && t.origin == "coordinator").count();
-            (n > 0 && Some(*slug) == s.current.as_deref()).then(|| format!("Coordinator is waiting on {n} thread{}", if n == 1 { "" } else { "s" }))
+            (n > 0 && Some(*slug) == s.current.as_deref()).then(|| format!("Coordinator is waiting on {}", words::plural(n, "thread")))
         };
         if said.is_some() {
             coordinator = said;
@@ -277,7 +278,7 @@ pub fn model(s: &UiState) -> Model {
     let mut parked_frac: Option<f32> = None;
     for slug in &slugs {
         let Some(v) = s.views.get(*slug) else { continue };
-        let chip = |t: &ThreadMeta, text: String, whole: bool, elapsed: Option<String>, tone: Tone, rank: Rank| Chip { slug: (*slug).to_owned(), tid: t.id.clone(), title: clip(&t.title, 36), text, whole, elapsed, tone, rank };
+        let chip = |t: &ThreadMeta, text: String, whole: bool, elapsed: Option<String>, tone: Tone, rank: Rank| Chip { slug: (*slug).to_owned(), tid: t.id.clone(), title: t.title.clone(), text, whole, elapsed, tone, rank };
         let mut ts: Vec<&ThreadMeta> = v.threads.iter().collect();
         ts.sort_by(|a, b| a.id.cmp(&b.id));
         for t in ts {
@@ -285,7 +286,7 @@ pub fn model(s: &UiState) -> Model {
             let fresh = |until: f64| until > clock;
             if let Some(n) = s.notes.iter().find(|n| n.slug == *slug && n.tid == t.id && fresh(n.until)) {
                 // A named event (finished, resumed) is this thread's one truth while it is fresh.
-                let text = if n.whole { format!("{} {}", clip(&t.title, 36), n.text) } else { n.text.clone() };
+                let text = if n.whole { format!("{} {}", t.title, n.text) } else { n.text.clone() };
                 chips.push(chip(t, text, n.whole, None, n.tone, Rank::Working));
                 continue;
             }
@@ -298,7 +299,7 @@ pub fn model(s: &UiState) -> Model {
                     };
                     let silent = now - a.last_event;
                     if silent >= STALL_SECS {
-                        chips.push(chip(t, format!("No events from {} for {} min", clip(&t.title, 36), silent / 60), true, Some(elapsed(now - a.turn_started)), Tone::Warn, Rank::Stalled));
+                        chips.push(chip(t, format!("No events from {} for {} min", t.title, silent / 60), true, Some(elapsed(now - a.turn_started)), Tone::Warn, Rank::Stalled));
                         continue;
                     }
                     let running_tool = !matches!(a.action.as_str(), loom_core::activity::STARTING | loom_core::activity::THINKING | loom_core::activity::WRITING);
@@ -309,7 +310,7 @@ pub fn model(s: &UiState) -> Model {
                     }
                     let mut text = if now - a.action_since >= LONG_WAIT_SECS { format!("Still working: {}", a.action) } else { a.action.clone() };
                     if a.queued > 0 {
-                        text.push_str(&format!(" · {} queued", a.queued));
+                        text.push_str(&format!(" · {} queued", words::number(a.queued)));
                     }
                     chips.push(chip(t, text, false, Some(elapsed(now - a.turn_started)), Tone::Normal, Rank::Working));
                 }
@@ -618,4 +619,62 @@ mod tests {
         assert_eq!(elapsed(3725), "1h 02m");
         assert_eq!(elapsed(-4), "0s");
     }
+
+    /// R2: every counted phrase the strip makes, at 0, 1, 2 and 100.
+    #[test]
+    fn counted_phrases_at_0_1_2_and_100() {
+        for n in [0usize, 1, 2, 100] {
+            let mut s = state();
+            let now = s.now();
+            let template = v(&mut s).threads[0].clone();
+            v(&mut s).threads.clear();
+            for i in 0..n {
+                let mut w = template.clone();
+                w.id = format!("t-9{i:03}");
+                w.title = format!("Waiting {i}");
+                w.state = ThreadState::WaitingOnYou;
+                w.reason = "Needs permission: Bash".into();
+                let mut c = template.clone();
+                c.id = format!("t-8{i:03}");
+                c.state = ThreadState::Working;
+                c.origin = "coordinator".into();
+                v(&mut s).threads.push(w);
+                v(&mut s).threads.push(c.clone());
+                let mut a = act(&c.id, "editing a.ts", now - 5, now - 1, now);
+                a.queued = n;
+                v(&mut s).activity.push(a);
+            }
+            let m = model(&s);
+            if n == 0 {
+                assert!(m.waiting.is_none() && m.coordinator.is_none() && m.chips.is_empty());
+                continue;
+            }
+            let w = m.waiting.as_ref().unwrap();
+            assert_eq!(w.count, n);
+            assert_eq!(w.text, format!("{n} waiting on you: permission in Waiting 0"));
+            let threads = if n == 1 { "1 thread".to_owned() } else { format!("{n} threads") };
+            assert_eq!(m.coordinator.as_deref(), Some(format!("Coordinator is waiting on {threads}").as_str()));
+            assert!(m.chips[0].text.ends_with(&format!(" · {n} queued")), "{}", m.chips[0].text);
+        }
+    }
+
+    /// R2: titles are passed whole; the view cuts them to the room there is.
+    #[test]
+    fn titles_are_never_clipped_by_character_count() {
+        let mut s = state();
+        let long = "Fix the flaky checkout total test that fails when a nightly CI run crosses midnight in UTC";
+        let t = &mut v(&mut s).threads[2];
+        t.title = long.into();
+        t.state = ThreadState::WaitingOnYou;
+        t.reason = "Needs permission: Bash".into();
+        let now = s.now();
+        let t = &mut v(&mut s).threads[1];
+        t.title = long.into();
+        t.state = ThreadState::Working;
+        v(&mut s).activity.push(act("t-0002", "thinking", now - 5, now - 1, now));
+        let m = model(&s);
+        assert!(m.waiting.unwrap().text.ends_with(long));
+        assert_eq!(m.chips[0].title, long);
+    }
+
 }

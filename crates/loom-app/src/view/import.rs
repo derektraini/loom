@@ -3,6 +3,7 @@
 
 use crate::state::UiState;
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
@@ -53,7 +54,7 @@ pub fn entry(_s: &UiState, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .child(Button::new("Import session").variant(ButtonVariant::Outline).control_size(ControlSize::Small).icon(&theme::PLUS).help("Continue a session you started in the claude or pi CLI, as a thread of this project").on_press(open).build(k).press_scale(theme::motion::PRESS_SCALE).key("overview-import"))
-        .child(theme::faint(k, "Bring in work you started in the claude or pi CLI").truncate().grow(1.0).shrink())
+        .child(trunc::end(theme::faint(k, "Bring in work you started in the claude or pi CLI"), "Bring in work you started in the claude or pi CLI").grow(1.0).shrink())
 }
 
 /// "3 h ago", "just now".
@@ -90,9 +91,20 @@ fn row_el(s: &UiState, k: &Kit, r: &ImportRow, now: i64) -> El {
         .child(theme::pill(k, r.provider.clone(), if r.provider == "pi" { k.c.info.icon } else { k.c.text_accent }).key(format!("{key}:provider")))
         .child(text(kind.clone()).key(format!("{key}:kind")).font(k.ty.text_xsmall_medium).color(kind_ink))
         .child(theme::faint(k, active(now, r.last_active)).key(format!("{key}:active")));
-    let mut place = row().w_full().gap(6.0).center_y().child(text(r.cwd.clone()).key(format!("{key}:dir")).font(k.ty.mono).color(k.c.text_muted).truncate_head().shrink());
+    // The folder relative to the project's repositories ("~" outside them). The absolute path
+    // is said only in the folder-difference warning, cut in the middle.
+    let roots = s.project().map(trunc::project_roots).unwrap_or_default();
+    let shown = trunc::display_path(&r.cwd, &roots, &trunc::home(s.fixture));
+    let mut place = col().w_full().gap(3.0).child(trunc::middle(text(shown.clone()).key(format!("{key}:dir")).font(k.ty.mono).color(k.c.text_muted), r.cwd.clone()).w_full());
     if r.differs {
-        place = place.child(text(format!("differs from the project folder ({})", r.place)).key(format!("{key}:differs")).font(k.ty.text_xsmall).color(k.c.warning.icon).nowrap());
+        place = place.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text(format!("differs from the project folder ({}):", r.place)).key(format!("{key}:differs")).font(k.ty.text_xsmall).color(k.c.warning.icon).nowrap())
+                .child(trunc::middle(text(r.cwd.clone()).key(format!("{key}:abs")).font(k.ty.mono).color(k.c.warning.icon), r.cwd.clone()).grow(1.0).shrink()),
+        );
     }
     let label = format!(
         "{}. {}, {}, {}, in {}{}",
@@ -100,8 +112,8 @@ fn row_el(s: &UiState, k: &Kit, r: &ImportRow, now: i64) -> El {
         r.provider,
         kind,
         active(now, r.last_active),
-        r.cwd,
-        if r.differs { format!(", which differs from the project folder ({})", r.place) } else { String::new() }
+        shown,
+        if r.differs { format!(", which differs from the project folder ({}): {}", r.place, r.cwd) } else { String::new() }
     );
     theme::card(k)
         .key(key.clone())
@@ -113,7 +125,7 @@ fn row_el(s: &UiState, k: &Kit, r: &ImportRow, now: i64) -> El {
                 .px(12.0)
                 .pt(10.0)
                 .gap(10.0)
-                .child(text(r.first_prompt.clone()).key(format!("{key}:prompt")).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink())
+                .child(trunc::end(text(r.first_prompt.clone()).key(format!("{key}:prompt")).font(k.ty.ui).color(k.c.text_base), r.first_prompt.clone()).grow(1.0).shrink())
                 .child(action),
         )
         .child(col().w_full().px(12.0).pt(6.0).pb(10.0).gap(5.0).child(facts).child(place))
@@ -183,7 +195,8 @@ pub fn thread_note(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
         c = c.child(row().w_full().gap(10.0).center_y().child(button).child(theme::faint(k, format!("A fresh {to} thread, briefed with a handoff packet built from this transcript.")).wrap().grow(1.0).shrink()));
     } else {
         let mut words = format!("Imported from the {} CLI session {short}, resumed in place: your messages continue that same session.", i.provider);
-        words.push_str(&format!(" It works in {}", t.cwd));
+        let roots = s.project().map(trunc::project_roots).unwrap_or_default();
+        words.push_str(&format!(" It works in {}", trunc::display_path(&t.cwd, &roots, &trunc::home(s.fixture))));
         words.push_str(if differs { ", which differs from the project folder." } else { ", the project folder." });
         c = c.child(text(words).key("thread-imported-where").font(k.ty.text_xsmall).color(k.c.text_muted).wrap());
     }

@@ -3,6 +3,7 @@
 
 use crate::state::{OverviewTab, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::model::*;
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Kit, SegmentedControl};
@@ -110,8 +111,20 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
         }
         members.sort_by_key(|t| std::cmp::Reverse(t.updated));
         let ink = theme::state_color(k, members[0].state);
-        let mut g = col().key(format!("group:{group}")).w_full().gap(2.0).role("group").label(label).child(
-            row().w_full().px(4.0).pb(4.0).gap(6.0).center_y().child(theme::dot(ink)).child(text(label).font(k.ty.text_xsmall_medium).color(k.c.text_muted)).child(theme::faint(k, members.len().to_string())),
+        // The count is its own element; the group reads as words: "Waiting on you, 2 threads".
+        let said = group_label(label, members.len());
+        let mut g = col().key(format!("group:{group}")).w_full().gap(2.0).role("group").label(said.clone()).child(
+            row()
+                .key(format!("group:{group}:head"))
+                .w_full()
+                .px(4.0)
+                .pb(4.0)
+                .gap(6.0)
+                .center_y()
+                .label(said)
+                .child(theme::dot(ink))
+                .child(text(label).key(format!("group:{group}:label")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+                .child(theme::faint(k, loom_core::words::number(members.len())).key(format!("group:{group}:count"))),
         );
         for t in members {
             g = g.child(thread_row(s, k, t, now));
@@ -121,6 +134,11 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
         shown += 1;
     }
     k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+}
+
+/// A group header as words: "Waiting on you, 2 threads".
+pub fn group_label(label: &str, n: usize) -> String {
+    format!("{label}, {}", loom_core::words::plural(n, "thread"))
 }
 
 fn thread_row(_s: &UiState, k: &Kit, t: &ThreadMeta, now: i64) -> El {
@@ -138,15 +156,20 @@ fn thread_row(_s: &UiState, k: &Kit, t: &ThreadMeta, now: i64) -> El {
     } else {
         t.branch.clone().unwrap_or_else(|| "research".into())
     };
-    let mut head = row().w_full().gap(8.0).center_y().child(text(t.title.clone()).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink());
+    // A branch differs at its end: cut in the middle. Anything else is a preview: cut at the end.
+    let is_branch = t.branch.as_deref() == Some(sub.as_str());
+    let mut head = row().w_full().gap(8.0).center_y().child(trunc::end(text(t.title.clone()).font(k.ty.ui).color(k.c.text_base), t.title.clone()).grow(1.0).shrink());
     if t.state == ThreadState::Queued {
         head = head.child(theme::pill(k, "queued", k.c.text_muted));
     }
     if t.git.ahead > 0 || t.git.dirty {
-        head = head.child(theme::faint(k, if t.git.dirty { format!("+{} · uncommitted", t.git.ahead) } else { format!("+{} commit{}", t.git.ahead, if t.git.ahead == 1 { "" } else { "s" }) }));
+        head = head.child(theme::faint(k, if t.git.dirty { format!("+{} · uncommitted", t.git.ahead) } else { format!("+{}", loom_core::words::plural(t.git.ahead as usize, "commit")) }));
     }
     head = head.child(theme::faint(k, theme::age(now, t.updated)));
-    k.interactive(col().w_full().px(10.0).py(8.0).gap(3.0).radius(k.radius.md).role("button").label(format!("{}, {}", t.title, t.state.label())).focusable(true).child(head).child(text(clip(&sub, 110)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate()))
+    k.interactive(col().w_full().px(10.0).py(8.0).gap(3.0).radius(k.radius.md).role("button").label(format!("{}, {}", t.title, t.state.label())).focusable(true).child(head).child({
+        let el = text(sub.clone()).key(format!("thread:{}:sub", t.id)).font(k.ty.text_xsmall).color(k.c.text_muted);
+        if is_branch { trunc::middle(el, sub) } else { trunc::end(el, sub) }
+    }))
         .press_scale(theme::motion::PRESS_SCALE)
         .on_press_tx(move |s: &mut UiState, tx: &mut rune::Tx| {
             // Thread switching never animates.

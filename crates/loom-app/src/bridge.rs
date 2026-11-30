@@ -47,7 +47,7 @@ fn set_badge(count: u32) {
             let label = match count {
                 0 => String::new(),
                 1 => "1 thing is waiting on you".to_owned(),
-                n => format!("{n} things are waiting on you"),
+                n => format!("{} are waiting on you", loom_core::words::plural(n as usize, "thing")),
             };
             w.set_taskbar(rune::Taskbar::new().badge(count, label));
         }

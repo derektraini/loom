@@ -11,6 +11,7 @@ use crate::dither;
 use crate::state::{Screen, UiState};
 use crate::strip::{self, Chip, Model, Segment, Tone};
 use crate::theme::{self, motion};
+use crate::trunc;
 use rune::{Cx, El, TextStyle, Tx, row, text};
 use rune_kit::Kit;
 
@@ -100,7 +101,7 @@ fn width(k: &Kit, sg: &Segment) -> f32 {
 }
 
 fn more_words(n: usize) -> String {
-    format!("+{n} more")
+    format!("+{} more", loom_core::words::number(n))
 }
 
 fn more_width(k: &Kit, n: usize) -> f32 {
@@ -121,7 +122,7 @@ fn waiting(k: &Kit, w: &strip::Waiting, squeeze: Option<f32>) -> El {
     let (slug, tid) = (w.slug.clone(), w.tid.clone());
     let mut words = text(w.text.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_accent).nowrap();
     if squeeze.is_some() {
-        words = words.truncate().shrink().min_w(0.0);
+        words = trunc::end(words, w.text.clone()).shrink().min_w(0.0);
     }
     let pill = row()
         .key("strip-waiting")
@@ -143,7 +144,7 @@ fn waiting(k: &Kit, w: &strip::Waiting, squeeze: Option<f32>) -> El {
 fn coordinator(k: &Kit, c: &str, squeeze: Option<f32>) -> El {
     let mut t = text(c.to_owned()).key("strip-coordinator").font(k.ty.text_xsmall).color(k.c.text_base).nowrap();
     if let Some(w) = squeeze {
-        t = t.truncate().max_w(w).shrink().min_w(0.0);
+        t = trunc::end(t, c.to_owned()).max_w(w).shrink().min_w(0.0);
     }
     motion::appear(t, motion::POPOVER)
 }
@@ -160,7 +161,7 @@ fn chip(k: &Kit, c: &Chip, squeeze: Option<f32>) -> El {
     let (slug, tid) = (c.slug.clone(), c.tid.clone());
     let title = |t: String| {
         let el = text(t).font(k.ty.text_xsmall_medium).color(k.c.text_base).nowrap();
-        if squeeze.is_some() { el.truncate().shrink().min_w(0.0) } else { el }
+        if squeeze.is_some() { trunc::end(el, c.title.clone()).shrink().min_w(0.0) } else { el }
     };
     let mut r = row().key(format!("strip-chip:{}", c.tid)).h(20.0).gap(CHIP_GAP).center_y().role("button").label(c.sentence()).focusable(true);
     match (c.whole, squeeze.and(c.text.find(&c.title))) {
@@ -200,7 +201,7 @@ fn more(k: &Kit, dropped: &[Segment]) -> El {
         .radius(10.0)
         .fill(k.c.layer_02)
         .role("button")
-        .label(format!("{} more: {}", dropped.len(), said.join(". ")))
+        .label(format!("{} more: {}", loom_core::words::number(dropped.len()), said.join(". ")))
         .help(said.join("\n"))
         .focusable(true)
         .child(text(words).font(k.ty.text_xsmall_medium).color(k.c.text_muted).nowrap())

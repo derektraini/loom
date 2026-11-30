@@ -3,6 +3,7 @@
 
 use crate::state::{Screen, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::model::ThreadState;
 use rune::{Cx, El, Tx, col, row, text};
@@ -70,7 +71,10 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .child(theme::pill(k, state.label(), theme::state_color(k, state)))
-        .child(theme::muted(k, format!("{} file{} changed · +{adds} −{dels} · never pushed", files.len(), if files.len() == 1 { "" } else { "s" })).grow(1.0).shrink().truncate())
+        .child({
+            let said = format!("{} · +{adds} −{dels} · never pushed", loom_core::words::phrase(files.len(), "file", "changed"));
+            trunc::end(theme::muted(k, said.clone()), said).grow(1.0).shrink()
+        })
         .child(fix)
         .child(copy)
         .child(merge)
@@ -91,7 +95,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let sent = comments.iter().filter(|c| c.sent.is_some()).count();
     let mut count = loom_core::comments::count_text(comments);
     if sent > 0 {
-        count.push_str(&format!(" · {sent} sent"));
+        count.push_str(&format!(" · {} sent", loom_core::words::number(sent)));
     }
     let comment_bar = row()
         .key("review-comments")
@@ -101,7 +105,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .child(text(count).key("review-comments-count").font(k.ty.small).color(if comments.iter().any(|c| c.is_open()) { k.c.text_base } else { k.c.text_muted }).nowrap())
-        .child(theme::faint(k, "Hover a line and press + to comment. Comments are saved with the thread and sent only when you send them.").truncate().grow(1.0).shrink())
+        .child(trunc::end(theme::faint(k, "Hover a line and press + to comment. Comments are saved with the thread and sent only when you send them."), "Hover a line and press + to comment. Comments are saved with the thread and sent only when you send them.").grow(1.0).shrink())
         .child(send);
 
     let mut body = col().key("review").w_full().h_full().min_h(0.0).child(summary);
@@ -185,7 +189,7 @@ fn comment_card(k: &Kit, slug: &str, tid: &str, c: &DiffComment, with_reference:
         .key(format!("comment:{id}:delete"));
     let mut head = row().w_full().gap(8.0).center_y().child(theme::pill(k, if open { "Open" } else { "Resolved" }, if open { k.c.text_accent } else { k.c.success.icon }));
     if with_reference {
-        head = head.child(text(c.reference()).font(k.ty.mono).color(k.c.text_muted).truncate().shrink());
+        head = head.child(trunc::middle(text(c.reference()).font(k.ty.mono).color(k.c.text_muted), c.reference()).shrink());
     }
     if c.sent.is_some() {
         head = head.child(theme::faint(k, "sent to the thread").nowrap());

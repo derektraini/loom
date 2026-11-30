@@ -3,7 +3,8 @@
 use crate::state::UiState;
 use crate::theme;
 use loom_core::hub::Command;
-use loom_core::model::{ProjectStatus, ThreadState, clip};
+use loom_core::model::{ProjectStatus, ThreadState};
+use loom_core::words::plural;
 use rune::El;
 use rune_kit::Kit;
 use rune_kit::shell::{RowStatus, Sidebar, SidebarRow, SidebarSection};
@@ -31,13 +32,13 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
         let subtitle = match p.status {
             ProjectStatus::Paused => "Paused".to_owned(),
             // The busy mark is never left to speak for itself: the row says what is busy.
-            _ if working && !waiting && running > 0 => format!("{running} thread{} working", if running == 1 { "" } else { "s" }),
+            // The goal is passed whole: the row cuts it to the room it has (R3 gives it two lines).
+            _ if working && !waiting && running > 0 => format!("{} working", plural(running, "thread")),
             _ if working && !waiting => "Coordinator is thinking…".to_owned(),
-            _ if !p.goal.is_empty() => clip(&p.goal, 48),
+            _ if !p.goal.is_empty() => p.goal.clone(),
             _ => match v.map(|v| v.threads.iter().filter(|t| t.state != ThreadState::Resolved).count()).unwrap_or(0) {
                 0 => "No open threads".to_owned(),
-                1 => "1 open thread".to_owned(),
-                n => format!("{n} open threads"),
+                n => plural(n, "open thread"),
             },
         };
         // The project's icon sits in the row's 16 point leading slot: the row keeps its height and

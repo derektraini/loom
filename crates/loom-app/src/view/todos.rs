@@ -4,6 +4,7 @@
 
 use crate::state::{ProjectView, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::model::ConvEntry;
 use loom_core::todos::{self, Todo, TodoPatch};
@@ -50,7 +51,8 @@ fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool) -> El {
         .key(format!("{prefix}:{id}:done"));
     let mut words = col().grow(1.0).shrink().gap(1.0).child(text(t.text.clone()).font(k.ty.small).color(if done { k.c.text_faint } else { k.c.text_base }).wrap());
     if let Some(src) = &t.source {
-        words = words.child(text(format!("{} · {}", src.reference(), src.thread)).key(format!("{prefix}:{id}:ref")).font(k.ty.mono).color(k.c.text_faint).truncate());
+        let said = format!("{} · {}", src.reference(), src.thread);
+        words = words.child(trunc::middle(text(said.clone()).key(format!("{prefix}:{id}:ref")).font(k.ty.mono).color(k.c.text_faint), said));
     }
     let mut r = row()
         .key(format!("{prefix}:{id}"))

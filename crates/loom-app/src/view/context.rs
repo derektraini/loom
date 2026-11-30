@@ -3,6 +3,7 @@
 
 use crate::state::{Confirm, ProjectView, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::model::LibItem;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, spacer, text};
@@ -46,7 +47,7 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
         })
         .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
         .key("context-add-folder");
-    let head = row().w_full().px(12.0).pb(8.0).gap(6.0).center_y().child(theme::faint(k, format!("{} item{}", v.library.len(), if v.library.len() == 1 { "" } else { "s" }))).child(spacer()).child(add_files).child(add_folder);
+    let head = row().w_full().px(12.0).pb(8.0).gap(6.0).center_y().child(theme::faint(k, loom_core::words::plural(v.library.len(), "item"))).child(spacer()).child(add_files).child(add_folder);
 
     let lib_dir = s.current.as_ref().map(|slug| s.home.join("projects").join(slug).join("library")).unwrap_or_default();
     let body = if v.library.is_empty() {
@@ -85,7 +86,7 @@ fn item(k: &Kit, it: &LibItem, abs: PathBuf, slug: String) -> El {
         .hover(k.c.hover)
         .hover_group()
         .child(rune::icon(&rune_kit::glyphs::FILE_TEXT, 16.0).color(k.c.icon_muted))
-        .child(col().grow(1.0).shrink().gap(1.0).child(text(name.clone()).font(k.ty.small).color(k.c.text_base).truncate()).child(theme::faint(k, sub).truncate()))
+        .child(col().grow(1.0).shrink().gap(1.0).child(trunc::middle(text(name.clone()).font(k.ty.small).color(k.c.text_base), name.clone())).child(trunc::middle(theme::faint(k, sub.clone()), sub)))
         .child(theme::pill(k, badge, ink))
         .child(IconButton::new(&theme::REVEAL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Open {name}")).help("Open").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
             if tx.open_path(&open_path).is_err() {

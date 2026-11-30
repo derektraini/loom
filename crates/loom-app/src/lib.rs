@@ -12,6 +12,7 @@ pub mod scenes;
 pub mod state;
 pub mod strip;
 pub mod theme;
+pub mod trunc;
 pub mod view;
 
 use rune::{App, AppSpec, Chrome, KeyEvent, Tx};

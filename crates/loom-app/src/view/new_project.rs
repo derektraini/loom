@@ -2,6 +2,7 @@
 
 use crate::state::{NewProject, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::Command;
 use rune::{El, FileDialogOptions, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, TextArea, TextInput};
@@ -55,11 +56,17 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
             .key(key.to_owned())
     };
     let mut context = col().w_full().gap(6.0).child(text("Context").font(k.ty.small_medium).color(k.c.text_base)).child(row().gap(6.0).flex_wrap().child(pick("Repository", "np-add-repo", 0)).child(pick("Files", "np-add-files", 1)).child(pick("Folder", "np-add-folder", 2)));
+    // The chosen repositories are the project's roots-to-be: a file inside one reads relative
+    // to it; anything else has the home folder as "~".
+    let roots: Vec<trunc::Root> = np.repos.iter().map(|p| trunc::Root::new(p.display().to_string(), (np.repos.len() > 1).then(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))).collect();
+    let home = trunc::home(s.fixture);
     for (i, p) in np.repos.iter().enumerate() {
-        context = context.child(chosen(k, "Repository", &p.display().to_string(), format!("np-repo:{i}"), move |s: &mut UiState| drop(s.new_project.repos.remove(i))));
+        let full = p.display().to_string();
+        context = context.child(chosen(k, "Repository", &trunc::display_path(&full, &[], &home), &full, format!("np-repo:{i}"), move |s: &mut UiState| drop(s.new_project.repos.remove(i))));
     }
     for (i, p) in np.files.iter().enumerate() {
-        context = context.child(chosen(k, "Library", &p.display().to_string(), format!("np-file:{i}"), move |s: &mut UiState| drop(s.new_project.files.remove(i))));
+        let full = p.display().to_string();
+        context = context.child(chosen(k, "Library", &trunc::display_path(&full, &roots, &home), &full, format!("np-file:{i}"), move |s: &mut UiState| drop(s.new_project.files.remove(i))));
     }
     if !np.repos.is_empty() {
         context = context.child(Checkbox::new(np.explore).label("Have Claude look at the repository and suggest starting threads").description("Suggestions only; nothing starts until you say so.").on_toggle(|s: &mut UiState| s.new_project.explore = !s.new_project.explore).build(k).key("np-explore"));
@@ -72,17 +79,27 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
     Dialog::new("new-project", "New project").open(np.open).width(520.0).fit().on_close(close).child(body).build(k, layer);
 }
 
-fn chosen(k: &Kit, kind: &str, path: &str, key: String, remove: impl Fn(&mut UiState) + 'static) -> El {
+/// The widest a context chip grows: a deep path is cut in the middle within it.
+pub const CHIP_MAX: f32 = 420.0;
+
+/// One chosen repository or file: its kind, the path as shown (cut in the middle, the whole
+/// path as tooltip), and a remove control that never shrinks or clips.
+fn chosen(k: &Kit, kind: &str, shown: &str, full: &str, key: String, remove: impl Fn(&mut UiState) + 'static) -> El {
     row()
         .key(key.clone())
         .w_full()
+        .max_w(CHIP_MAX)
+        .min_w(0.0)
         .h(30.0)
-        .px(8.0)
+        .pl(8.0)
+        .pr(2.0)
         .gap(8.0)
         .center_y()
         .radius(k.radius.sm)
         .fill(k.c.layer_02)
+        .role("group")
+        .label(format!("{kind}: {full}"))
         .child(theme::pill(k, kind, k.c.text_muted))
-        .child(text(path.to_owned()).font(k.ty.text_xsmall).color(k.c.text_base).truncate_head().grow(1.0).shrink())
+        .child(trunc::middle(text(shown.to_owned()).key(format!("{key}:path")).font(k.ty.text_xsmall).color(k.c.text_base), full.to_owned()).grow(1.0).shrink())
         .child(IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove").on_press(remove).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("{key}-remove")))
 }

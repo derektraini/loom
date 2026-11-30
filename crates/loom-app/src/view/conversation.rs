@@ -3,6 +3,7 @@
 
 use crate::state::UiState;
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::{Command, Route, SendMode};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
@@ -162,7 +163,8 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
         "handoff_suggestion" => handoff_suggestion(s, k, slug, key, e),
         "fanout_card" => super::fanout::card(s, k, key, e),
         "fanout_suggestion" => super::fanout::suggestion(s, k, slug, key, e),
-        _ => row().key(key).w_full().child(text(e.text.clone()).font(k.ty.small).color(k.c.text_faint).wrap()),
+        // System lines ("Saved to memory: …") wrap within the column at every width.
+        _ => row().key(key).w_full().child(text(e.text.clone()).font(k.ty.small).color(k.c.text_faint).wrap().grow(1.0).shrink().min_w(0.0)),
     }
 }
 
@@ -194,7 +196,7 @@ fn thread_card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
                     .gap(10.0)
                     .center_y()
                     .child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted))
-                    .child(col().grow(1.0).shrink().gap(2.0).child(text(e.text.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate()).child(theme::faint(k, format!("{tid} · {place}")).truncate()))
+                    .child(col().grow(1.0).shrink().gap(2.0).child(trunc::end(text(e.text.clone()).font(k.ty.ui_medium).color(k.c.text_base), e.text.clone())).child(trunc::middle(theme::faint(k, format!("{tid} · {place}")), format!("{tid} · {place}"))))
                     .child(match t {
                         Some(t) if t.limit_park.is_some() => theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1),
                         _ => theme::pill(k, if state == ThreadState::Queued { "Queued" } else { state.label() }, ink),
@@ -238,7 +240,7 @@ fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
                 .transition_motion(theme::motion::ease_out(theme::motion::CARD), theme::motion::ease_out(theme::motion::CARD * theme::motion::EXIT_RATIO))
                 .enter_delay(theme::motion::stagger(i))
                 .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-                .child(col().grow(1.0).shrink().gap(2.0).child(text(item.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap()).child(theme::faint(k, clip(&item.prompt.replace('\n', " "), 140)).wrap()))
+                .child(col().grow(1.0).shrink().gap(2.0).child(text(item.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap()).child(trunc::end_lines(theme::faint(k, item.prompt.replace('\n', " ")), item.prompt.clone(), 3)))
                 .children(item.repo.as_ref().map(|r| theme::pill(k, r.clone(), k.c.text_muted)))
                 .child(trailing),
         );
@@ -349,7 +351,7 @@ fn route_choice(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) ->
         for t in open {
             let (sl, tid) = (slug.to_owned(), t.id.clone());
             card = card.child(
-                k.interactive(row().w_full().px(14.0).py(7.0).gap(8.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).role("button").label(format!("Send to {}", t.title)).focusable(true).child(theme::dot(theme::state_color(k, t.state))).child(text(t.title.clone()).font(k.ty.small).color(k.c.text_base).truncate().grow(1.0).shrink()).child(theme::faint(k, t.id.clone())))
+                k.interactive(row().w_full().px(14.0).py(7.0).gap(8.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).role("button").label(format!("Send to {}", t.title)).focusable(true).child(theme::dot(theme::state_color(k, t.state))).child(trunc::end(text(t.title.clone()).font(k.ty.small).color(k.c.text_base), t.title.clone()).grow(1.0).shrink()).child(theme::faint(k, t.id.clone())))
                     .on_press(move |s: &mut UiState| {
                         s.route_pick = None;
                         s.send(Command::RouteChoice { slug: sl.clone(), entry: n, choice: Route::Existing(tid.clone()) });
@@ -436,6 +438,7 @@ fn fanout_button(k: &Kit, paused: bool) -> El {
 
 /// One queued message in a composer's queue: the word "Queued", the text, and its controls.
 pub fn queued_row(k: &Kit, body: &str, key: String, send_now: Option<El>, remove: El) -> El {
+    let text_key = format!("{key}:text");
     row()
         .key(key)
         .w_full()
@@ -448,7 +451,7 @@ pub fn queued_row(k: &Kit, body: &str, key: String, send_now: Option<El>, remove
         .border(1.0, k.c.border_weak)
         .role("listitem")
         .child(text("Queued").font(k.ty.text_xsmall_medium).color(k.c.text_muted).nowrap())
-        .child(text(body.replace('\n', " ")).font(k.ty.small).color(k.c.text_base).truncate().grow(1.0).shrink())
+        .child(trunc::end(text(body.replace('\n', " ")).key(text_key).font(k.ty.small).color(k.c.text_base), body.to_owned()).grow(1.0).shrink())
         .children(send_now)
         .child(remove)
 }

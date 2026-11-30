@@ -2,6 +2,7 @@
 
 use crate::state::{Confirm, SETTINGS_TABS, Screen, SettingsTab, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::{Command, ProjectPatch};
 use loom_core::model::*;
 use loom_core::usage;
@@ -223,7 +224,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
         let (n, b) = (name.clone(), body.clone());
         let selected = s.memory_file.as_deref() == Some(name.as_str());
         files = files.child(
-            k.interactive(row().w_full().px(10.0).py(7.0).gap(8.0).center_y().radius(k.radius.md).fill(if selected { k.c.layer_02 } else { rune::Color::TRANSPARENT }).role("button").label(format!("Open {name}")).focusable(true).child(rune::icon(&rune_kit::glyphs::FILE_TEXT, 16.0).color(k.c.icon_muted)).child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).grow(1.0).shrink()).child(theme::faint(k, format!("{entries} entr{}", if entries == 1 { "y" } else { "ies" }))))
+            k.interactive(row().w_full().px(10.0).py(7.0).gap(8.0).center_y().radius(k.radius.md).fill(if selected { k.c.layer_02 } else { rune::Color::TRANSPARENT }).role("button").label(format!("Open {name}")).focusable(true).child(rune::icon(&rune_kit::glyphs::FILE_TEXT, 16.0).color(k.c.icon_muted)).child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).grow(1.0).shrink()).child(theme::faint(k, loom_core::words::plural_with(entries, "entry", "entries"))))
                 .on_press(move |s: &mut UiState| {
                     s.memory_file = Some(n.clone());
                     s.memory_edit = TextEdit::new(b.clone());
@@ -295,7 +296,11 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
                     .py(10.0)
                     .gap(10.0)
                     .center_y()
-                    .child(col().grow(1.0).shrink().gap(2.0).child(text(r.name.clone()).font(k.ty.ui_medium).color(k.c.text_base)).child(theme::faint(k, format!("{} · base {}", r.path, if r.base.is_empty() { "(current branch)" } else { &r.base })).truncate_head()).children((!on).then(|| text("No worktree: threads edit this folder directly and can collide with each other and with you.").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap())))
+                    .child(col().grow(1.0).shrink().gap(2.0).child(text(r.name.clone()).font(k.ty.ui_medium).color(k.c.text_base)).child({
+                        // The repository's folder (the home folder as "~"), cut in the middle.
+                        let said = format!("{} · base {}", trunc::display_path(&r.path, &[], &trunc::home(s.fixture)), if r.base.is_empty() { "(current branch)" } else { &r.base });
+                        trunc::middle(theme::faint(k, said.clone()), format!("{} · base {}", r.path, if r.base.is_empty() { "(current branch)" } else { &r.base }))
+                    }).children((!on).then(|| text("No worktree: threads edit this folder directly and can collide with each other and with you.").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap())))
                     .child(Switch::new(on).label("Use worktree").on_toggle(move |s: &mut UiState| {
                         let mut repos = all_a.clone();
                         repos[i].use_worktree = !on;
@@ -378,7 +383,7 @@ fn usage_tab(s: &UiState, k: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-            .child(text(title).font(if strong { k.ty.ui_medium } else { k.ty.small }).color(k.c.text_base).truncate().grow(1.0).shrink())
+            .child(trunc::end(text(title.clone()).font(if strong { k.ty.ui_medium } else { k.ty.small }).color(k.c.text_base), title).grow(1.0).shrink())
             .child(cell(t.turns.to_string(), 44.0, k.c.text_base))
             .child(cell(theme::tokens(t.input), 64.0, k.c.text_base))
             .child(cell(theme::tokens(t.output), 64.0, k.c.text_base))

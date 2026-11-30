@@ -3,6 +3,7 @@
 
 use crate::state::{Screen, ThreadTab, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::hub::{Command, PermChoice, SendMode};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
@@ -81,19 +82,35 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     }));
     let menu = menu.build(k, layer);
 
-    let mut head = row().w_full().px(8.0).pt(10.0).pb(6.0).gap(4.0).center_y().child(back).child(text(t.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate().grow(1.0).shrink());
+    // The thread's identity in its own surface: it wraps to two lines before it is cut.
+    let mut head = row().w_full().px(8.0).pt(10.0).pb(6.0).gap(4.0).center_y().child(back).child(trunc::wrap(text(t.title.clone()).key("thread-title").font(k.ty.ui_medium).color(k.c.text_base), t.title.clone()).grow(1.0).shrink());
     if working {
         let (sl, th) = (slug.clone(), tid.to_owned());
         head = head.child(Button::new("Stop").variant(ButtonVariant::Outline).control_size(ControlSize::Small).icon(&theme::STOP).on_press(move |s: &mut UiState| s.send(Command::StopThread { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-stop"));
     }
     head = head.child(menu);
 
+    // "t-0002 · opus · <branch>": the id and the model never shrink; only the branch is cut, in
+    // the middle, where branches are alike. The repository is the project's, so it is not said.
     let place = match (&t.repo, &t.branch) {
-        (Some(r), Some(b)) => format!("{r} · {b}"),
-        (Some(r), None) => format!("{r} · no worktree"),
+        (Some(_), Some(b)) => b.clone(),
+        (Some(_), None) => "no worktree".to_owned(),
         _ => "research".to_owned(),
     };
-    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
+    let ids = row()
+        .key("thread-meta")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .center_y()
+        .label(format!("{} · {} · {place}", t.id, t.model))
+        .child(theme::faint(k, t.id.clone()).key("thread-meta-id").nowrap())
+        .child(theme::faint(k, "·").nowrap().a11y_hidden())
+        .child(theme::faint(k, t.model.clone()).key("thread-meta-model").nowrap())
+        .child(theme::faint(k, "·").nowrap().a11y_hidden())
+        .child(trunc::middle(theme::faint(k, place.clone()).key("thread-meta-place"), place).shrink());
+    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(ids);
     if t.provider != "claude" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
@@ -119,7 +136,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         // The providers this thread has run on, oldest first. On its own line: the row above is
         // already full (state, id, model, place, the provider pill, Review).
         let words = trail.join(", then ");
-        top = top.child(row().w_full().px(14.0).pb(8.0).child(theme::faint(k, format!("Ran on {words}")).key("thread-trail").label(format!("Ran on {words}")).truncate()));
+        top = top.child(row().w_full().px(14.0).pb(8.0).child(trunc::end(theme::faint(k, format!("Ran on {words}")).key("thread-trail").label(format!("Ran on {words}")), format!("Ran on {words}"))));
     }
     top = top.children(super::import::thread_note(s, k, t));
     // A park has its own, fuller line below; the bare reason would only repeat it.
@@ -172,12 +189,16 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let mut list = col().key("thread-list").w_full().px(14.0).py(12.0).gap(10.0);
     // Queued and removed messages are not part of the conversation yet (or ever): the queue sits
     // by the composer.
+    // Paths in tool rows and permission cards read relative to the thread's worktree (or the
+    // project's repositories); outside them the home folder is "~".
+    let (roots, home) = (trunc::thread_roots(Some(p), &t.cwd), trunc::home(s.fixture));
     for it in items.iter().filter(|i| !(i.kind == "user" && matches!(i.status.as_str(), "queued" | "removed"))) {
+        let shown = if matches!(it.kind.as_str(), "tool" | "permission") { trunc::display_path(&it.detail, &roots, &home) } else { String::new() };
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
-            "permission" => item(k, &slug, tid, it),
+            "permission" => item(k, &slug, tid, it, &shown),
             "handoff" => handoff(s, k, tid, it),
-            _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, k.dark), || item(k, &slug, tid, it)),
+            _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, &shown, k.dark), || item(k, &slug, tid, it, &shown)),
         });
     }
     let stream = v.streams.get(tid).map(String::as_str).unwrap_or("");
@@ -276,7 +297,7 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
         let mut head = row().w_full().gap(8.0).center_y().child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base).nowrap()).child(theme::faint(k, format!("{} ago", theme::age(now, cp.ts))).nowrap()).child(spacer());
         // The count belongs to a turn: what that turn changed since the checkpoint before it.
         if cp.oid.is_some() && cp.kind == "turn" {
-            head = head.child(theme::pill(k, format!("{} file{} changed", cp.files_changed, if cp.files_changed == 1 { "" } else { "s" }), k.c.text_muted));
+            head = head.child(theme::pill(k, loom_core::words::phrase(cp.files_changed as usize, "file", "changed"), k.c.text_muted).key(format!("checkpoint:{}:changed", cp.id)));
         }
         let btn = |label: &str, what: RevertWhat, suffix: &str, enabled: bool| {
             let (th, id) = (tid.to_owned(), cp.id);
@@ -296,7 +317,7 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
                 .key(format!("checkpoint:{}", cp.id))
                 .role("group")
                 .label(format!("{title}: {}", cp.summary))
-                .child(col().w_full().px(12.0).pt(10.0).gap(4.0).child(head).child(text(cp.summary.clone()).font(k.ty.small).color(k.c.text_muted).wrap().max_lines(2)))
+                .child(col().w_full().px(12.0).pt(10.0).gap(4.0).child(head).child(trunc::end_lines(text(cp.summary.clone()).font(k.ty.small).color(k.c.text_muted), cp.summary.clone(), 2)))
                 .child(row().w_full().px(12.0).pt(8.0).pb(10.0).gap(6.0).flex_wrap().child(btn("Revert files", RevertWhat::Files, "files", has_files)).child(btn("Revert chat", RevertWhat::Chat, "chat", true)).child(btn("Revert both", RevertWhat::Both, "both", has_files))),
         );
     }
@@ -374,7 +395,8 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
     col().key(key).w_full().child(inner)
 }
 
-fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
+/// One transcript item. `shown` is the tool detail as displayed (paths made relative).
+fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El {
     let key = format!("item:{}", it.n);
     match it.kind.as_str() {
         "user" => {
@@ -413,9 +435,15 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
                 .label(format!("{} {}", it.tool, it.status))
                 .child(theme::dot(ink))
                 .child(text(it.tool.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                .child(text(it.detail.replace('\n', " ")).font(k.ty.mono).color(k.c.text_muted).truncate().grow(1.0).shrink())
+                .child({
+                    // A path is cut in the middle (its file name is what differs); a command is a
+                    // preview, cut at the end. Either way the whole detail is the tooltip.
+                    let one = shown.replace('\n', " ");
+                    let el = text(one.clone()).key(format!("item:{}:detail", it.n)).font(k.ty.mono).color(k.c.text_muted);
+                    if trunc::is_path(&one) || matches!(it.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") { trunc::middle(el, one) } else { trunc::end(el, one) }.grow(1.0).shrink()
+                })
         }
-        "permission" => permission(k, slug, tid, key, it),
+        "permission" => permission(k, slug, tid, key, it, shown),
         "report" => {
             let (label, ink) = match it.status.as_str() {
                 "needs_input" => ("Needs input", k.c.warning.icon),
@@ -440,11 +468,11 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
 /// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
 /// raised surface with its shadow and a solid warning rule down its leading edge. Answered, it
 /// settles to a plain record.
-pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
+pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem, shown: &str) -> El {
     let req = it.id.clone();
     let heading = format!("{} wants permission", it.tool);
     let live = it.status == "open";
-    let body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(text(it.detail.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere().max_lines(8));
+    let body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(trunc::end_lines(text(shown.to_owned()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere(), shown.to_owned(), 8));
     let mut card = if live {
         let c = col().key(key).w_full().radius(k.radius.lg).fill(k.c.surface_raised).border(1.0, k.c.warning.border).clip_rounded(k.radius.lg).pl(4.0).role("group").label(format!("{} wants permission", it.tool));
         k.elevate(c, &k.elevation.raised).child(rune::el().key(format!("perm:{req}:rule")).w(4.0).fill(k.c.warning.icon).pin(Some(0.0), Some(0.0), None, Some(0.0)).a11y_hidden()).child(body)

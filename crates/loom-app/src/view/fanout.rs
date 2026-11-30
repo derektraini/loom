@@ -4,6 +4,7 @@
 
 use crate::state::{FanoutDialog, Screen, UiState};
 use crate::theme;
+use crate::trunc;
 use loom_core::fanout::{Candidate, cost_words, diff_summary, elapsed_words, pick_refusal};
 use loom_core::hub::Command;
 use loom_core::model::*;
@@ -120,7 +121,7 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .child(spacer())
         .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(k).press_scale(theme::motion::PRESS_SCALE).key("fanout-cancel"))
-        .child(Button::new(format!("Start {n} attempts")).variant(ButtonVariant::Contrast).disabled(!can).on_press(start).build(k).press_scale(theme::motion::PRESS_SCALE).key("fanout-start"));
+        .child(Button::new(format!("Start {}", loom_core::words::plural(n as usize, "attempt"))).variant(ButtonVariant::Contrast).disabled(!can).on_press(start).build(k).press_scale(theme::motion::PRESS_SCALE).key("fanout-start"));
     Dialog::new("fanout", "Fan out").open(true).width(540.0).fit().on_close(close).child(body.child(actions)).build(k, layer);
 }
 
@@ -152,10 +153,10 @@ fn group_words(g: &FanoutGroup, threads: &[ThreadMeta]) -> String {
         "picked" => {
             let at = g.winner.as_ref().and_then(|w| g.members.iter().position(|m| m == w)).map_or(0, |i| i + 1);
             let archived = members.iter().filter(|t| t.archived).count();
-            format!("Attempt {at} was picked and merged into {}. {archived} archived.", g.base)
+            format!("Attempt {at} was picked and merged into {}. {} archived.", g.base, loom_core::words::number(archived))
         }
-        "closed" => format!("{} attempts from {} at {short}. Closed without a winner.", g.members.len(), g.base),
-        _ => format!("{} attempts from {} at {short} · {done} finished · {working} working", g.members.len(), g.base),
+        "closed" => format!("{} from {} at {short}. Closed without a winner.", loom_core::words::plural(g.members.len(), "attempt"), g.base),
+        _ => format!("{} from {} at {short} · {} finished · {} working", loom_core::words::plural(g.members.len(), "attempt"), g.base, loom_core::words::number(done), loom_core::words::number(working)),
     }
 }
 
@@ -231,15 +232,19 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         .child(text(format!("−{}", c.deletions)).font(k.ty.mono).color(k.c.danger.icon).nowrap())
         // The file count is said once, by the summary line below; this line adds only where the
         // numbers come from when that is not the branch's commits.
-        .children((c.from_checkpoint || c.dirty).then(|| theme::faint(k, if c.from_checkpoint { "· from its last checkpoint" } else { "· some uncommitted" }).truncate().shrink()));
+        .children((c.from_checkpoint || c.dirty).then(|| {
+            let note = if c.from_checkpoint { "· from its last checkpoint" } else { "· some uncommitted" };
+            trunc::end(theme::faint(k, note), note).shrink()
+        }));
     // One line of what changed, so Open diff deepens rather than gates.
-    let gist = text(diff_summary(files, &c.file_lines)).key(format!("{key}:diff-summary")).font(k.ty.text_xsmall).color(k.c.text_muted).truncate();
+    let gist_words = diff_summary(files, &c.file_lines);
+    let gist = trunc::end(text(gist_words.clone()).key(format!("{key}:diff-summary")).font(k.ty.text_xsmall).color(k.c.text_muted), gist_words);
     let mut list = col().key(format!("{key}:files")).w_full().gap(2.0).role("list").label("Files changed");
     for f in c.files.iter().take(6) {
-        list = list.child(text(f.clone()).font(k.ty.mono).color(k.c.text_muted).truncate_head().role("listitem"));
+        list = list.child(trunc::middle(text(f.clone()).font(k.ty.mono).color(k.c.text_muted), f.clone()).role("listitem"));
     }
     if files > 6 {
-        list = list.child(theme::faint(k, format!("and {} more", files - 6)));
+        list = list.child(theme::faint(k, format!("and {} more", loom_core::words::number(files - 6))));
     }
     let said: El = if matches!(state, ThreadState::Working) {
         // Never a spinner: the dither field and the words.
@@ -264,7 +269,7 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         .padding(14.0)
         .gap(10.0)
         .child(head)
-        .child(theme::faint(k, c.branch.clone()).truncate_head())
+        .child(trunc::middle(theme::faint(k, c.branch.clone()).key(format!("{key}:branch")), c.branch.clone()))
         .child(stat)
         .child(gist)
         .child(list)
@@ -341,7 +346,10 @@ pub fn overview_groups(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> O
                 .radius(k.radius.md)
                 .fill(k.c.layer_01)
                 .border(1.0, k.c.border_weak)
-                .child(col().grow(1.0).shrink().gap(2.0).child(text(format!("Fan-out · {}", g.title)).font(k.ty.ui_medium).color(k.c.text_base).truncate()).child(text(group_words(g, &v.threads)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate()))
+                .child({
+                    let (title, words) = (format!("Fan-out · {}", g.title), group_words(g, &v.threads));
+                    col().grow(1.0).shrink().gap(2.0).child(trunc::end(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base), title)).child(trunc::end(text(words.clone()).font(k.ty.text_xsmall).color(k.c.text_muted), words))
+                })
                 .child(compare),
         );
     }
@@ -360,7 +368,7 @@ pub fn card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
         let ink = t.map_or(k.c.text_faint, |t| if t.archived { k.c.text_faint } else { theme::state_color(k, t.state) });
         dots = dots.child(theme::dot(ink));
     }
-    let words = g.map(|g| group_words(g, threads)).unwrap_or_else(|| format!("{} attempts", e.items.len()));
+    let words = g.map(|g| group_words(g, threads)).unwrap_or_else(|| loom_core::words::plural(e.items.len(), "attempt"));
     let open = gid.clone();
     let compare = Button::new("Compare").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| open_compare(s, &open)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("fanout-card:{gid}:compare"));
     col().key(key).w_full().child(
@@ -372,7 +380,7 @@ pub fn card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
                 .gap(10.0)
                 .center_y()
                 .child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted))
-                .child(col().grow(1.0).shrink().gap(3.0).child(text(format!("Fan-out · {}", e.text)).font(k.ty.ui_medium).color(k.c.text_base).truncate()).child(row().gap(8.0).center_y().child(dots).child(theme::faint(k, words).truncate().shrink())))
+                .child(col().grow(1.0).shrink().gap(3.0).child(trunc::end(text(format!("Fan-out · {}", e.text)).font(k.ty.ui_medium).color(k.c.text_base), format!("Fan-out · {}", e.text))).child(row().gap(8.0).center_y().child(dots).child(trunc::end(theme::faint(k, words.clone()), words).shrink())))
                 .child(compare),
         ),
     )
@@ -395,8 +403,8 @@ pub fn suggestion(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) 
             .pb(6.0)
             .gap(4.0)
             .child(text(heading).font(k.ty.ui_medium).color(k.c.text_base).wrap())
-            .child(theme::faint(k, clip(&item.prompt.replace('\n', " "), 200)).wrap())
-            .child(theme::faint(k, format!("{count} attempts{}, compared side by side.", item.repo.as_ref().map(|r| format!(" in {r}")).unwrap_or_default()))),
+            .child(trunc::end_lines(theme::faint(k, item.prompt.replace('\n', " ")), item.prompt.clone(), 4))
+            .child(theme::faint(k, format!("{}{}, compared side by side.", loom_core::words::plural(count as usize, "attempt"), item.repo.as_ref().map(|r| format!(" in {r}")).unwrap_or_default()))),
     );
     let footer = match e.status.as_str() {
         "open" => {
