@@ -165,12 +165,17 @@ pub fn assemble(p: &Packet) -> String {
         if !t.reason.is_empty() {
             state.push_str(&format!(" ({})", clip(&t.reason, 80)));
         }
+        // Which provider the thread runs on now (and where it ran before), so a handoff can be
+        // suggested sensibly.
+        let trail = t.provider_trail();
+        let provider = if trail.len() > 1 { format!("{} (was {})", t.provider, trail[..trail.len() - 1].join(", ")) } else { t.provider.clone() };
         out.push_str(&format!(
-            "{} | {} | {} | {} | {} | {}\n",
+            "{} | {} | {} | {} | {} | {} | {}\n",
             t.id,
             esc(&t.title),
             esc(&state),
             esc(&place),
+            esc(&provider),
             age(p.now, t.updated),
             esc(&clip(&t.last_report.replace('\n', " "), THREAD_REPORT_CHARS))
         ));
@@ -187,6 +192,7 @@ pub fn assemble(p: &Packet) -> String {
             "thread_card" => format!("[started thread {}: {}]", e.thread.as_deref().unwrap_or("?"), e.text),
             "suggestions" => format!("[you suggested: {}]", e.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>().join("; ")),
             "proposal" => format!("[you proposed new instructions: {}]", e.status),
+            "handoff_suggestion" => format!("[you suggested a provider handoff for {}: {}]", e.thread.as_deref().unwrap_or("?"), e.status),
             "system" => format!("[note: {}]", e.text),
             _ => continue,
         };
@@ -256,7 +262,7 @@ mod tests {
         assert!(s.contains("name=\"Demo &lt;app&gt;\""));
         assert!(s.contains("goal=\"Ship &quot;it&quot;\""));
         assert!(s.contains("What is 2+2? &lt;b&gt;"));
-        assert!(s.contains("t-0001 | Thread t-0001 | working | auth:loom/t-0001 | 1m | "));
+        assert!(s.contains("t-0001 | Thread t-0001 | working | auth:loom/t-0001 | claude | 1m | "));
         assert!(s.contains("max_parallel=2 require_go_ahead=false"));
         assert!(s.trim_end().ends_with("</event>"));
     }

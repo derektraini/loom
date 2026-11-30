@@ -114,6 +114,14 @@ impl Hub {
         if !parked {
             return;
         }
+        // A handoff being prepared takes the pending turn to the other provider instead.
+        if self.handoff_preparing(slug, tid) {
+            if !auto {
+                self.toast("Resume has to wait: a handoff of this thread is being prepared.");
+            }
+            return;
+        }
+        let Some(t) = self.thread_mut(slug, tid) else { return };
         t.limit_resets_at = None;
         t.limit_park = None;
         // Once per limit: not re-armed until a turn completes normally.
@@ -139,6 +147,8 @@ impl Hub {
         let Some(p) = self.projects.get(slug) else { return };
         let tids: Vec<(String, ThreadState, bool)> = p.threads.values().map(|t| (t.id.clone(), t.state, t.pending_prompt)).collect();
         for (tid, state, pending_prompt) in tids {
+            // A handoff cut off before its switch: the thread is on its old provider.
+            self.recover_handoffs(slug, &tid);
             let items = self.store.transcript(slug, &tid);
             let pending: Vec<(u64, String)> = items.iter().filter(|i| i.kind == "user" && i.status == "pending").map(|i| (i.n, i.text.clone())).collect();
             // A message caught between "about to write" and "written" may have reached the worker.
@@ -303,6 +313,8 @@ impl Hub {
 
     /// Stop the coordinator turn and close every worker process of a project, synchronously.
     fn halt_project(&mut self, slug: &str) {
+        // A handoff summary in flight is cancelled: the thread stays on its old provider.
+        self.cancel_handoffs(slug);
         let Some(p) = self.projects.get_mut(slug) else { return };
         if let Some(run) = p.coord.take() {
             if let Some(c) = run.cancel {

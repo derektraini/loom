@@ -236,7 +236,8 @@ impl Hub {
                     continue;
                 }
                 for t in p.threads.values().filter(|t| t.state == ThreadState::Queued) {
-                    let waiting = p.rt.get(&t.id).is_some_and(|rt| !rt.outbox.is_empty());
+                    // A thread whose handoff is being prepared waits: it must start on its new provider.
+                    let waiting = p.rt.get(&t.id).is_some_and(|rt| !rt.outbox.is_empty()) && !p.handoffs.contains_key(&t.id);
                     let busy = p.live.get(&t.id).is_some_and(|l| l.holds_slot());
                     if waiting && !busy && next.as_ref().is_none_or(|n| t.updated < n.2) {
                         next = Some((slug.clone(), t.id.clone(), t.updated));
@@ -352,7 +353,12 @@ impl Hub {
 
     /// Deliver what is in a thread's outbox: steer a running turn, start one if a slot is free,
     /// or wait for a slot.
-    fn dispatch_outbox(&mut self, slug: &str, tid: &str) {
+    pub(crate) fn dispatch_outbox(&mut self, slug: &str, tid: &str) {
+        // While a handoff is being prepared, messages wait (persisted as pending) and go to the
+        // new provider after the switch.
+        if self.handoff_preparing(slug, tid) {
+            return;
+        }
         let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
         if in_turn || self.has_slot(slug) {
             // Mid-turn messages steer the running process; they take no extra slot.
@@ -494,6 +500,17 @@ impl Hub {
                 }
                 self.save_thread(slug, tid);
             }
+            // The first message to a session that a handoff started carries the packet: the new
+            // session knows nothing else of the thread.
+            let seed = self.projects.get(slug).and_then(|p| p.threads.get(tid)).and_then(|t| t.seed_packet.clone());
+            if let Some(file) = &seed {
+                match std::fs::read_to_string(self.store.thread_dir(slug, tid).join("handoffs").join(file)) {
+                    Ok(packet) => body = format!("<handoff_packet>\n{}\n</handoff_packet>\nYou are taking this thread over from another agent. The packet above is what you know of it. Carry on from there.\n\n{body}", packet.trim()),
+                    Err(e) => {
+                        self.tr_push(slug, tid, "system", format!("The handoff packet could not be read ({e}); this message was sent without it."), |_| {});
+                    }
+                }
+            }
             // Durable before the write: if the app dies between here and the status update below,
             // recovery sees "sending" and treats the delivery as uncertain instead of re-sending.
             self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sending".into());
@@ -533,6 +550,13 @@ impl Hub {
                     });
                     if let Some(t) = self.thread_mut(slug, tid) {
                         t.pending_prompt = false;
+                        // Delivered once: later messages go to a session that has it.
+                        if seed.is_some() {
+                            t.seed_packet = None;
+                        }
+                    }
+                    if seed.is_some() {
+                        self.save_thread(slug, tid);
                     }
                     if !waiting_on_prompt {
                         self.set_state(slug, tid, &Ev::TurnStarted);

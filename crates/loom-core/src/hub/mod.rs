@@ -14,6 +14,7 @@ mod checkpoints;
 mod comments;
 mod coord;
 mod maint;
+mod handoff;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -141,6 +142,11 @@ pub enum Command {
     ToggleSchedule { slug: String, id: String },
     DeleteSchedule { slug: String, id: String },
     RunSchedule { slug: String, id: String },
+    /// Continue a thread on the other provider (`to: None`) or on `to`, in place: same thread,
+    /// worktree and checkpoints, a fresh native session seeded with a handoff packet.
+    Handoff { slug: String, tid: String, to: Option<String> },
+    /// Dismiss an open conversation card (a handoff suggestion, or another card with a lifecycle).
+    DismissCard { slug: String, entry: u64 },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -215,6 +221,8 @@ pub(crate) enum HubMsg {
     Prepared { slug: String, tid: String, result: Result<Option<(String, String)>, String> },
     Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
     Curated { slug: String, result: Result<TurnEnd, String> },
+    /// The handoff summary one-shot answered; `n` is the handoff item it belongs to.
+    HandoffSummary { slug: String, tid: String, n: u64, result: Result<TurnEnd, String> },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -402,6 +410,8 @@ pub(crate) struct Proj {
     pub activity_sent: Vec<crate::activity::ThreadActivity>,
     /// User messages queued behind the coordinator's current turn (`coordinator/held.json`).
     pub held: Vec<HeldMessage>,
+    /// Handoffs whose summary is being written, by thread.
+    pub handoffs: HashMap<String, handoff::HandoffRun>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -498,6 +508,7 @@ impl Hub {
                 HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
                 HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
+                HubMsg::HandoffSummary { slug, tid, n, result } => self.on_handoff_summary(&slug, &tid, n, result),
                 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
                 // ----
                 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -579,6 +590,7 @@ impl Hub {
             last_curated: 0,
             activity_sent: Vec::new(),
             held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
+            handoffs: HashMap::new(),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -882,6 +894,8 @@ impl Hub {
             }),
             Command::DeleteSchedule { slug, id } => self.edit_schedules(&slug, |s| s.retain(|x| x.id != id)),
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
+            Command::Handoff { slug, tid, to } => self.start_handoff(&slug, &tid, to),
+            Command::DismissCard { slug, entry } => self.dismiss_card(&slug, entry),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
