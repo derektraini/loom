@@ -404,6 +404,21 @@ CHECKS = [
     ("R2.scene.long-values", R2, "V2", "Scene: long values on every surface that cuts text (each truncation mode)", "scene", "long-values"),
     ("R2.scene.long-values-dialog", R2, "V2", "Scene: the New project dialog with long context chips", "scene", "long-values-dialog"),
     # ---- R2 text integrity (V2): end ----
+    ("R3.thinking-once", R3, "V3", "Thinking state: 'Coordinator is thinking' is on screen exactly once (the strip); no conversation live row before text streams; the only dither field outside a thread panel is strip-field (the open thread's own status field stays)", "cmd", "python3 scripts/scene_assert.py say-once 'says:Coordinator is thinking=1' has:strip-field absent:conv-stream \"expr:[e['path'] for e in keys('dither-field') if '/thread/' not in e['path']] == []\" \"expr:len(keys('dither-field')) >= 1\""),
+    ("R3.strip-thinking", R3, "V3", "The phase 2 thinking scene says it once too: the sentence only in the strip, no conversation live row (P1.scene.strip-thinking's key list re-pointed from conv-stream)", "cmd", "python3 scripts/scene_assert.py strip-thinking --name r3-strip-thinking 'says:Coordinator is thinking=1' 'text:strip-coordinator~Coordinator is thinking' absent:conv-stream"),
+    ("R3.sidebar-goal", R3, "V3", "Sidebar: a busy project's row shows its goal, never activity text or a busy mark; a project without a goal shows its open-thread count; Paused is a word beside the name with the goal kept; every project row has the same height", "cmd", "python3 scripts/scene_assert.py say-once 'text:project:checkout-redesign:goal~Ship the new checkout flow' 'text:project:billing-audit:goal~1 open thread' 'text:project:design-system:paused~Paused' 'text:project:design-system:goal~Tokens, type scale' \"expr:not any(w in t for t in texts('project:*:goal') for w in ['thinking', 'working', 'Paused'])\" \"expr:len({round(e['rect'][3], 1) for e in keys('project:*') if e['key'].count(':') == 1}) == 1\" \"expr:not any('status-mark' in e['path'] for e in under('project:checkout-redesign'))\""),
+    ("R3.ui-once", R3, "V3", "UI: through a real run (fake CLI) the thinking sentence is on screen once, with no conversation live row and no second dither field, and the sidebar row keeps its line; the thread card that lands shows title, id and what was asked with no state or branch, the rail row carries the live state, one press opens the thread", "test", "-p loom-app --test ui_phase4 the_thinking_sentence_is_said_once_and_the_card_is_a_dispatch_record"),
+    ("R3.ui-sidebar-wrap", R3, "V3", "UI: the sidebar goal wraps to two lines, cut past them with the whole goal as tooltip (none when it fits); rows of one height; the row is a list item with the name and goal as its name and Paused in its description; a press selects the project", "test", "-p loom-app --test ui_phase4 the_sidebar_goal_wraps_to_two_lines_in_rows_of_one_height"),
+    ("R3.dispatch-card", R3, "V3", "Conversation thread cards are dispatch records: thread-card:t-0002 shows no state label while thread:t-0002 in the rail carries Working; the card shows its id and what was asked", "cmd", "python3 scripts/scene_assert.py dispatch-records \"expr:not any(w in t for t in texts('thread-card:t-0002') for w in ['Working', 'Ready for review', 'Waiting on you', 'Queued', 'Idle', 'Resolved', 'Landing', 'Parked'])\" \"expr:el('thread:t-0002')['label'].endswith('Working')\" 'text:thread-card:t-0002:id~t-0002' 'text:thread-card:t-0002:asked~Add the Apple Pay button' \"expr:not any('loom/' in t for t in texts('thread-card:*'))\""),
+    ("R3.fanout-record", R3, "V3", "The conversation's fan-out card is the record plus Compare: no per-attempt live counts or dots (the rail has them)", "cmd", "python3 scripts/scene_assert.py dispatch-records 'text:fanout-card:f-001:record~3 attempts from main at 9f3c2e1' has:fanout-card:f-001:compare \"expr:not any('finished' in t or 'working' in t for t in texts('fanout-card:f-001'))\""),
+    ("R3.handoff-card", R3, "V3", "The handoff card is titled 'Handoff packet' with the subline 'From claude to pi · written by pi (haiku), one call, no tools' (the thread's name is not repeated on the card)", "cmd", "python3 scripts/scene_assert.py handoff-packet --name r3-handoff-packet \"expr:texts('handoff:8:title') == ['Handoff packet']\" 'text:handoff:8:subline~From claude to pi · written by pi (haiku), one call, no tools'"),
+    ("R3.handoff-continued", R3, "V3", "The 'Continued as a new thread' variant keeps its own wording in the same two-line shape", "cmd", "python3 scripts/scene_assert.py handoff-continued \"expr:texts('handoff:8:title') == ['Continued as a new thread']\" 'text:handoff:8:subline~From claude to pi, as t-0007 · written by pi (haiku), one call, no tools'"),
+    ("R3.handoff-unit", R3, "V3", "The handoff event's author sentence reads back (written, assembled from the record, unrecognised), and the card's two lines are assembled from the event's fields, honest about a summary assembled from the record", "test", "-p loom-core --lib handoff::tests::the_author_sentence_reads_back"),
+    ("R3.no-text-glyph-visuals", R3, "V3", "Hard rule holds with the rebuilt project row and cards", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("R3.lint", R3, "V3", "Truncation lint holds: the sidebar goal is cut by the one component", "cmd", "python3 scripts/check_truncation.py"),
+    ("R3.scene.say-once", R3, "V3", "Scene: the coordinator thinking said once (the strip), with a thread working in its panel and the sidebar's goals", "scene", "say-once"),
+    ("R3.scene.dispatch-records", R3, "V3", "Scene: thread cards and a fan-out card as dispatch records beside the rail", "scene", "dispatch-records"),
+    ("R3.scene.handoff-continued", R3, "V3", "Scene: the handoff card's 'Continued as a new thread' variant", "scene", "handoff-continued"),
     # ---- R3 say it once (V3): end ----
     # ---- R4 interaction rules (V4): end ----
     # ---- R5 language, settings, icons, light (V5): end ----
@@ -430,7 +445,7 @@ SCENE_KEYS = {
     "cli-missing": ["banner-cli-missing", "banner-recheck"],
     "route-choice": ["route:9:answer", "route:9:new", "route:9:existing", "banner-restart"],
     "strip-quiet": ["strip", "strip-field", "strip-quiet"],
-    "strip-thinking": ["strip", "strip-field", "strip-coordinator", "conv-stream"],
+    "strip-thinking": ["strip", "strip-field", "strip-coordinator", "conv-list"],
     "strip-tool": ["strip", "strip-field", "strip-chip:t-0002", "strip-chip:t-0004"],
     "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "mirror:req-1"],
     "strip-parked": ["strip", "strip-field", "strip-chip:t-0002", "limits", "limits-5h", "limits-7d", "limits-5h-reset"],
@@ -475,6 +490,9 @@ SCENE_KEYS = {
     "long-values": ["thread-title", "thread-meta", "thread-meta-id", "thread-meta-model", "thread-meta-place", "item:9:detail", "item:10:detail", "picker", "title"],
     "long-values-dialog": ["np-repo:0", "np-repo:0:path", "np-repo:0-remove", "np-file:0:path", "np-file:1:path", "np-file:1-remove"],
     # ---- R2 scenes: end ----
+    "say-once": ["strip", "strip-field", "strip-coordinator", "project:checkout-redesign:goal", "project:design-system:paused", "project:search-ranking:goal", "thread-working"],
+    "dispatch-records": ["thread-card:t-0001", "thread-card:t-0002", "thread-card:t-0002:asked", "thread:t-0002", "fanout-card:f-001", "fanout-card:f-001:record", "fanout-card:f-001:compare"],
+    "handoff-continued": ["handoff:8", "handoff:8:title", "handoff:8:subline", "handoff:8:toggle", "thread-trail"],
     # ---- R3 scenes: end ----
     # ---- R4 scenes: end ----
     # ---- R5 scenes: end ----

@@ -36,11 +36,14 @@ fn the_strip_always_says_what_loom_is_doing() {
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     assert_eq!(strip(&rt), "All quiet.", "a new project is quiet too");
 
-    // The coordinator is named while it thinks; the inline indicator carries the same words.
+    // The coordinator is named while it thinks, in one place: the strip (R3.9, re-pointed from
+    // Phase 2's inline indicator). The conversation adds no second sentence and no second field,
+    // so there is still no bare indeterminate visual anywhere.
     send_message(&mut rt, "The tests need fixing");
     pump_until(&mut rt, 10.0, "coordinator thinking in the strip", |rt| strip(rt).contains("Coordinator is thinking…"));
     assert_eq!(rt.state.field.mode(), Mode::Thinking);
-    assert!(text_under(&rt, "conv-stream").contains("Coordinator is thinking…"), "no bare indeterminate visual");
+    assert!(!has(&rt, "conv-stream"), "nothing streamed yet: no live row in the conversation");
+    assert_eq!(screen_text(&rt).matches("Coordinator is thinking").count(), 1, "the sentence is on screen once");
 
     // Its outcome is a sentence.
     pump_until(&mut rt, 20.0, "the outcome sentence", |rt| strip(rt).contains("Coordinator sent 'Fix tests' to a new thread"));

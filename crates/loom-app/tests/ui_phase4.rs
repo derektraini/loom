@@ -1,6 +1,8 @@
 //! Phase 4 (design critique fixes) driven tests: the real app, headless. R1: one live
 //! permission card and its mirror track one request; an enabled Pick is shown only when the
-//! refusal prediction is empty; the fitted strip never cuts a word at 1280 or at 900.
+//! refusal prediction is empty; the fitted strip never cuts a word at 1280 or at 900. R3: the
+//! thinking sentence is said once (the strip) through a real run; the card is a dispatch record
+//! while the rail carries live state; the sidebar's goal wraps to two lines in rows of one height.
 
 mod common;
 use common::*;
@@ -356,4 +358,95 @@ fn counted_phrases_read_right_at_0_1_2_and_100() {
         rt.frame(1.0 / 60.0);
         assert_eq!(text_under(&rt, "checkpoint:2:changed"), want);
     }
+}
+
+// ---- R3: say it once ----
+
+fn strip(rt: &Runtime<UiState>) -> String {
+    text_under(rt, "strip")
+}
+
+#[test]
+fn the_thinking_sentence_is_said_once_and_the_card_is_a_dispatch_record() {
+    let mut rule = coord("tests", "Started **Fix tests**.", json!([{"type": "start_thread", "title": "Fix tests", "prompt": "Pin the clock and make the total test pass", "repo": "demo", "kind": "code"}]));
+    // The coordinator thinks for a while before anything streams.
+    rule["delay_ms"] = json!(2500);
+    let rules = json!([
+        rule,
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "Pin the clock"}, "delay_ms": 2500, "script": [{"report": {"status": "done", "summary": "Pinned it"}}]},
+    ]);
+    let f = Fake::new("r3-once", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    let goal_before = text_under(&rt, "project:demo:goal");
+    send_message(&mut rt, "The tests need fixing");
+
+    // Thinking: the strip says it, and nothing else does.
+    pump_until(&mut rt, 10.0, "coordinator thinking in the strip", |rt| strip(rt).contains("Coordinator is thinking…"));
+    assert_eq!(screen_text(&rt).matches("Coordinator is thinking").count(), 1, "the sentence is on screen once");
+    assert!(!has(&rt, "conv-stream"), "nothing has streamed: the conversation adds nothing");
+    assert!(keys(&rt, "dither-field").is_empty(), "no second dither field (the strip's is strip-field)");
+    assert!(has(&rt, "strip-field"));
+    assert_eq!(text_under(&rt, "project:demo:goal"), goal_before, "the sidebar row keeps its second line");
+    assert!(!inside(&rt, "project:demo", "status-mark"), "no busy mark on the row");
+
+    // The card lands: title, id and what was asked; no state, while the rail has it.
+    pump_until(&mut rt, 20.0, "the thread card", |rt| has(rt, "thread-card:t-0001"));
+    pump_until(&mut rt, 10.0, "the thread working", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state == ThreadState::Working));
+    rt.update(|s, _| s.inspector.set_open(true));
+    pump_until(&mut rt, 5.0, "the rail row", |rt| has(rt, "thread:t-0001"));
+    let card = text_under(&rt, "thread-card:t-0001");
+    assert!(card.contains("Fix tests") && card.contains("t-0001"), "{card}");
+    assert_eq!(text_under(&rt, "thread-card:t-0001:asked"), "Pin the clock and make the total test pass");
+    for state in ["Working", "Queued", "Ready for review", "Waiting on you", "Idle"] {
+        assert!(!card.contains(state), "the card shows no state ({state}): {card}");
+    }
+    assert!(!card.contains("loom/"), "no branch line: {card}");
+    let rail = el(&rt, "thread:t-0001");
+    assert!(rail.label.as_deref().is_some_and(|l| l.ends_with("Working")), "the rail carries the live state: {:?}", rail.label);
+    // The sidebar never says what is busy.
+    let side = text_under(&rt, "project:demo");
+    assert!(!side.contains("working") && !side.contains("thinking"), "{side}");
+
+    // One press still opens the thread.
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 5.0, "the thread opens", |rt| rt.state.open_thread.as_deref() == Some("t-0001"));
+    pump_until(&mut rt, 20.0, "the thread settles", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state != ThreadState::Working));
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_sidebar_goal_wraps_to_two_lines_in_rows_of_one_height() {
+    use loom_app::scenes::phase4::LONG_GOAL;
+    let mut rt = scene("say-once", loom_app::SIZE);
+    let lines = |rt: &Runtime<UiState>, key: &str| {
+        let t = el(rt, key);
+        (t.rect[3] / t.text_style.as_ref().unwrap().line_height).round() as usize
+    };
+    // The long goal: two lines, cut at the end of the second, the whole goal as tooltip.
+    let g = el(&rt, "project:search-ranking:goal");
+    assert_eq!(g.text.as_deref(), Some(LONG_GOAL));
+    assert_eq!(lines(&rt, "project:search-ranking:goal"), 2);
+    assert!(g.text_cut, "the long goal is cut past two lines");
+    assert_eq!(g.help.as_deref(), Some(LONG_GOAL));
+    // A goal that fits has no tooltip; a project without a goal says how many threads are open.
+    assert!(el(&rt, "project:design-system:goal").help.is_none());
+    assert_eq!(text_under(&rt, "project:billing-audit:goal"), "1 open thread");
+    // Paused is a word beside the name; the goal stays.
+    assert_eq!(text_under(&rt, "project:design-system:paused"), "Paused");
+    assert_eq!(text_under(&rt, "project:design-system:goal"), "Tokens, type scale and the button family.");
+    // The coordinator is busy in the open project: the row still shows its goal.
+    assert!(text_under(&rt, "project:checkout-redesign:goal").starts_with("Ship the new checkout flow"));
+    // Every project row has the same height.
+    let heights: Vec<f32> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("project:") && k.matches(':').count() == 1)).map(|e| e.rect[3]).collect();
+    assert_eq!(heights.len(), 4);
+    assert!(heights.iter().all(|h| (*h - heights[0]).abs() < 0.5), "{heights:?}");
+    // The row is a list item with the kit row's name and description, and a press selects it.
+    let row = el(&rt, "project:search-ranking");
+    assert_eq!(row.role, "listitem");
+    assert_eq!(row.label.as_deref(), Some(format!("Search ranking, {LONG_GOAL}").as_str()));
+    assert_eq!(el(&rt, "project:design-system").description.as_deref(), Some("Paused"));
+    click(&mut rt, "project:billing-audit");
+    pump_until(&mut rt, 5.0, "selected", |rt| rt.state.current.as_deref() == Some("billing-audit"));
 }

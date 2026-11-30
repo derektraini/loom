@@ -150,6 +150,7 @@ fn a_read_only_import_has_a_disabled_composer_and_continues_as_a_new_thread() {
     pump_until(&mut rt, 30.0, "the new thread's first turn", |rt| rt.state.view().is_some_and(|v| v.threads.iter().any(|t| t.id != tid && t.turns == 1)));
     let new = rt.state.view().unwrap().threads.iter().find(|t| t.id != tid).cloned().unwrap();
     assert!(new.title.ends_with("(continued)") && new.imported.is_none());
-    pump_until(&mut rt, 10.0, "the event on the import", |rt| screen_text(rt).contains("Continued as a new thread on claude"));
+    // R3.11 (re-pointed): the same two-line shape as a handoff card, with its own wording.
+    pump_until(&mut rt, 10.0, "the event on the import", |rt| screen_text(rt).contains("Continued as a new thread") && screen_text(rt).contains(&format!("to claude, as {}", new.id)));
     loom_app::bridge::shutdown(&mut rt.state);
 }

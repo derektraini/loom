@@ -57,9 +57,13 @@ fn a_thread_continues_on_pi_from_its_menu_and_the_switch_is_an_event_in_the_thre
 
     // The event in the thread, the sentence on the strip, the trail in the header.
     pump_until(&mut rt, 20.0, "the strip sentence", |rt| strip(rt).contains("Fix tests handed off from claude to pi"));
-    pump_until(&mut rt, 10.0, "the handoff card", |rt| handoff_key(rt).is_some_and(|k| text_under(rt, &k).contains("Handed off from claude to pi")));
+    // R3.11 (re-pointed): the card is titled "Handoff packet" (the panel already names the
+    // thread) and its subline says where it went and who wrote the summary, from the event.
+    pump_until(&mut rt, 10.0, "the handoff card", |rt| handoff_key(rt).is_some_and(|k| text_under(rt, &format!("{k}:title")) == "Handoff packet"));
     let key = handoff_key(&rt).unwrap();
-    assert!(text_under(&rt, &key).contains("Summary written by pi"), "{}", text_under(&rt, &key));
+    let sub = text_under(&rt, &format!("{key}:subline"));
+    assert!(sub.starts_with("From claude to pi · written by pi (") && sub.ends_with("), one call, no tools"), "{sub}");
+    assert!(!text_under(&rt, &key).contains("Fix tests"), "the card does not repeat the thread's name");
     pump_until(&mut rt, 5.0, "the trail", |rt| text_under(rt, "thread-trail") == "Ran on claude, then pi");
     assert!(text_under(&rt, "thread-unattended").contains("pi"));
     // The packet is one click away, as Markdown.
