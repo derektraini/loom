@@ -72,6 +72,9 @@ pub const DEEP_FILE: &str = "src/checkout/payments/providers/apple-pay/adapters/
 pub(super) fn long_values(s: &mut UiState) {
     base(s);
     s.projects[0].goal = LONG_GOAL.into();
+    // A long project name, so the toolbar title is cut at 900 even with the coordinator pane at
+    // its R6 minimum (the short demo name now fits there).
+    s.projects[0].name = LONG_PROJECT.into();
     let v = s.view_mut().unwrap();
     let t = &mut v.threads[0];
     t.title = LONG_TITLE.into();
@@ -324,6 +327,9 @@ pub(super) fn code_wrap(s: &mut UiState) {
     v.activity.clear();
     settle_field(s);
 }
+
+/// The project's name in `long-values`.
+pub const LONG_PROJECT: &str = "Northwind checkout redesign for the spring release";
 
 /// The prose in `code-wrap`: its first code span sits at the end of a line in the thread panel
 /// at 1280 x 800, where break-anywhere layout would split it.
