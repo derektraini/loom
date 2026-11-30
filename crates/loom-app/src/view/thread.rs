@@ -234,7 +234,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .child(top)
         .child(col().w_full().px(12.0).py(8.0).child(tabs))
         .child(body)
-        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(crate::compose::thread_hint(working, &t.provider, paused)).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
+        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(super::import::read_only_hint(t).unwrap_or_else(|| crate::compose::thread_hint(working, &t.provider, paused))).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
 }
 
 /// The checkpoint list: one row per ended turn (and per revert), newest first, each with the

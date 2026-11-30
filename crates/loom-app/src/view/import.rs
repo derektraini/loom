@@ -113,7 +113,7 @@ fn row_el(s: &UiState, k: &Kit, r: &ImportRow, now: i64) -> El {
                 .px(12.0)
                 .pt(10.0)
                 .gap(10.0)
-                .child(text(r.first_prompt.clone()).key(format!("{key}:prompt")).font(k.ty.ui).color(k.c.text_base).wrap().max_lines(2).grow(1.0).shrink())
+                .child(text(r.first_prompt.clone()).key(format!("{key}:prompt")).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink())
                 .child(action),
         )
         .child(col().w_full().px(12.0).pt(6.0).pb(10.0).gap(5.0).child(facts).child(place))
@@ -141,7 +141,7 @@ pub fn dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         for (i, r) in list.rows.iter().enumerate() {
             rows = rows.child(theme::motion::appear(row_el(s, k, r, now), theme::motion::CARD).enter_delay(theme::motion::stagger(i)));
         }
-        body = body.child(k.scroll_bar(col().w_full().max_h(440.0).min_h(0.0).scroll(ScrollSpec::default()).child(rows)));
+        body = body.child(k.scroll_bar(col().w_full().max_h(540.0).min_h(0.0).scroll(ScrollSpec::default()).child(rows)));
     }
     if s.import_pending.is_some() {
         body = body.child(row().key("import-reading").w_full().gap(10.0).center_y().child(crate::dither::field(super::thread::live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, "Reading the session record…")));
@@ -179,12 +179,13 @@ pub fn thread_note(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
             .build(k)
             .press_scale(theme::motion::PRESS_SCALE)
             .key("thread-continue-import");
-        c = c.child(theme::banner(k, k.c.warning.icon, format!("Read-only import of the {} CLI session {short}: {}. It cannot be sent messages here.", i.provider, i.note), Some(button)).key("thread-readonly"));
+        c = c.child(theme::banner(k, k.c.warning.icon, format!("Read-only import of the {} CLI session {short}: {}. It cannot be sent messages here.", i.provider, i.note), None).key("thread-readonly"));
+        c = c.child(row().w_full().gap(10.0).center_y().child(button).child(theme::faint(k, format!("A fresh {to} thread, briefed with a handoff packet built from this transcript.")).wrap().grow(1.0).shrink()));
     } else {
         let mut words = format!("Imported from the {} CLI session {short}, resumed in place: your messages continue that same session.", i.provider);
         words.push_str(&format!(" It works in {}", t.cwd));
         words.push_str(if differs { ", which differs from the project folder." } else { ", the project folder." });
-        c = c.child(text(words).key("thread-imported-where").font(k.ty.small).color(k.c.text_muted).wrap());
+        c = c.child(text(words).key("thread-imported-where").font(k.ty.text_xsmall).color(k.c.text_muted).wrap());
     }
     // What Loom will and will not do in a folder it did not create.
     let mut rules = "Loom checkpoints this thread's chat only: no file snapshots and no file revert, and it never creates, removes or cleans anything in this folder.".to_owned();
@@ -198,6 +199,11 @@ pub fn thread_note(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
     Some(c)
 }
 
+/// The hint under a read-only import's composer.
+pub fn read_only_hint(t: &ThreadMeta) -> Option<String> {
+    t.imported.as_ref().filter(|i| i.read_only).map(|_| "This session cannot be resumed here. Continue as new thread keeps the work going in a fresh thread.".to_owned())
+}
+
 /// A read-only import has no live composer: the input is shown disabled with the reason.
 pub fn read_only_composer(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
     t.imported.as_ref().filter(|i| i.read_only)?;
@@ -205,7 +211,7 @@ pub fn read_only_composer(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
         col().key("thread-composer").w_full().fill(k.c.layer_01).border(1.0, k.c.border_weak).radius(k.radius.lg).child(
             TextArea::new(&s.thread_draft)
                 .label("Message to thread (read-only import)")
-                .placeholder("Read-only import: use Continue as new thread to keep working on it")
+                .placeholder("Read-only import: nothing can be sent here")
                 .plain()
                 .width(None)
                 .auto_grow(1, 2)

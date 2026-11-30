@@ -7,6 +7,8 @@ use loom_engine::Probe;
 use rune::TextEdit;
 use rune_kit::diff::DiffState;
 
+mod lane_c;
+
 pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("empty", empty),
     ("new-project", new_project),
@@ -50,6 +52,12 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("handoff-unavailable", handoff_unavailable),
     // Q1: the coordinator's handoff suggestion card.
     ("handoff-suggestion", handoff_suggestion),
+    // Q3: the Import session list: claude and pi, the project folder and others, resumable and read-only.
+    ("import-list", lane_c::import_list),
+    // Q3: an imported claude session in a linked worktree, opened, with its imported transcript.
+    ("import-thread", lane_c::import_thread),
+    // Q3: a read-only import: why, the disabled composer and Continue as new thread.
+    ("import-readonly", lane_c::import_readonly),
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

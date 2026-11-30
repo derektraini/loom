@@ -31,6 +31,8 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 
 | Handoff (Q1) | `thread-menu-handoff` (Continue on the other provider), `thread-handoff` (on a parked thread, beside Resume now), `thread-handoff-reason`, `thread-trail` (provider trail in the header), `handoff:<n>` (the event in the transcript), `handoff:<n>:toggle` (Show packet), `handoff:<n>:packet`, `hsuggest:<n>`, `hsuggest:<n>:continue`, `hsuggest:<n>:dismiss`, `hsuggest:<n>:reason` |
 
+| Import (Q3) | `overview-import` (Import session, Overview), `import-list`, `import-row:<session id>` with `:import`, `:prompt`, `:provider`, `:kind`, `:active`, `:dir`, `:differs`; `import-loading`, `import-empty`, `import-reading`, `import-note`, `import-close`; on an imported thread `thread-imported`, `thread-imported-where`, `thread-imported-rules`, `thread-readonly`, `thread-continue-import` |
+
 <!-- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line -->
 
 <!-- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line -->

@@ -621,6 +621,104 @@ fn r18(s: &mut S) -> Check {
     handoff_check(s, "pi")
 }
 
+/// Q3: a real CLI session made in the scratch repository (outside Loom, told a code word) is
+/// imported and continued from Loom. Proves true resume: the CLI's own record for that id grows
+/// with Loom's message, no other session file appears, and the answer has the code word.
+fn import_check(s: &mut S, provider: &str) -> Check {
+    use loom_engine::sessions::{self, StoreKind};
+    let probe = if provider == "pi" { loom_engine::pi::Pi::resolve().probe() } else { loom_engine::claude::Claude::resolve().probe() };
+    let Some(bin) = probe.path.clone() else { return Err(format!("BLOCKED {provider} is not installed")) };
+    if !probe.usable() {
+        return Err(format!("BLOCKED {provider} is not ready: {}", probe.problems.join("; ")));
+    }
+    let kind = if provider == "pi" { StoreKind::Pi } else { StoreKind::Claude };
+    let root = sessions::default_root(kind).ok_or("BLOCKED no HOME, so the CLI's session store cannot be found")?;
+    let store = sessions::SessionStore { kind, root, resumes: true };
+    let repo = std::fs::canonicalize(&s.repo).map_err(|e| e.to_string())?;
+    // 1. The session, made by the CLI itself in the scratch repository (the cheapest call that
+    //    still keeps a session: no tools, haiku, low effort, the budget cap).
+    let word = format!("MAGNOLIA-{}", loom_core::now() % 100_000);
+    let prompt_file = repo.parent().unwrap_or(&repo).join(format!("{provider}-prompt.txt"));
+    std::fs::write(&prompt_file, format!("Do not use any tools. The code word for this session is {word}. Remember it. Reply with just the word NOTED.")).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.current_dir(&repo).stdin(std::fs::File::open(&prompt_file).map_err(|e| e.to_string())?).env_remove("LOOM_HOME");
+    if provider == "pi" {
+        cmd.args(["--mode", "json", "--model", "anthropic/claude-haiku-5-5", "--thinking", "low", "--no-tools", "--no-approve"]);
+    } else {
+        let id = uuid::Uuid::new_v4().to_string();
+        cmd.args(["-p", "--session-id", &id, "--model", "haiku", "--effort", "low", "--tools", "", "--output-format", "json", "--max-budget-usd", "0.25", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]);
+    }
+    // The prompt goes in on stdin (`output_locked` would close it).
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let out = loom_engine::proc::spawn_locked(&mut cmd).and_then(|c| c.wait_with_output()).map_err(|e| format!("{provider} did not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("creating the {provider} session failed: {}", clip(&String::from_utf8_lossy(&out.stderr), 200)));
+    }
+    let made = store.list(std::slice::from_ref(&repo)).into_iter().find(|x| x.first_prompt.contains(&word)).ok_or_else(|| format!("the new {provider} session is not in its store for {}", repo.display()))?;
+    let folder = made.file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let files = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    let lines = |f: &Path| std::fs::read_to_string(f).map(|t| t.lines().count()).unwrap_or(0);
+    let (files_before, lines_before) = (files(&folder), lines(&made.file));
+    let cost_before = store.read(&made.file).ok().and_then(|r| r.cost_total);
+    // 2. Import it into Loom from the list.
+    let before = s.events.len();
+    s.hub.send(Command::ListImports { slug: "smoke".into() });
+    s.wait("the import list", 60, |s| s.events.iter().skip(before).any(|e| matches!(e, UiEvent::Imports { loading: false, .. })))?;
+    let rows = s.events.iter().skip(before).rev().find_map(|e| if let UiEvent::Imports { rows, loading: false, .. } = e { Some(rows.clone()) } else { None }).unwrap_or_default();
+    let row = rows.iter().find(|r| r.session_id == made.id).ok_or_else(|| format!("the session {} is not in Loom's import list ({} rows)", made.id, rows.len()))?;
+    if !row.resumable {
+        return Err(format!("the {provider} session was listed as {}", row.kind));
+    }
+    s.hub.send(Command::ImportSession { slug: "smoke".into(), provider: provider.into(), session_id: made.id.clone(), file: made.file.clone() });
+    let id = made.id.clone();
+    s.wait("the imported thread", 30, move |s| s.threads().iter().any(|t| t.imported.as_ref().is_some_and(|i| i.session_id == id)))?;
+    let t = s.threads().into_iter().find(|t| t.imported.as_ref().is_some_and(|i| i.session_id == made.id)).ok_or("no imported thread")?;
+    if t.native_session_id != made.id || !t.started {
+        return Err(format!("the thread is not bound to the session: native id {}, started {}", t.native_session_id, t.started));
+    }
+    if lines(&made.file) != lines_before {
+        return Err("importing changed the record before anything was sent".into());
+    }
+    // 3. A turn from Loom.
+    let ask = "Do not use any tools. What is this session's code word? Reply with just the code word.";
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: t.id.clone(), text: ask.into() });
+    let tid = t.id.clone();
+    s.wait(&format!("the resumed {provider} turn"), 240, move |s| s.thread(&tid).is_some_and(|x| x.turns >= 1 && x.state != ThreadState::Working))?;
+    let after = s.thread(&t.id).ok_or("no thread")?;
+    let said: String = s.store.transcript("smoke", &t.id).iter().filter(|i| (i.kind == "assistant" || i.kind == "report") && i.ts >= t.created).filter(|i| i.n > t.imported.as_ref().map(|x| x.items).unwrap_or(0) + 1).map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    if !said.to_uppercase().contains(&word) {
+        return Err(format!("the resumed session did not know {word}: it said {:?} (state {:?}, {})", clip(&said, 200), after.state, after.reason));
+    }
+    let record = std::fs::read_to_string(&made.file).unwrap_or_default();
+    let grew = lines(&made.file);
+    if grew <= lines_before || !record.contains("What is this session's code word?") {
+        return Err(format!("the CLI's record for {} did not grow with Loom's message ({lines_before} lines before, {grew} after)", made.id));
+    }
+    let files_after = files(&folder);
+    if files_after != files_before {
+        return Err(format!("the store folder changed: before {files_before:?}, after {files_after:?}"));
+    }
+    let rows: Vec<UsageRow> = s.store.usage("smoke").into_iter().filter(|r| r.thread.as_deref() == Some(t.id.as_str())).collect();
+    let first = rows.first().and_then(|r| r.cost_usd);
+    let fmt = |c: Option<f64>| c.map(|c| format!("${c:.4}")).unwrap_or_else(|| "not reported".into());
+    Ok(format!(
+        "a real {provider} session {} told {word} in {} was imported as {} (native id = the session's); a Loom turn resumed it and answered {:?}; the record grew {lines_before} -> {grew} lines with Loom's message; no other file in its store folder ({} file(s)); the record held {} before, the first usage row after the import is {} (state {:?})",
+        made.id, repo.display(), t.id, clip(&said.replace('\n', " "), 60), files_after.len(), fmt(cost_before), fmt(first), after.state
+    ))
+}
+
+fn r20(s: &mut S) -> Check {
+    import_check(s, "claude")
+}
+
+fn r21(s: &mut S) -> Check {
+    import_check(s, "pi")
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -659,7 +757,9 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r16" => r16(&mut s),
         "r17" => r17(&mut s),
         "r18" => r18(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16 r17 r18)"),
+        "r20" => r20(&mut s),
+        "r21" => r21(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r20 r21)"),
     };
     s.hub.shutdown();
     match result {

@@ -162,7 +162,7 @@ CHECKS = [
     ("M7.limit-real", 7, "F8", "REAL: the shape of a genuine usage-limit stop", "note", ""),
     ("M7.project-icon", 7, "F9", "Per-project icon setting", "note", ""),
     ("M9.notify-delivery", 9, "F10", "A desktop notification actually delivered from the bundle", "note", ""),
-    ("M10.import-session", 10, "F1", "Import a local CLI session into a project (the plan's stretch item)", "note", ""),
+    ("M10.import-session", 10, "F1", "Import a local CLI session into a project: a real claude session, imported, resumes in place from Loom (Q3, smoke r20)", "real", "r20"),
     ("M8.pi-parser", 8, "F7", "pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume", "test", "-p loom-engine --lib pi"),
     ("M8.pi-engine", 8, "F7", "pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope", "test", "-p loom-engine --test fake_pi"),
     ("M8.pi-hub", 8, "F7", "pi threads and a pi coordinator through the same hub; per-task provider override", "test", "-p loom-core --test hub_lifecycle pi_threads"),
@@ -268,6 +268,29 @@ CHECKS = [
     ("Q1.real.R18", Q1, "U1", "REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone", "real", "r18"),
     # ---- Q1 same-thread provider handoff (U1): end ----
     # ---- Q2 fan-out compare (U2): end ----
+    ("Q3.engine-list", Q3, "U3", "Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated", "test", "-p loom-engine --test sessions sessions_for_a_repository pi_sessions_list"),
+    ("Q3.engine-parse", Q3, "U3", "A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from", "test", "-p loom-engine --test sessions transcript_parses pi_sessions_list"),
+    ("Q3.engine-unit", Q3, "U3", "Store folder names match the real CLIs', ISO times parse, containment is by path component, CLI noise is not a prompt", "test", "-p loom-engine --lib sessions"),
+    ("Q3.fake-store", Q3, "U3", "The fake CLI writes claude- and pi-format records when a store is named (never the real ones) and resumes a record it never ran", "test", "-p loom-fakeagent --lib native"),
+    ("Q3.list", Q3, "U3", "The project's import list: this project's repositories only (folder, subfolder, linked worktree), newest first, with place, 'differs from the project folder', provider and kind; sessions Loom already holds (its own threads', imported ones) are left out", "test", "-p loom-core --test hub_phase3c the_import_list_shows"),
+    ("Q3.bind", Q3, "U3", "Importing binds a thread to the native id (resume on first spawn, the session's own folder, origin import) and sends nothing; the transcript renders from the record", "test", "-p loom-core --test hub_phase3c an_imported_claude_session_resumes"),
+    ("Q3.true-resume", Q3, "U3", "The next message resumes that same session (--resume <id>, no --name, the session's third message): the record for that id grows with Loom's message and no new session file appears", "test", "-p loom-core --test hub_phase3c an_imported_claude_session_resumes"),
+    ("Q3.usage-baseline", Q3, "U3", "The first usage row after an import is the new turn's cost only; the session's earlier spend is the baseline, never booked (claude and pi)", "test", "-p loom-core --test hub_phase3c an_imported_claude_session_resumes an_imported_pi_session_resumes"),
+    ("Q3.checkpoints", Q3, "U3", "Checkpoints start at the import (chat only; no file snapshot in a folder Loom did not create, said in place), then each Loom-run turn", "test", "-p loom-core --test hub_phase3c an_imported_claude_session_resumes"),
+    ("Q3.worktree", Q3, "U3", "A session in a linked worktree runs there, is reviewable against the base from the merge base, gets no Loom refs, and survives a project delete with 'remove worktrees'", "test", "-p loom-core --test hub_phase3c a_session_in_a_linked_worktree"),
+    ("Q3.pi-resume", Q3, "U3", "pi sessions import as resumable: the thread continues the record by file (--session <file>), which grows; no new file", "test", "-p loom-core --test hub_phase3c an_imported_pi_session_resumes"),
+    ("Q3.read-only", Q3, "U3", "A session whose folder is gone imports read-only: sends and handoffs are refused in words; Continue as new thread starts a fresh ordinary thread whose first message carries a Q1 packet from the imported transcript", "test", "-p loom-core --test hub_phase3c a_read_only_import"),
+    ("Q3.restart", Q3, "U3", "An import survives a relaunch (nothing sent) and resumes the same session afterwards", "test", "-p loom-core --test hub_phase3c an_import_survives_a_restart"),
+    ("Q3.handoff-after", Q3, "U3", "An imported thread can be handed off (Q1): the imported session becomes the first segment, the new provider gets its own session and the packet", "test", "-p loom-core --test hub_phase3c an_imported_thread_can_be_handed_off"),
+    ("Q3.refusals", Q3, "U3", "A file outside the provider's store, or a session outside the project's repositories, is not imported, in words", "test", "-p loom-core --test hub_phase3c imports_are_refused"),
+    ("Q3.ui-list", Q3, "U3", "UI: Import session from the Overview; rows newest first with preview, last active, directory, 'differs from the project folder', provider and the kind in words; one sentence per row to VoiceOver", "test", "-p loom-app --test ui_phase3c the_import_list_opens"),
+    ("Q3.ui-import", Q3, "U3", "UI: importing opens the thread with its imported transcript and where it works; a turn from its composer resumes the session", "test", "-p loom-app --test ui_phase3c importing_shows_the_transcript"),
+    ("Q3.ui-read-only", Q3, "U3", "UI: a read-only import says why, its composer is disabled, and Continue as new thread starts the new thread", "test", "-p loom-app --test ui_phase3c a_read_only_import"),
+    ("Q3.scene.import-list", Q3, "U3", "Scene: the import list with claude and pi, same and different folders, resumable and read-only", "scene", "import-list"),
+    ("Q3.scene.import-thread", Q3, "U3", "Scene: an imported thread with its imported transcript and Loom's first turn", "scene", "import-thread"),
+    ("Q3.scene.import-readonly", Q3, "U3", "Scene: a read-only import with Continue as new thread", "scene", "import-readonly"),
+    ("Q3.real.R20", Q3, "U3", "REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared", "real", "r20"),
+    ("Q3.real.R21", Q3, "U3", "REAL: the same for a real pi session (pi resumes by file)", "real", "r21"),
     # ---- Q3 session import (U3): end ----
     # ---- Q4 prompt library + merge-blocking todos (U4): end ----
     # ---- Q5 project icons + notification path (U5): end ----
@@ -310,6 +333,9 @@ SCENE_KEYS = {
     "handoff-suggestion": ["hsuggest:10", "hsuggest:10:continue", "hsuggest:10:dismiss"],
     # ---- Q1 scenes: end ----
     # ---- Q2 scenes: end ----
+    "import-list": ["import-list", "import-row:7f3c9a20-5b1e-4c62-9d0a-3e8f1b2c4d51", "import-row:7f3c9a20-5b1e-4c62-9d0a-3e8f1b2c4d51:import", "import-row:019a7c33-2f10-7a4e-8b91-55c0d2e4f6a7:differs", "import-row:0199e4b2-77c1-7d05-a3f8-1c6b9e0d2a44:kind", "import-note", "import-close", "overview-import"],
+    "import-thread": ["thread-imported", "thread-imported-where", "thread-imported-rules", "thread-review", "item:7"],
+    "import-readonly": ["thread-readonly", "thread-continue-import", "thread-imported-rules", "thread-composer-input"],
     # ---- Q3 scenes: end ----
     # ---- Q4 scenes: end ----
     # ---- Q5 scenes: end ----
