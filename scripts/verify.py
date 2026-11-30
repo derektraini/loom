@@ -471,6 +471,7 @@ CHECKS = [
     ("R5.lint", R5, "V5", "Truncation lint holds with the banner's reference slot and the Settings fields", "cmd", "python3 scripts/check_truncation.py"),
     ("R5.scene.overview-states", R5, "V5", "Scene: the Overview rail with all seven display states", "scene", "overview-states"),
     ("R5.scene.sidebar-icons-all", R5, "V5", "Scene: every built-in icon in the sidebar", "scene", "sidebar-icons-all"),
+    ("R5.banner-says-once", R5, "V5", "The merge-refused banner gives the count and what to do; each blocking todo is named once, by its row", "cmd", "python3 scripts/scene_assert.py review-blocked --name r5-review-blocked 'says:Do the whole sum in integer cents=1' 'text:review-todo-refusal~2 blocking todos are unchecked. Check them off'"),
     # ---- R5 language, settings, icons, light (V5): end ----
     # ---- R6 space and navigation (V6): end ----
 ]
