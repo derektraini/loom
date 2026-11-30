@@ -290,7 +290,7 @@ is Derek's call; nothing here touches `main`.
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
 | R1 Truth on the surface | DONE | [scorecard](evidence/r1/scorecard.md) · [scenes](evidence/r1/scenes/) | R1 checks: PASS 23 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 295 · FAIL 0 · BLOCKED 2 · DEFERRED 1. Truth on the surface: one live permission card in the thread with a read-only mirror line in the conversation; compare cards sized to content with one refusal prediction that disables Pick and says why, and a one-line diff summary; the strip's priority fit with a +N more summary and nothing cut, and coarse density blocks for the strip field. Implemented by an Opus worker; reviewed and integrated by Fable. |
-| R2 Text integrity | PENDING | | |
+| R2 Text integrity | DONE | [scorecard](evidence/r2/scorecard.md) · [scenes](evidence/r2/scenes/) | R2 checks: PASS 20 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 315 · FAIL 0 · BLOCKED 2 · DEFERRED 1. Text integrity: one truncation component (middle, end, wrap) behind every text cut, kept by a lint; paths relative to the project root in tool rows, the import list and context chips; the thread header's id line without the repository and with the branch cut in the middle; capped context chips; one counting helper with generated tests at 0, 1, 2 and 100+. Implemented by an Opus worker; reviewed and integrated by Fable. |
 | R3 Say it once | PENDING | | |
 | R4 Interaction rules | PENDING | | |
 | R5 Language, settings, icons, light | PENDING | | |
