@@ -172,6 +172,14 @@ Every text cut in `crates/loom-app/src` goes through it. A lint, `scripts/check_
 sidebar) is a fourth truncation style and goes too: pass the full string and let the component
 cut it to the space there is. (`clip` stays in loom-core for prompt assembly.)
 
+Found while reviewing R1, all R2's to fix through the component: the strip clips thread
+titles at 36 characters in the model (`clip(&t.title, 36)`, also inside whole sentences) and
+its squeezed segments call `.truncate()` directly; compare cards cut branches and file names
+with `.truncate_head()`; the Overview's thread rows end-truncate branches (they differ at the
+end: middle); the toolbar's project title is cut with no tooltip at narrow widths; the
+conversation's system lines ("Saved to memory: …") do not wrap and run past the pane edge at
+900 px.
+
 **5. Paths relative to the project root.** One pure function (`trunc::display_path` or beside
 it) takes a path or a tool-detail string and the project's roots (its repositories and the
 thread's worktree) and returns the path relative to the root that contains it; outside every
@@ -368,6 +376,11 @@ still break, and only then).
 Check: a driven test measuring characters per line of a known paragraph in `thread-open` at
 1280x800; a scene with an inline code span near the line end asserting its rect is on one
 line.
+
+Found while reviewing R1 (the 900x600 renders in `evidence/phase4/scenes/strip-crowded-900x600-*`):
+at the minimum window width the coordinator composer's action row pushes its last control past
+the composer's border. Whatever the panes yield to each other, nothing may overflow its own
+container at 900x560 (the app's minimum size); add that as a tree assertion.
 
 **23. Empty rail collapses.** A project with no threads opens with the right rail hidden and
 the conversation using the width. The toolbar toggle still opens it (Context and Scheduled
