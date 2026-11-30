@@ -131,7 +131,7 @@ fn a_claude_thread_continues_on_pi_with_the_packet_and_keeps_its_place() {
     let item = handoff_item(&h, "t-0001").unwrap();
     assert_eq!((item.id.as_str(), item.tool.as_str()), ("claude", "pi"));
     assert!(item.detail.starts_with("Summary written by pi"), "{}", item.detail);
-    assert!(item.text.contains("# Handoff packet: Fix tests"));
+    assert!(item.text.starts_with("This thread, \"Fix tests\", was running on claude"), "{}", &item.text[..80.min(item.text.len())]);
     // (The note is emitted just after the event is written to disk, which is what the wait above saw.)
     h.wait("the strip note", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::ThreadNote { tid, text, .. } if tid == "t-0001" && text == "handed off from claude to pi")));
     let packet = std::fs::read_to_string(h.store.thread_dir("demo", "t-0001").join("handoffs/001.md")).unwrap();

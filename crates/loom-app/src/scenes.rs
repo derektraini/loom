@@ -101,6 +101,8 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("dispatch-records", phase4::dispatch_records),
     // R3: the handoff card's "Continued as a new thread" variant.
     ("handoff-continued", phase4::handoff_continued),
+    // R3: the handoff card itself, packet closed.
+    ("handoff-card", phase4::handoff_card),
     // ---- phase 4: add above this line ----
 ];
 

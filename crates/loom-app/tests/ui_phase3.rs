@@ -71,7 +71,7 @@ fn a_thread_continues_on_pi_from_its_menu_and_the_switch_is_an_event_in_the_thre
     click(&mut rt, &format!("{key}:toggle"));
     pump_until(&mut rt, 5.0, "the packet", |rt| has(rt, &format!("{key}:packet")));
     let packet = text_under(&rt, &format!("{key}:packet"));
-    assert!(packet.contains("Handoff packet: Fix tests") && packet.contains("Fix the tests") && packet.contains("Pin the clock"), "{packet}");
+    assert!(packet.contains("This thread, \"Fix tests\", was running on claude") && !packet.contains("Handoff packet") && packet.contains("Fix the tests") && packet.contains("Pin the clock"), "{packet}");
     click(&mut rt, &format!("{key}:toggle"));
     pump_until(&mut rt, 5.0, "the packet closed", |rt| !has(rt, &format!("{key}:packet")));
     // The menu now offers the way back.

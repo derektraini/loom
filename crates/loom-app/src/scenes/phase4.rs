@@ -147,6 +147,14 @@ pub(super) fn dispatch_records(s: &mut UiState) {
     s.inspector.set_open(true);
 }
 
+/// The handoff card with its packet closed, so its title and subline are in view (in
+/// `handoff-packet` the open packet scrolls them above the panel's edge).
+pub(super) fn handoff_card(s: &mut UiState) {
+    handoff_packet(s);
+    s.packets_open.clear();
+    settle_field(s);
+}
+
 /// A read-only import continued as a new thread: the handoff card's other variant, in the
 /// same two-line shape, its packet closed.
 pub(super) fn handoff_continued(s: &mut UiState) {

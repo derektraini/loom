@@ -419,6 +419,10 @@ CHECKS = [
     ("R3.scene.say-once", R3, "V3", "Scene: the coordinator thinking said once (the strip), with a thread working in its panel and the sidebar's goals", "scene", "say-once"),
     ("R3.scene.dispatch-records", R3, "V3", "Scene: thread cards and a fan-out card as dispatch records beside the rail", "scene", "dispatch-records"),
     ("R3.scene.handoff-continued", R3, "V3", "Scene: the handoff card's 'Continued as a new thread' variant", "scene", "handoff-continued"),
+    ("R3.scene.handoff-card", R3, "V3", "Scene: the handoff card with its packet closed: 'Handoff packet' over 'From claude to pi · written by …', the thread's name nowhere on the card", "scene", "handoff-card"),
+    ("R3.handoff-card-shown", R3, "V3", "The handoff card in view: its title says 'Handoff packet', its subline 'From claude to pi', and the thread's name appears once in the thread panel (its header)", "cmd", "python3 scripts/scene_assert.py handoff-card 'text:handoff:8:title~Handoff packet' 'text:handoff:8:subline~From claude to pi' \"expr:len([t for t in texts('thread') if 'Fix flaky checkout total test' in t]) == 1\""),
+    ("R3.windowed.thinking", R3, "V3", "Windowed screenshot of the thinking state with the sentence in exactly one place is in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r3-thinking-one-place.png"),
+    ("R3.windowed.records", R3, "V3", "Windowed screenshots of the dispatch-record cards beside the rail and of the handoff packet card are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r3-dispatch-records.png -a -s evidence/phase4/windowed/r3-handoff-packet.png"),
     # ---- R3 say it once (V3): end ----
     # ---- R4 interaction rules (V4): end ----
     # ---- R5 language, settings, icons, light (V5): end ----
@@ -492,6 +496,7 @@ SCENE_KEYS = {
     # ---- R2 scenes: end ----
     "say-once": ["strip", "strip-field", "strip-coordinator", "project:checkout-redesign:goal", "project:design-system:paused", "project:search-ranking:goal", "thread-working"],
     "dispatch-records": ["thread-card:t-0001", "thread-card:t-0002", "thread-card:t-0002:asked", "thread:t-0002", "fanout-card:f-001", "fanout-card:f-001:record", "fanout-card:f-001:compare"],
+    "handoff-card": ["handoff:8", "handoff:8:title", "handoff:8:subline", "handoff:8:toggle", "thread-trail"],
     "handoff-continued": ["handoff:8", "handoff:8:title", "handoff:8:subline", "handoff:8:toggle", "thread-trail"],
     # ---- R3 scenes: end ----
     # ---- R4 scenes: end ----

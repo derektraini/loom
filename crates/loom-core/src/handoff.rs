@@ -148,7 +148,9 @@ pub struct PacketParts<'a> {
 pub fn packet(p: &PacketParts) -> String {
     let total = turn_count(p.items);
     let shown = total.min(VERBATIM_TURNS);
-    let mut out = format!("# Handoff packet: {}\n\nThis thread was running on {} and continues with you ({}) from here. You are a fresh session: you remember nothing of it. This packet is what you know; the workspace (files, branch, commits) is exactly as the previous agent left it, so inspect it rather than assume.\n", p.title, p.from, p.to);
+    // No heading of its own: on screen the card above it is titled "Handoff packet" and the
+    // panel carries the thread's name, and the receiving agent reads the name in this sentence.
+    let mut out = format!("This thread, \"{}\", was running on {} and continues with you ({}) from here. You are a fresh session: you remember nothing of it. This packet is what you know; the workspace (files, branch, commits) is exactly as the previous agent left it, so inspect it rather than assume.\n", p.title, p.from, p.to);
     out.push_str(&format!("\n## Project instructions\n\n{}\n", if p.instructions.trim().is_empty() { "None set." } else { p.instructions.trim() }));
     out.push_str(&format!("\n## Summary of the conversation so far{}\n", if p.generated { "" } else { " (assembled from the thread record; no summary could be written)" }));
     out.push_str(&format!("\n**Goal.** {}\n", if p.summary.goal.trim().is_empty() { "Not stated." } else { p.summary.goal.trim() }));
@@ -321,7 +323,7 @@ mod tests {
         let items = convo(12);
         let summary = Summary { goal: "Ship the flag".into(), decisions: vec!["Use pnpm because CI does".into()], state: "Tests pass; branch has 2 commits".into(), open_questions: vec!["Roll out to 5% or 10%?".into()] };
         let p = packet(&PacketParts { from: "claude", to: "pi", title: "Fix tests", instructions: "Always add a test.", summary: &summary, generated: true, items: &items });
-        for want in ["# Handoff packet: Fix tests", "running on claude and continues with you (pi)", "## Project instructions\n\nAlways add a test.", "**Goal.** Ship the flag", "- Use pnpm because CI does", "**Current state of the work.** Tests pass", "- Roll out to 5% or 10%?", "## The last 10 of 12 turns, verbatim", "User:\nrequest 12"] {
+        for want in ["This thread, \"Fix tests\", was running on claude and continues with you (pi)", "## Project instructions\n\nAlways add a test.", "**Goal.** Ship the flag", "- Use pnpm because CI does", "**Current state of the work.** Tests pass", "- Roll out to 5% or 10%?", "## The last 10 of 12 turns, verbatim", "User:\nrequest 12"] {
             assert!(p.contains(want), "missing {want:?} in:\n{p}");
         }
         assert!(!p.contains("request 2\n"));
