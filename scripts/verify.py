@@ -492,6 +492,8 @@ CHECKS = [
     ("R6.scene.rail-empty", R6, "V6", "Scene: a fresh project, rail hidden", "scene", "rail-empty"),
     ("R6.scene.rail-empty-opened", R6, "V6", "Scene: a fresh project, rail opened by hand", "scene", "rail-empty-opened"),
     ("R6.scene.code-wrap", R6, "V6", "Scene: inline code at a line end in the thread panel", "scene", "code-wrap"),
+    ("R6.windowed.fresh-project", R6, "V6", "Windowed screenshot of a fresh project using the width the hidden rail gives back is in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r6-fresh-project.png"),
+    ("R6.windowed.panel-chrome", R6, "V6", "Windowed screenshots of the wider thread panel (standard and 900 px) and of Compare and Settings with Back in the content header are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r6-thread-panel.png -a -s evidence/phase4/windowed/r6-thread-panel-900.png -a -s evidence/phase4/windowed/r6-compare-chrome.png -a -s evidence/phase4/windowed/r6-settings-chrome.png"),
     # ---- R6 space and navigation (V6): end ----
 ]
 
