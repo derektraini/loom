@@ -4,6 +4,7 @@
     scripts/verify.sh m3        # every check of milestones M0..M3
     scripts/verify.sh p2        # everything up to phase-2 milestone P2 (M0..M10, P1, P2)
     scripts/verify.sh q2        # everything up to phase-3 milestone Q2 (M0..M10, P1..P5, Q1, Q2)
+    scripts/verify.sh r2        # everything up to phase-4 milestone R2 (all of the above, R1, R2)
     scripts/verify.sh all
 
 Each check has a feature ID and ends in exactly one of:
@@ -43,11 +44,13 @@ REAL = os.environ.get("LOOM_REAL") == "1"
 P1, P2, P3, P4, P5 = 11, 12, 13, 14, 15
 # Phase-3 milestones follow: Q1..Q5 are 16..20.
 Q1, Q2, Q3, Q4, Q5 = 16, 17, 18, 19, 20
+# Phase-4 milestones (the design critique fixes): R1..R6 are 21..26.
+R1, R2, R3, R4, R5, R6 = 21, 22, 23, 24, 25, 26
 
 
 def tag_of(ms):
     """The evidence folder / git tag of a milestone number."""
-    return f"q{ms - 15}" if ms > 15 else f"p{ms - 10}" if ms > 10 else f"m{ms}"
+    return f"r{ms - 20}" if ms > 20 else f"q{ms - 15}" if ms > 15 else f"p{ms - 10}" if ms > 10 else f"m{ms}"
 
 # (id, milestone, feature, title, kind, arg)
 #   kind "cmd":   shell command, PASS on exit 0
@@ -353,6 +356,15 @@ CHECKS = [
     ("Q5.scene.settings-notify", Q5, "U5", "Scene: Settings with the Send test notification button and what it says when notifications are unavailable", "scene", "settings-notify"),
     ("Q5.windowed", Q5, "U5", "Windowed screenshot of the project icon picker is in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/icon-picker.png"),
     # ---- Q5 project icons + notification path (U5): end ----
+    # ==== Phase 4: the design critique fixes (docs/design/PHASE4-polish.md). Each milestone's
+    # checks go directly above its own "end" line. A windowed check only confirms the recorded
+    # screenshot is in evidence/phase4/windowed (taking one needs a desktop session).
+    # ---- R1 truth on the surface (V1): end ----
+    # ---- R2 text integrity (V2): end ----
+    # ---- R3 say it once (V3): end ----
+    # ---- R4 interaction rules (V4): end ----
+    # ---- R5 language, settings, icons, light (V5): end ----
+    # ---- R6 space and navigation (V6): end ----
 ]
 
 # Keys each scene must contain (flat, stable; see docs/keys.md).
@@ -412,6 +424,13 @@ SCENE_KEYS = {
     "sidebar-icons": ["project:checkout-redesign", "project-icon:checkout-redesign", "project-icon:billing-audit", "project-icon:design-system", "project-icon:onboarding-emails", "project-icon:roadmap-2026", "project-icon:search-ranking", "project-icon:docs-site", "project-icon:kanji-notes", "overview-icon"],
     "settings-notify": ["settings-notify", "settings-notify-test", "settings-notify-result", "settings-notifications"],
     # ---- Q5 scenes: end ----
+    # ---- Phase 4: each milestone's new scenes go directly above its own "end" line. ----
+    # ---- R1 scenes: end ----
+    # ---- R2 scenes: end ----
+    # ---- R3 scenes: end ----
+    # ---- R4 scenes: end ----
+    # ---- R5 scenes: end ----
+    # ---- R6 scenes: end ----
 }
 
 
@@ -525,8 +544,8 @@ def real_check(cid, log):
 
 def main():
     want = (sys.argv[1] if len(sys.argv) > 1 else "all").lower()
-    upto = 99 if want == "all" else (15 + int(want[1:]) if want.startswith("q") else 10 + int(want[1:]) if want.startswith("p") else int(want.lstrip("m")))
-    label = want if want == "all" or want[0] in "pq" else f"m{upto}"
+    upto = 99 if want == "all" else (20 + int(want[1:]) if want.startswith("r") else 15 + int(want[1:]) if want.startswith("q") else 10 + int(want[1:]) if want.startswith("p") else int(want.lstrip("m")))
+    label = want if want == "all" or want[0] in "pqr" else f"m{upto}"
     outdir = ROOT / "evidence" / label
     logs = outdir / "logs"
     logs.mkdir(parents=True, exist_ok=True)

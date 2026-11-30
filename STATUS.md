@@ -1,6 +1,6 @@
 # Loom status
 
-Phase 1 (m0-m10) was the overnight hillclimb build; phase 2 (p1-p5, below the first table) is the Tier 1 follow-up. One row per milestone; evidence is in `evidence/<milestone>/`
+Phase 1 (m0-m10) was the overnight hillclimb build; phase 2 (p1-p5, below the first table) is the Tier 1 follow-up; phase 3 (q1-q5) is Tier 2; phase 4 (r1-r6) is the design critique fixes. One row per milestone; evidence is in `evidence/<milestone>/`
 (`verify.json`, `scorecard.md`, `logs/`, `scenes/`). States: DONE (verify green), BLOCKED, DEFERRED.
 
 | Milestone | State | Evidence | Notes |
@@ -275,6 +275,92 @@ None of these block the ladder; each names what was done in the meantime.
 32. **Scaffolding left behind, safe to remove.** Branches `phase3/lane-b`, `phase3/lane-c` and
     `phase3/verify` are fully merged into `phase3/tier2` and kept only as a record. Their
     worktrees and build folders were removed at the end of the run.
+
+## Phase 4: design critique fixes (branch `phase4/polish`)
+
+Derek commissioned a harsh design critique of the shipped app on 2026-11-30 and directed that
+every finding be addressed. The brief turns them into a ladder R1-R6 on top of phase 3
+(`main` at `d4617ce`). Worktree: `~/Developer/Worktrees/loom/phase4-polish`. Evidence is in
+`evidence/r<N>/` (same shape as before), `evidence/phase4/scenes/` (renders with tree
+assertions, light and dark) and `evidence/phase4/windowed/` (screenshots of the real window).
+The design every milestone is built to is
+[docs/design/PHASE4-polish.md](docs/design/PHASE4-polish.md). Merging this branch into `main`
+is Derek's call; nothing here touches `main`.
+
+| Milestone | State | Evidence | Notes |
+|---|---|---|---|
+| R1 Truth on the surface | PENDING | | |
+| R2 Text integrity | PENDING | | |
+| R3 Say it once | PENDING | | |
+| R4 Interaction rules | PENDING | | |
+| R5 Language, settings, icons, light | PENDING | | |
+| R6 Space and navigation | PENDING | | |
+
+### Phase 4: who built what (orchestration split)
+
+Derek's standing model: Fable is orchestrator, architect and reviewer; each milestone is
+implemented by an Opus worker thread (`claude-opus-5-5` on the claudeAgent instance), briefed
+from the design document. Written by Fable directly, as groundwork (commit "Phase 4
+groundwork"): the design document, the phase-4 verify harness (`scripts/verify.sh r<N>`,
+`scripts/phase4.sh`, `scripts/phase4_status.py`, the phase-4 scorecard block,
+`scripts/scene_assert.py`), this section. Fable also takes the windowed screenshots, runs each
+milestone's verify, tags, and writes the report.
+
+| Milestone | Implemented by | Review verdict (Fable) |
+|---|---|---|
+
+### Phase 4: decisions taken without blocking
+
+Numbering continues per phase, as before. Each names what was done; none stalled the ladder.
+
+1. **One worker at a time, in the one worktree.** The brief caps workers at three; it does not
+   require three. R1-R6 all edit the same view files (the thread panel, the conversation, the
+   theme, the scenes), and phase 3's two lanes cost a nine-file conflict merge for features
+   that barely overlapped. T3 Code also cannot prepare a second checkout for a worker here
+   (this thread's workspace is not the loom repository), and a worker's checkout is not
+   something the orchestrator makes by hand. So the ladder runs in order, R1 to R6, each on
+   top of the reviewed result of the one before.
+2. **An earlier check is re-pointed, never dropped, where the brief changes its surface.**
+   Several of the 272 baseline checks describe things the brief deletes or renames (the
+   approval card above the coordinator composer, the hint lines under both composers, the
+   three revert buttons, the Save button, the Landing / Idle / Resolved groups). Each keeps
+   its id and is updated to prove the same thing about the new surface; the re-pointed checks
+   are listed per milestone in the table above.
+3. **The mirror line opens the thread.** R1.1 says the coordinator conversation shows a
+   read-only mirror with no buttons. It has no Allow or Deny; the line itself is one pressable
+   row that opens the thread where the answer is given, so the decision stays in one place and
+   is one click away.
+4. **The strip draws its segments in priority order** (waiting on you, parked, working,
+   coordinator, queued), not coordinator-before-threads as in phase 2, so what drops when
+   space runs out is always the tail and the "+N more" summary sits at the end.
+5. **Two critique findings have no ladder item and are addressed inside R1.** The strip's
+   dither field reading as a QR code at 48 px (critique section 1): the field draws coarser
+   cells at strip size; the dither language, modes and motion are unchanged. "One grey weight
+   for everything" (section 3.3): the one live permission card gets a treatment different in
+   kind (a solid warning rule and the raised surface), since R1.1 makes it the single
+   consequential element. The rest of 3.3 (pane and card separation) is R5.20's measured pass.
+6. **The sidebar's wordless busy mark goes with its activity text (R3.9).** Phase 2 paired the
+   row's dither mark with words in the subtitle; with the subtitle back to the goal, a dither
+   field without words would break the pairing rule. The attention and unread dots stay
+   (navigation between projects); the strip names what is busy, for every project.
+7. **Mid-turn, the coordinator composer shows Stop and Queue side by side (R4.12).** The send
+   control's label depends only on the composer's state, never on whether text is typed, so
+   Stop can no longer take the send control's place.
+8. **"Parked on limit" becomes its own Overview group (R5.17).** The brief lists it as a UI
+   state; phase 2 kept parked threads inside "Waiting on you" (decision 3 for Derek there,
+   which named a separate group as the cleaner answer). The engine's state machine is still
+   unchanged: the grouping is a display mapping (`DisplayState` in `loom-core`), shared by the
+   app and the coordinator's prompt. What counts as waiting on you (strip, Dock, sidebar dot)
+   is unchanged.
+9. **Settings text fields save on blur and on Enter; Escape restores the last saved value
+   (R5.18).** With no Save button there is no Discard either.
+10. **An empty project's rail is hidden, not removed (R6.23).** The toolbar toggle still opens
+    it (Context and Scheduled live there); it opens by itself at the first thread unless the
+    user closed it by hand in that session.
+
+### Phase 4: tooltip inventory (R4.14)
+
+Filled in when R4 lands: every icon-only control, its key and its label.
 
 ## On first launch (things only Derek can do)
 

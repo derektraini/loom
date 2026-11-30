@@ -4,12 +4,13 @@
     scripts/scorecard.py --write   # regenerate the blocks between the SCORECARD markers
     scripts/scorecard.py --check   # exit 1 unless every check in the blocks matches verify.json
 
-REPORT.md has three generated blocks, both from evidence/all/verify.json, so the report cannot
+REPORT.md has four generated blocks, all from evidence/all/verify.json, so the report cannot
 claim a result the harness did not produce:
 
 - SCORECARD: the whole ladder (M0-M10 and, since phase 2, P1-P5);
 - PHASE2-SCORECARD: the phase-2 checks alone (milestones P1-P5), with their own counts;
-- PHASE3-SCORECARD: the phase-3 checks alone (milestones Q1-Q5), with their own counts.
+- PHASE3-SCORECARD: the phase-3 checks alone (milestones Q1-Q5), with their own counts;
+- PHASE4-SCORECARD: the phase-4 checks alone (milestones R1-R6), with their own counts.
 
 (--check tolerates the M10.report row itself still running.)"""
 import json, os, re, sys
@@ -18,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BEGIN, END = "<!-- SCORECARD:BEGIN -->", "<!-- SCORECARD:END -->"
 BEGIN2, END2 = "<!-- PHASE2-SCORECARD:BEGIN -->", "<!-- PHASE2-SCORECARD:END -->"
 BEGIN3, END3 = "<!-- PHASE3-SCORECARD:BEGIN -->", "<!-- PHASE3-SCORECARD:END -->"
+BEGIN4, END4 = "<!-- PHASE4-SCORECARD:BEGIN -->", "<!-- PHASE4-SCORECARD:END -->"
 FEATURES = [
     ("F1", "Create / open projects"), ("F2", "Conversation and routing"), ("F3", "Worker threads"),
     ("F4", "Overview and review"), ("F5", "Instructions and memory"), ("F6", "Context library"),
@@ -28,9 +30,12 @@ FEATURES = [
     ("T4", "Phase 2 · Checkpoints and revert"), ("T5", "Phase 2 · Diff line annotation"),
     ("U1", "Phase 3 · Same-thread provider handoff"), ("U2", "Phase 3 · Fan-out compare"), ("U3", "Phase 3 · Session import"),
     ("U4", "Phase 3 · Prompt library and merge-blocking todos"), ("U5", "Phase 3 · Project icons and notification path"),
+    ("V1", "Phase 4 · Truth on the surface"), ("V2", "Phase 4 · Text integrity"), ("V3", "Phase 4 · Say it once"),
+    ("V4", "Phase 4 · Interaction rules"), ("V5", "Phase 4 · Language, settings, icons, light"), ("V6", "Phase 4 · Space and navigation"),
 ]
 PHASE2_FIRST, PHASE2_LAST = 11, 15  # milestones P1..P5 are 11..15 in scripts/verify.py
 PHASE3_FIRST, PHASE3_LAST = 16, 20  # milestones Q1..Q5 are 16..20
+PHASE4_FIRST, PHASE4_LAST = 21, 26  # milestones R1..R6 are 21..26
 
 
 def load():
@@ -66,7 +71,7 @@ def phase(v, first, last):
 
 def render_phase(v, n, letter, first, last):
     res, counts = phase(v, first, last)
-    source = f"Phase {n} checks only ({letter}1-{letter}5), from the same run of `evidence/all/verify.json` ({v['run']}, real-CLI checks {'on' if v['real_cli'] else 'off'}): "
+    source = f"Phase {n} checks only ({letter}1-{letter}{last - first + 1}), from the same run of `evidence/all/verify.json` ({v['run']}, real-CLI checks {'on' if v['real_cli'] else 'off'}): "
     return table(res, source, counts)
 
 
@@ -76,6 +81,10 @@ def render_phase2(v):
 
 def render_phase3(v):
     return render_phase(v, 3, "Q", PHASE3_FIRST, PHASE3_LAST)
+
+
+def render_phase4(v):
+    return render_phase(v, 4, "R", PHASE4_FIRST, PHASE4_LAST)
 
 
 def claims(block):
@@ -102,6 +111,8 @@ def main():
             text = text[:text.index(BEGIN2) + len(BEGIN2)] + "\n" + render_phase2(v) + "\n" + text[text.index(END2):]
         if BEGIN3 in text and END3 in text:
             text = text[:text.index(BEGIN3) + len(BEGIN3)] + "\n" + render_phase3(v) + "\n" + text[text.index(END3):]
+        if BEGIN4 in text and END4 in text:
+            text = text[:text.index(BEGIN4) + len(BEGIN4)] + "\n" + render_phase4(v) + "\n" + text[text.index(END4):]
         open(path, "w").write(text)
         print("scorecards written")
         return
@@ -117,7 +128,7 @@ def main():
     bad = [f"{c}: report says {s}, verify says {status(c)}" for c, s in claimed.items() if c != "M10.report" and status(c) != s]
     missing = [c for c in v["results"] if c not in claimed]
     # Each phase block must say the same things, and cover every check of its phase.
-    for n, (b, e, first, last) in {2: (BEGIN2, END2, PHASE2_FIRST, PHASE2_LAST), 3: (BEGIN3, END3, PHASE3_FIRST, PHASE3_LAST)}.items():
+    for n, (b, e, first, last) in {2: (BEGIN2, END2, PHASE2_FIRST, PHASE2_LAST), 3: (BEGIN3, END3, PHASE3_FIRST, PHASE3_LAST), 4: (BEGIN4, END4, PHASE4_FIRST, PHASE4_LAST)}.items():
         if b not in text or e not in text:
             continue
         block = text[text.index(b):text.index(e)]
