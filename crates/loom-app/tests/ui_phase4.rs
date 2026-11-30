@@ -69,11 +69,12 @@ fn the_mirror_and_the_live_card_track_one_request() {
 
     // A second request: both appear again, for the new request id.
     pump_until(&mut rt, 20.0, "the second request", |rt| keys(rt, "mirror:").iter().any(|k| *k != first));
-    let second = keys(&rt, "mirror:")[0].clone();
+    // The first mirror may still be on its way out (its exit runs a few frames): take the new one.
+    let second = keys(&rt, "mirror:").into_iter().find(|k| *k != first).unwrap();
     let req2 = second.trim_start_matches("mirror:").to_owned();
     assert_ne!(req1, req2);
     pump_until(&mut rt, 5.0, "the second live card", |rt| has(rt, &format!("perm:{req2}:allow")));
-    assert_eq!(keys(&rt, "mirror:").len(), 1);
+    pump_until(&mut rt, 5.0, "one mirror line, the second request's", |rt| keys(rt, "mirror:") == [second.clone()]);
     click(&mut rt, &format!("perm:{req2}:deny"));
     pump_until(&mut rt, 5.0, "both gone", |rt| keys(rt, "mirror:").is_empty() && !has(rt, &format!("perm:{req2}:allow")));
     pump_until(&mut rt, 20.0, "the thread settles", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state != ThreadState::WaitingOnYou));
@@ -202,7 +203,9 @@ fn middle_mode_keeps_the_head_and_the_tail() {
         let e = el(&rt, key);
         assert_eq!(e.text.as_deref(), Some(full.as_str()), "{key}: the whole value is the content");
         assert!(e.text_cut, "{key}: cut at 1280");
-        assert_eq!(e.help.as_deref(), Some(full.as_str()), "{key}: the whole value is the tooltip");
+        // The tooltip is the whole value; for a tool row, the path as the CLI reported it.
+        let whole = if key == "item:9:detail" { format!("{}/{full}", loom_app::scenes::T1_CWD) } else { full.clone() };
+        assert_eq!(e.help.as_deref(), Some(whole.as_str()), "{key}: the whole value is the tooltip");
         let (head, tail) = ends(&rt, key);
         assert!(head <= 1, "{key}: the head is kept (drawn from byte {head})");
         assert!(tail + 2 >= full.len(), "{key}: the tail is kept (drawn to byte {tail} of {})", full.len());

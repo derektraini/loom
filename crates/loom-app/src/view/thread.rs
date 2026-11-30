@@ -110,7 +110,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .child(theme::faint(k, t.model.clone()).key("thread-meta-model").nowrap())
         .child(theme::faint(k, "·").nowrap().a11y_hidden())
         .child(trunc::middle(theme::faint(k, place.clone()).key("thread-meta-place"), place).shrink());
-    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(ids);
+    let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(spacer());
     if t.provider != "claude" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
@@ -130,7 +130,9 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
                 .key("thread-review"),
         );
     }
-    let mut top = col().w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(head).child(meta);
+    // The id line has a row to itself, under the title: sharing one with the state pill and
+    // Review left the branch a dozen characters at the standard width.
+    let mut top = col().w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(head).child(row().w_full().px(14.0).pb(6.0).child(ids)).child(meta);
     let trail = t.provider_trail();
     if trail.len() > 1 {
         // The providers this thread has run on, oldest first. On its own line: the row above is
@@ -189,11 +191,13 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let mut list = col().key("thread-list").w_full().px(14.0).py(12.0).gap(10.0);
     // Queued and removed messages are not part of the conversation yet (or ever): the queue sits
     // by the composer.
-    // Paths in tool rows and permission cards read relative to the thread's worktree (or the
+    // Paths in tool rows read relative to the thread's worktree (or the
     // project's repositories); outside them the home folder is "~".
     let (roots, home) = (trunc::thread_roots(Some(p), &t.cwd), trunc::home(s.fixture));
     for it in items.iter().filter(|i| !(i.kind == "user" && matches!(i.status.as_str(), "queued" | "removed"))) {
-        let shown = if matches!(it.kind.as_str(), "tool" | "permission") { trunc::display_path(&it.detail, &roots, &home) } else { String::new() };
+        // A tool row is a record, so its paths read relative. A permission request is a decision:
+        // the card shows exactly what will run, absolute paths and all.
+        let shown = if it.kind == "tool" { trunc::display_path(&it.detail, &roots, &home) } else { String::new() };
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
             "permission" => item(k, &slug, tid, it, &shown),
@@ -437,13 +441,15 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
                 .child(text(it.tool.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                 .child({
                     // A path is cut in the middle (its file name is what differs); a command is a
-                    // preview, cut at the end. Either way the whole detail is the tooltip.
+                    // preview, cut at the end. Either way the tooltip is the detail as the CLI reported it
+                    // (absolute paths), so the full value is one hover away.
                     let one = shown.replace('\n', " ");
                     let el = text(one.clone()).key(format!("item:{}:detail", it.n)).font(k.ty.mono).color(k.c.text_muted);
-                    if trunc::is_path(&one) || matches!(it.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") { trunc::middle(el, one) } else { trunc::end(el, one) }.grow(1.0).shrink()
+                    let whole = it.detail.replace('\n', " ");
+                    if trunc::is_path(&one) || matches!(it.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") { trunc::middle(el, whole) } else { trunc::end(el, whole) }.grow(1.0).shrink()
                 })
         }
-        "permission" => permission(k, slug, tid, key, it, shown),
+        "permission" => permission(k, slug, tid, key, it),
         "report" => {
             let (label, ink) = match it.status.as_str() {
                 "needs_input" => ("Needs input", k.c.warning.icon),
@@ -468,11 +474,11 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
 /// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
 /// raised surface with its shadow and a solid warning rule down its leading edge. Answered, it
 /// settles to a plain record.
-pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem, shown: &str) -> El {
+pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
     let req = it.id.clone();
     let heading = format!("{} wants permission", it.tool);
     let live = it.status == "open";
-    let body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(trunc::end_lines(text(shown.to_owned()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere(), shown.to_owned(), 8));
+    let body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(trunc::end_lines(text(it.detail.clone()).key(format!("perm:{req}:detail")).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere(), it.detail.clone(), 8));
     let mut card = if live {
         let c = col().key(key).w_full().radius(k.radius.lg).fill(k.c.surface_raised).border(1.0, k.c.warning.border).clip_rounded(k.radius.lg).pl(4.0).role("group").label(format!("{} wants permission", it.tool));
         k.elevate(c, &k.elevation.raised).child(rune::el().key(format!("perm:{req}:rule")).w(4.0).fill(k.c.warning.icon).pin(Some(0.0), Some(0.0), None, Some(0.0)).a11y_hidden()).child(body)

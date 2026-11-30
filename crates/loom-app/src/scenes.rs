@@ -186,6 +186,10 @@ fn item(n: u64, kind: &str, text: &str) -> TranscriptItem {
     TranscriptItem { n, ts: NOW - 600 + n as i64 * 10, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new() }
 }
 
+/// The worktree of the demo's first thread (`thread("t-0001", "Fix flaky checkout total test", …)`).
+/// Tool rows carry absolute paths, as the CLI reports them; the view shows them relative.
+pub const T1_CWD: &str = "/Users/you/Developer/Worktrees/loom/checkout-redesign/storefront/t-0001-fix-flaky-checkout-total-tes";
+
 fn tool(n: u64, name: &str, detail: &str, status: &str) -> TranscriptItem {
     TranscriptItem { tool: name.into(), id: format!("tu-{n}"), status: status.into(), detail: detail.into(), ..item(n, "tool", "") }
 }
@@ -258,9 +262,9 @@ fn base(s: &mut UiState) {
             TranscriptItem { status: "sent".into(), ..item(1, "user", "The checkout total test (`cart/total.test.ts`) fails about one run in five. Find the cause and fix it. Keep the fix small and add a regression test.") },
             item(2, "assistant", "I'll reproduce the failure first, then look at how the total is rounded."),
             tool(3, "Bash", "pnpm vitest run cart/total.test.ts --repeat 20", "ok"),
-            tool(4, "Read", "/src/cart/total.ts", "ok"),
+            tool(4, "Read", &format!("{T1_CWD}/src/cart/total.ts"), "ok"),
             item(5, "assistant", "The failure only happens when the run crosses midnight UTC: the test builds a cart with `new Date()` and the tax table is keyed by day. There is also a real bug: half-cent amounts round down in `applyTax`."),
-            tool(6, "Edit", "/src/cart/total.ts", "ok"),
+            tool(6, "Edit", &format!("{T1_CWD}/src/cart/total.ts"), "ok"),
             tool(7, "Bash", "pnpm vitest run cart --repeat 50", "ok"),
             TranscriptItem { status: "done".into(), ..item(8, "report", "Pinned the test clock and fixed a half-cent rounding bug in `cart/total.ts`. 3 files changed.\n\nVerified: pnpm vitest run cart --repeat 50 → 50 passed") },
         ],
@@ -371,7 +375,7 @@ fn handoff_turns() -> Vec<TranscriptItem> {
         item(3, "assistant", "It fails when the run crosses midnight UTC: `cartTotal` reads the date for the tax table. Pinning the clock and fixing a half-cent rounding bug."),
         TranscriptItem { status: "done".into(), ..item(4, "report", "Pinned the test clock and fixed a half-cent rounding bug in cart/total.ts. 3 files changed, tests pass 50/50 runs.") },
         TranscriptItem { status: "sent".into(), ..item(5, "user", "Good. Keep the rounding change behind the roundingV2 flag for now.") },
-        tool(6, "Edit", "/src/cart/total.ts", "ok"),
+        tool(6, "Edit", &format!("{T1_CWD}/src/cart/total.ts"), "ok"),
         TranscriptItem { status: "done".into(), ..item(7, "report", "The rounding change is behind roundingV2 (default off). Tests pass with the flag on and off.") },
     ]
 }
