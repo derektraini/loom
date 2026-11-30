@@ -139,7 +139,7 @@ managed worktree in the place the Mac's conventions give for those.
 | **Q2** | Opus worker | pending |
 | **Q3** | Opus worker | pending |
 | **Q4** | Opus worker (3 commits on `phase3/lane-b`, `5c8c114`..`d115122`; core modules, hub, picker, todo views, 6 scenes, 11 driven tests) | ACCEPTED as delivered, pending integration after Q3. Read: `hub/library2.rs`, the merge guard in `Hub::merge`, the Review page changes, the verify rows; looked at the picker and refused-merge scenes in light and dark. Checked specifically: the guard is in the hub's merge path before anything touches git and names every blocker; todos and prompts are on disk before the UI hears; a suggested todo exists only after Accept. |
-| **Q5** | Opus worker | pending |
+| **Q5** | Opus worker (2 commits on `phase3/lane-b`, `9184b15`, `0e7b475`; icon set and drawing, picker, notification seam, 3 scenes, tests) | ACCEPTED as delivered, pending integration after Q4. Read: the hub and bridge diffs, `deferred.json`; looked at the picker and sidebar scenes in light and dark (icons sit in the kit's own leading slot, row heights unchanged, every row state still reads). Checked specifically: the hub validates the icon id, nothing raises the macOS prompt from a test or a headless run, the notification policy test is untouched, a park is its own kind with "parked" wording. |
 
 ### Phase 3: decisions for Derek
 
@@ -170,6 +170,34 @@ None of these block the ladder; each names what was done in the meantime.
    receive it twice.
 8. **The coordinator now sees each thread's provider** (one more column in its thread table),
    so it can propose a handoff sensibly; it gets at most one open handoff card per thread.
+9. **"Make todo" moves the comment.** The comment leaves the thread's comment list (so it is
+   not also sent as review feedback) and the todo keeps its file:line reference, the line's
+   text and the comment's id. Todos made this way do not block the merge until you flag them.
+   The alternative is to keep the comment as well; say if you want that.
+10. **Prompt picker shortcut: Cmd+P**, from either composer (the coordinator's when nothing is
+    focused); pressing it again closes it. "Fuzzy" means each word of the query appears in
+    order, case ignored, in the name, description or body, within a short span; matches in the
+    name rank first, then the description, then the body; project prompts before global on a tie.
+11. **Deleting a prompt or a todo is immediate**, with no confirmation.
+12. **The Merge button is disabled while a blocking todo is unchecked**, with the refusal and
+    the blockers' own checkboxes above the diff; the hub refuses independently, naming them.
+    The coordinator can propose todos but is not shown the current list.
+13. **Project icons: a set of ten.** The letter-mark (the project's first letter as a dot
+    matrix, in the dither language) in indigo (default), teal, green, amber, rose and slate,
+    and four dither tiles (weave, twill, dusk, halo). Colors are the same in light and dark.
+    A name in a script the dot matrix does not cover gets Loom's woven L rather than a wrong
+    letter. Choosing an icon saves at once.
+14. **What posts a real notification** (unchanged policy, now written down): under the
+    project's Default setting, when Loom is not frontmost: the coordinator replied; a thread
+    errored; a thread needs input (a question, a permission request, a merge conflict); a
+    thread parked on a usage limit (new wording: "Parked on a usage limit. Loom resumes it
+    after the reset, …", or manual-resume only). "Every turn" adds each finished turn; "Off"
+    posts nothing. The brief says real notifications are for waiting-on-you and parked events:
+    the coordinator-replied notification is phase 1's and was kept, not removed unasked. Say if
+    you want it dropped from the default.
+15. **macOS permission state is not shown** beside "Send test notification": the notification
+    library cannot read it without raising the prompt. The button says in place when this
+    build cannot post (an unbundled debug run) and what happened otherwise.
 
 ## On first launch (things only Derek can do)
 
