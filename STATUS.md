@@ -268,7 +268,7 @@ None of these block the ladder; each names what was done in the meantime.
     probe and real-check sessions the CLIs themselves created remain in `~/.claude/projects`
     and `~/.pi/agent/sessions` under scratch-path names (`q3-probe`, `smoke-real-r20`,
     `smoke-real-r21`); Loom never deletes from those stores, so they were left for you.
-31. **Integration to `main` is yours.** Everything is on `phase3/tier2` (tags `q1` … `q5`);
+31. **Integration to `main` is yours.** RESOLVED 2026-11-29: Derek approved; main was fast-forwarded to the phase 3 head (a87b3d2) the same day. Everything is on `phase3/tier2` (tags `q1` … `q5`);
     `main` was not touched. `main` is an ancestor of the branch, so
     `git merge --ff-only phase3/tier2` on `main` picks it up when you want it. The branch's own
     history has merge commits (the lanes, and each milestone's verify commit).
