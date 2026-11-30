@@ -308,6 +308,7 @@ milestone's verify, tags, and writes the report.
 
 | Milestone | Implemented by | Review verdict (Fable) |
 |---|---|---|
+| **R1** | Opus worker (5 commits, `21a70f0`..`1868fa4`: the strip's priority fit and coarse field, the one refusal prediction and compare shape, the single live permission card and mirror line, 3 scenes, 4 driven tests, 20 checks) | ACCEPTED, with three direct fixes by Fable (small, and the ladder was waiting). (1) The compare card said its file count twice once the diff summary landed ("· 4 files" on the stat line, "4 files changed" under it, and two "No files changed yet" lines for an empty attempt): the stat line now carries only the line counts and where they come from. (2) A real staleness bug the review loop caught: `Q2.ui-flow` failed about 1 run in 8 on this branch (0 of 14 on `main`) because a turn's usage row can land after its last state change, and an open compare page was only recomputed on state changes, so a card could keep saying "cost not reported" until Refresh. The hub now recomputes a fan-out's cards when a member's usage row is recorded, and the test waits for the cost instead of reading it in the same frame (16 of 16 after). (3) The R1 windowed checks, screenshots and `scripts/windowed_shot.sh`. Read in full: `strip.rs` (`fit`, the ranks), `view/strip.rs`, `fanout::pick_refusal` and the card, `approvals` / `mirror`, `permission`. Looked at: permission, permission-two, compare, compare-todos, strip-crowded at 1280 and 900, light and dark, and the four windowed shots. Checked specifically: no Allow / Deny key exists outside the thread panel; the mirror and the card are built from the same transcript item; Pick is disabled exactly when the prediction is `Some`, including blocking todos (phase 3 left that one enabled and let the hub refuse); the hub still refuses independently (`Q4.pick-guard` unchanged); `fit` never drops the first segment and the view never puts text under the fade. Re-pointed earlier checks: `P1.ui-strip` and `P1.scene.strip-waiting` (the approval card above the composer is now the mirror line; the test answers in the thread and asserts both close together), `Q2.ui-flow` (reason wording, and the wait above), `M9.visual` (rubric entries for the three new scenes, recorded by the worker after opening the renders). Noted for later milestones, not R1's: the strip still hard-clips titles at 36 characters (R2.4), and at 900 px the conversation pane's composer row and a system line overflow (R6). |
 
 ### Phase 4: decisions taken without blocking
 
@@ -357,6 +358,22 @@ Numbering continues per phase, as before. Each names what was done; none stalled
 10. **An empty project's rail is hidden, not removed (R6.23).** The toolbar toggle still opens
     it (Context and Scheduled live there); it opens by itself at the first thread unless the
     user closed it by hand in that session.
+
+11. **Whole segments only, so a crowded strip can leave room unused (R1.3).** The brief says
+    whole segments drop in reverse priority; the fit therefore stops at the first segment that
+    does not fit, even when a shorter, lower-priority one behind it would. In the crowded
+    fixture at 1280 that shows the waiting segment, one parked thread and "+5 more" with a
+    fifth of the line empty. The alternative (let a later, shorter segment jump the queue, or
+    shorten a middle segment's title to fill the line) trades the fixed priority order for
+    density; say if you want it.
+12. **A thread's question has no card to mirror (R1.1).** The brief extends the one-live-card
+    rule to question cards. A worker cannot open an interview UI (phase 1 decision 7): its
+    question arrives as its report and is answered through the thread's composer, and the
+    conversation never showed it. Nothing was added; the strip's waiting segment and the
+    Overview already point at it.
+13. **"Pick as winner" is disabled while a blocking todo is unchecked (R1.2).** Phase 3 left
+    it enabled with a note and let the hub refuse; the brief's rule (never an enabled button
+    the same screen says will fail) now covers it. The hub still refuses independently.
 
 ### Phase 4: tooltip inventory (R4.14)
 

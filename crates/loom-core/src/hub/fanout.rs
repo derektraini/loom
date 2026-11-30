@@ -255,6 +255,14 @@ impl Hub {
         out
     }
 
+    /// A usage row was recorded for a thread: if it is a fan-out attempt, its compare card's
+    /// cost has changed.
+    pub(crate) fn fanout_usage_recorded(&mut self, slug: &str, tid: &str) {
+        if let Some(g) = self.group_of(slug, tid) {
+            self.emit_compare(slug, &g.id);
+        }
+    }
+
     pub(crate) fn emit_compare(&mut self, slug: &str, gid: &str) {
         let candidates = self.candidates(slug, gid);
         self.emit(UiEvent::Compare { slug: slug.to_owned(), group: gid.to_owned(), candidates });

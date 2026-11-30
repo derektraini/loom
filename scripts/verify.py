@@ -379,6 +379,9 @@ CHECKS = [
     ("R1.scene.permission-two", R1, "V1", "Scene: two open requests, one live card and two mirror lines", "scene", "permission-two"),
     ("R1.scene.compare-todos", R1, "V1", "Scene: compare with every kind of refused pick", "scene", "compare-todos"),
     ("R1.scene.strip-crowded", R1, "V1", "Scene: the strip with seven segments at once", "scene", "strip-crowded"),
+    ("R1.windowed.permission", R1, "V1", "Windowed screenshot of a pending permission with its buttons in exactly one place is in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r1-permission-one-card.png"),
+    ("R1.windowed.compare", R1, "V1", "Windowed screenshot of the 3-attempt compare with a refusal-predicted attempt disabled and its reason is in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r1-compare.png"),
+    ("R1.windowed.strip", R1, "V1", "Windowed screenshots of the crowded strip at standard width and at 900 px, dropped segments summarised and nothing cut, are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r1-strip-standard.png -a -s evidence/phase4/windowed/r1-strip-900.png"),
     # ---- R1 truth on the surface (V1): end ----
     # ---- R2 text integrity (V2): end ----
     # ---- R3 say it once (V3): end ----

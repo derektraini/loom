@@ -226,10 +226,12 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         .gap(6.0)
         .center_y()
         .role("text")
-        .label(format!("{} lines added, {} removed, {files} file{} changed", c.additions, c.deletions, if files == 1 { "" } else { "s" }))
+        .label(format!("{} lines added, {} removed", c.additions, c.deletions))
         .child(text(format!("+{}", c.additions)).font(k.ty.mono).color(k.c.success.icon).nowrap())
         .child(text(format!("−{}", c.deletions)).font(k.ty.mono).color(k.c.danger.icon).nowrap())
-        .child(theme::faint(k, format!("· {files} file{}{}", if files == 1 { "" } else { "s" }, if c.from_checkpoint { " · from its last checkpoint" } else if c.dirty { " · some uncommitted" } else { "" })).truncate().shrink());
+        // The file count is said once, by the summary line below; this line adds only where the
+        // numbers come from when that is not the branch's commits.
+        .children((c.from_checkpoint || c.dirty).then(|| theme::faint(k, if c.from_checkpoint { "· from its last checkpoint" } else { "· some uncommitted" }).truncate().shrink()));
     // One line of what changed, so Open diff deepens rather than gates.
     let gist = text(diff_summary(files, &c.file_lines)).key(format!("{key}:diff-summary")).font(k.ty.text_xsmall).color(k.c.text_muted).truncate();
     let mut list = col().key(format!("{key}:files")).w_full().gap(2.0).role("list").label("Files changed");
@@ -238,9 +240,6 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
     }
     if files > 6 {
         list = list.child(theme::faint(k, format!("and {} more", files - 6)));
-    }
-    if files == 0 {
-        list = list.child(theme::faint(k, "No files changed yet."));
     }
     let said: El = if matches!(state, ThreadState::Working) {
         // Never a spinner: the dither field and the words.

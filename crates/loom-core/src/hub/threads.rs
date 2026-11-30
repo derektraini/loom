@@ -923,6 +923,10 @@ impl Hub {
                 let _ = self.store.append_usage(slug, &row);
                 self.save_thread(slug, tid);
                 self.emit_usage(slug);
+                // A fan-out attempt's cost is on its compare card. The usage row can land after
+                // the turn's last state change, so the card is recomputed here too: an open
+                // compare page must not keep saying "cost not reported" until Refresh.
+                self.fanout_usage_recorded(slug, tid);
             }
             AgentEvent::RateLimit { status, resets_at, five_hour, seven_day, five_hour_resets_at, seven_day_resets_at } => {
                 let provider = p.threads.get(tid).map(|t| t.provider.clone()).unwrap_or_default();

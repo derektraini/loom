@@ -219,6 +219,8 @@ fn fan_out_from_the_dialog_compare_comment_on_a_candidate_pick_a_winner_and_reop
     assert!(text_under(&rt, "fanout:f-001").contains("3 attempts from main"));
     click(&mut rt, "fanout:f-001:compare");
     pump_until(&mut rt, 10.0, "the cards", |rt| ["t-0001", "t-0002", "t-0003"].iter().all(|t| has(rt, &format!("compare-card:{t}"))));
+    // A turn's usage row can land a moment after its last state change; the card follows it.
+    pump_until(&mut rt, 10.0, "the first card's cost", |rt| text_under(rt, "compare-card:t-0001").contains("$0."));
     let c1 = text_under(&rt, "compare-card:t-0001");
     assert!(c1.contains("Attempt 1") && c1.contains("+2") && c1.contains("a.txt") && c1.contains("Attempt one wrote a.txt") && c1.contains("in turns") && c1.contains("$0."), "{c1}");
     let c3 = text_under(&rt, "compare-card:t-0003");
