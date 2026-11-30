@@ -135,7 +135,7 @@ managed worktree in the place the Mac's conventions give for those.
 
 | Milestone | Implemented by | Review verdict (Fable) |
 |---|---|---|
-| Q1 | Opus worker | pending |
+| Q1 | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED as delivered, no fixes sent back. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
 | Q2 | Opus worker | pending |
 | Q3 | Opus worker | pending |
 | Q4 | Opus worker | pending |
@@ -148,6 +148,28 @@ None of these block the ladder; each names what was done in the meantime.
 1. **Fan-out ceiling.** While a fan-out group is active the total worker ceiling is 4 instead
    of 2, and only fan-out members may use the extra two slots (the brief's default). Outside a
    fan-out it stays 2. Say if you want a different number or no exception.
+2. **Who writes the handoff summary.** The receiving provider, in one call with no tools, on
+   the thread's own model at low effort (the provider being left may be the one that is out of
+   quota). If that call fails or answers with nothing usable the handoff still happens: the
+   packet's summary is assembled from the thread record (first request, last report, open
+   question) and both the packet and the event say so.
+3. **A handoff by itself costs only that summary call.** The new session starts with your next
+   message, which carries the packet. The exception is the brief's: a parked thread's
+   interrupted turn runs on the new provider at once, carried by one app-written message
+   ("Continue the turn the usage limit interrupted on claude. The request was: …").
+4. **Messages written while a handoff is being prepared** wait and go to the new provider. If
+   the handoff is cut off (pause, quit, crash) the thread stays on its old provider and those
+   messages are marked not sent, never sent later.
+5. **"Allow for this thread" choices carry over** to the new provider (they are the thread's,
+   not the session's). pi has no per-tool prompts, so this only matters going to claude.
+6. **A chat revert across a handoff** goes back to the earlier provider when the checkpoint is
+   the last thing that provider's session did (a true undo, shown in the trail as "claude, then
+   pi, then claude"); otherwise it is a fresh session on the current provider, as in phase 2.
+7. **If the first message to the new session cannot be confirmed delivered**, the packet is
+   kept for the next message rather than dropped, so in that rare case the new session could
+   receive it twice.
+8. **The coordinator now sees each thread's provider** (one more column in its thread table),
+   so it can propose a handoff sensibly; it gets at most one open handoff card per thread.
 
 ## On first launch (things only Derek can do)
 
