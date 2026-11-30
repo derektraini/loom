@@ -41,18 +41,29 @@ fn blocks_toggle(k: &Kit, t: &Todo, key: String) -> El {
         .key(key)
 }
 
-fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool) -> El {
+/// The kit's standard control height (a Regular button): a checkbox's hit area is at least this
+/// square, whatever the size of the box it draws.
+pub const CONTROL_HIT: f32 = 24.0;
+
+/// One todo row. `uniform`: every row has the same two lines, the second the file reference and
+/// thread when the todo has them, otherwise the words "no file reference" in the same slot (the
+/// merge-refused banner, where rows are read side by side).
+fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool, uniform: bool) -> El {
     let (id, done) = (t.id, t.done);
     let check = Checkbox::new(done)
         .label(t.text.clone())
         .hide_label()
         .on_toggle(move |s: &mut UiState| set(s, id, TodoPatch { done: Some(!done), ..TodoPatch::default() }))
         .build(k)
+        .size(CONTROL_HIT, CONTROL_HIT)
+        .justify_center()
         .key(format!("{prefix}:{id}:done"));
     let mut words = col().grow(1.0).shrink().gap(1.0).child(text(t.text.clone()).font(k.ty.small).color(if done { k.c.text_faint } else { k.c.text_base }).wrap());
     if let Some(src) = &t.source {
         let said = format!("{} · {}", src.reference(), src.thread);
         words = words.child(trunc::middle(text(said.clone()).key(format!("{prefix}:{id}:ref")).font(k.ty.mono).color(k.c.text_faint), said));
+    } else if uniform {
+        words = words.child(text("no file reference").key(format!("{prefix}:{id}:ref")).font(k.ty.text_xsmall).color(k.c.text_faint).nowrap());
     }
     let mut r = row()
         .key(format!("{prefix}:{id}"))
@@ -66,7 +77,7 @@ fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool) -> El {
         .hover_group()
         .role("group")
         .label(format!("Todo: {}", t.text))
-        .child(col().pt(1.0).child(check))
+        .child(check)
         .child(words);
     if with_controls {
         r = r.child(blocks_toggle(k, t, format!("{prefix}:{id}:blocks"))).child(
@@ -116,7 +127,7 @@ pub fn section(s: &UiState, k: &Kit, v: &ProjectView) -> El {
         let mut ordered: Vec<&Todo> = v.todos.iter().filter(|t| !t.done).collect();
         ordered.extend(v.todos.iter().filter(|t| t.done));
         for t in ordered {
-            list = list.child(row_for(k, t, "todo", true));
+            list = list.child(row_for(k, t, "todo", true, false));
         }
         c = c.child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
     }
@@ -131,7 +142,6 @@ pub fn review_blockers(s: &UiState, k: &Kit) -> Option<El> {
     let mut c = col()
         .key("review-todo-blockers")
         .w_full()
-        .max_w(720.0)
         .padding(12.0)
         .gap(6.0)
         .radius(k.radius.md)
@@ -141,7 +151,7 @@ pub fn review_blockers(s: &UiState, k: &Kit) -> Option<El> {
         .label("Blocking todos")
         .child(row().w_full().gap(8.0).items_start().child(rune::icon(&theme::WARN, 16.0).color(k.c.warning.icon)).child(text(refusal).key("review-todo-refusal").font(k.ty.small).color(k.c.text_base).wrap().grow(1.0).shrink()));
     for t in todos::blockers(&v.todos) {
-        c = c.child(row_for(k, t, "review-todo", false));
+        c = c.child(row_for(k, t, "review-todo", false, true));
     }
     Some(col().w_full().px(20.0).pb(10.0).child(theme::motion::appear(c, theme::motion::CARD)))
 }

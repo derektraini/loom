@@ -26,16 +26,22 @@ pub enum Look {
     Tile(Pattern),
 }
 
+/// The four tiles differ in structure and in density range, not in pattern phase, so they
+/// tell apart at the sidebar's 16 points (phase 4, R5.19).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
-    /// Over-and-under cloth, the bottom of the launch illustration.
+    /// A coarse check: blocks of dots, on and off, half the tile lit.
     Weave,
-    /// Diagonal ribs.
+    /// A sparse diagonal: thin ribs a quarter of the tile.
     Twill,
-    /// A top-to-bottom density ramp.
+    /// A dense gradient: never lighter than about a third, full at the bottom.
     Dusk,
-    /// Dense at the centre, fading out.
+    /// A ring: an empty centre and empty corners.
     Halo,
+}
+
+impl Pattern {
+    pub const ALL: [Pattern; 4] = [Pattern::Weave, Pattern::Twill, Pattern::Dusk, Pattern::Halo];
 }
 
 /// The tile behind the dither patterns: Loom's indigo taken toward night.
@@ -46,11 +52,14 @@ fn night() -> Color {
 /// The look of an id (an unknown id looks like the default).
 pub fn look(id: &str) -> Look {
     match set::resolve(id).id {
-        "letter-teal" => Look::Letter(oklch(0.55, 0.1, 195.0)),
-        "letter-green" => Look::Letter(oklch(0.55, 0.12, 150.0)),
-        "letter-amber" => Look::Letter(oklch(0.62, 0.13, 68.0)),
-        "letter-rose" => Look::Letter(oklch(0.56, 0.17, 12.0)),
-        "letter-slate" => Look::Letter(oklch(0.48, 0.03, 260.0)),
+        // Hues kept, chroma pulled toward the accent family (R5.19): quiet relatives of the
+        // indigo rather than candy beside it. Before: teal 0.55/0.10, green 0.55/0.12, amber
+        // 0.62/0.13, rose 0.56/0.17, slate 0.48/0.03 at hue 260.
+        "letter-teal" => Look::Letter(oklch(0.52, 0.07, 195.0)),
+        "letter-green" => Look::Letter(oklch(0.52, 0.07, 150.0)),
+        "letter-amber" => Look::Letter(oklch(0.57, 0.08, 68.0)),
+        "letter-rose" => Look::Letter(oklch(0.52, 0.09, 12.0)),
+        "letter-slate" => Look::Letter(oklch(0.48, 0.035, 272.0)),
         "tile-weave" => Look::Tile(Pattern::Weave),
         "tile-twill" => Look::Tile(Pattern::Twill),
         "tile-dusk" => Look::Tile(Pattern::Dusk),
@@ -160,41 +169,48 @@ fn letter_shape(size: f32, initial: Option<char>, fill: Color) -> Shape {
 
 // ---- the dither tiles --------------------------------------------------------------------------
 
-/// Density of a pattern at the cell `(c, r)` of an `n` x `n` grid.
-pub fn density(p: Pattern, c: usize, r: usize, n: usize) -> f32 {
+/// How much ink the dot at the cell `(c, r)` of an `n` x `n` grid carries (0 to 1). Three of the
+/// tiles are drawn shapes (every dot on or off); the gradient is dithered.
+pub fn cell(p: Pattern, c: usize, r: usize, n: usize) -> f32 {
     let (u, v) = ((c as f32 + 0.5) / n as f32, (r as f32 + 0.5) / n as f32);
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
     match p {
         Pattern::Weave => {
-            // Two-cell threads: weft over warp where the block parity says so.
-            let over = (c / 2 + r / 2) % 2 == 0;
-            if over { 0.92 } else { 0.28 }
+            let b = (n / 4).max(1);
+            on((c / b + r / b) % 2 == 0)
         }
-        Pattern::Twill => {
-            let t = ((c + n - r % n) % 4) as f32;
-            if t < 2.0 { 0.9 } else { 0.12 }
-        }
-        Pattern::Dusk => 0.08 + 0.9 * v,
+        Pattern::Twill => on((c + r) % 4 == 0),
+        Pattern::Dusk => dither::dot(0.4 + 0.7 * v, c, r),
         Pattern::Halo => {
             let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
-            (1.05 - d * 1.9).clamp(0.0, 1.0)
+            on((0.29..=0.5).contains(&d))
         }
     }
 }
 
-fn tile_shape(size: f32, p: Pattern) -> Shape {
-    let mut shape = tile(Shape::new(), size, night());
-    // 8 x 8 dots at sidebar size (exactly one Bayer matrix), finer when shown larger.
+/// The dots of a tile at `size` points: each one's rect and its ink (alpha on the near-white).
+pub fn tile_dots(size: f32, p: Pattern) -> Vec<([f32; 4], f32)> {
+    // 8 x 8 dots at sidebar size, finer when shown larger.
     let n = if size < 24.0 { 8 } else { 12 };
     let inset = size * 0.12;
     let pitch = (size - inset * 2.0) / n as f32;
-    let d = pitch * 0.78;
+    let d = pitch * 0.82;
+    let mut out = Vec::new();
     for r in 0..n {
         for c in 0..n {
-            let a = dither::dot(density(p, c, r, n), c, r);
+            let a = cell(p, c, r, n);
             if a > 0.02 {
-                shape = shape.rounded_rect([inset + c as f32 * pitch + (pitch - d) / 2.0, inset + r as f32 * pitch + (pitch - d) / 2.0, d, d], d / 2.0, ink().alpha(0.18 + 0.82 * a));
+                out.push(([inset + c as f32 * pitch + (pitch - d) / 2.0, inset + r as f32 * pitch + (pitch - d) / 2.0, d, d], if p == Pattern::Dusk { 0.18 + 0.82 * a } else { a }));
             }
         }
+    }
+    out
+}
+
+fn tile_shape(size: f32, p: Pattern) -> Shape {
+    let mut shape = tile(Shape::new(), size, night());
+    for (rect, a) in tile_dots(size, p) {
+        shape = shape.rounded_rect(rect, rect[2] / 2.0, ink().alpha(a));
     }
     shape
 }
@@ -272,7 +288,7 @@ pub fn picker(k: &Kit, p: &Project) -> El {
                 .child(col().gap(4.0).child(caption("Letter-mark")).child(letters))
                 .child(col().gap(4.0).child(caption("Dither tile")).child(tiles)),
         )
-        .child(text(format!("Shown in the sidebar and the Overview: {}.", spoken(&p.icon))).key("settings-icon-current").font(k.ty.small).color(k.c.text_muted))
+        .child(text(format!("Now: {}.", spoken(&p.icon))).key("settings-icon-current").font(k.ty.small).color(k.c.text_muted))
 }
 
 fn choose(s: &mut UiState, id: &str) {
@@ -282,6 +298,7 @@ fn choose(s: &mut UiState, id: &str) {
             p.icon = id.to_owned();
         }
         s.send(Command::UpdateProject { slug, patch: ProjectPatch { icon: Some(id.to_owned()), ..ProjectPatch::default() } });
+        s.mark_saved("settings-icon");
     }
 }
 
@@ -322,20 +339,93 @@ mod tests {
         assert!((0..7).all(|r| lit('L', 0, r)) && (0..5).all(|c| lit('L', c, 6)) && !lit('L', 4, 0));
     }
 
-    #[test]
-    fn the_dither_tiles_are_distinct_and_have_ink_and_gaps() {
-        let pats = [Pattern::Weave, Pattern::Twill, Pattern::Dusk, Pattern::Halo];
-        let picture = |p: Pattern| (0..8).flat_map(|r| (0..8).map(move |c| dither::dot(density(p, c, r, 8), c, r) > 0.5)).collect::<Vec<bool>>();
-        let mut seen = Vec::new();
-        for p in pats {
-            let pic = picture(p);
-            let lit = pic.iter().filter(|b| **b).count();
-            assert!((10..=54).contains(&lit), "{p:?}: {lit} of 64 dots lit");
-            assert!(!seen.contains(&pic), "{p:?} looks like another tile");
-            seen.push(pic);
+    /// A tile rendered at `size` points to a `g` x `g` grid of ink coverage (0 to 1): each dot's
+    /// area (a round dot covers a quarter less than its square) times its ink, spread over the
+    /// grid cells its square overlaps.
+    fn coverage(size: f32, p: Pattern, g: usize) -> Vec<f32> {
+        let mut grid = vec![0.0f32; g * g];
+        let cellw = size / g as f32;
+        for (r, a) in tile_dots(size, p) {
+            for gy in 0..g {
+                for gx in 0..g {
+                    let (x0, y0) = (gx as f32 * cellw, gy as f32 * cellw);
+                    let ox = (r[0] + r[2]).min(x0 + cellw) - r[0].max(x0);
+                    let oy = (r[1] + r[3]).min(y0 + cellw) - r[1].max(y0);
+                    if ox > 0.0 && oy > 0.0 {
+                        grid[gy * g + gx] += ox * oy * std::f32::consts::FRAC_PI_4 * a / (cellw * cellw);
+                    }
+                }
+            }
         }
-        // Dusk is a ramp: the bottom half is much denser than the top half.
-        let lit_in = |rows: std::ops::Range<usize>| rows.flat_map(|r| (0..8).map(move |c| (c, r))).filter(|(c, r)| dither::dot(density(Pattern::Dusk, *c, *r, 8), *c, *r) > 0.5).count();
-        assert!(lit_in(4..8) > lit_in(0..4) * 2, "{} {}", lit_in(0..4), lit_in(4..8));
+        grid
+    }
+
+    fn mean_diff(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32
+    }
+
+    /// The sidebar's avatar size, in points.
+    const SIDEBAR: f32 = 16.0;
+    /// Every pair of tiles differs by at least this much mean ink coverage per cell at the
+    /// sidebar size, rendered at 2x (32 x 32 pixels; a pixel fully under a dot is 1.0, and a
+    /// tile with every dot lit averages about 0.40)...
+    const PIXEL_MARGIN: f32 = 0.12;
+    /// ...and at a 4 x 4 glance (each cell a quarter of the tile a side), where pattern phase
+    /// alone averages away and only structure and density range are left.
+    const GLANCE_MARGIN: f32 = 0.06;
+
+    #[test]
+    fn the_dither_tiles_differ_in_structure_and_density_at_sidebar_size() {
+        let pix: Vec<Vec<f32>> = Pattern::ALL.iter().map(|p| coverage(SIDEBAR, *p, 32)).collect();
+        let glance: Vec<Vec<f32>> = Pattern::ALL.iter().map(|p| coverage(SIDEBAR, *p, 4)).collect();
+        let mut pairs = Vec::new();
+        for i in 0..4 {
+            for j in i + 1..4 {
+                let (dp, dg) = (mean_diff(&pix[i], &pix[j]), mean_diff(&glance[i], &glance[j]));
+                println!("{:?} vs {:?}: pixel {dp:.3}, glance {dg:.3}", Pattern::ALL[i], Pattern::ALL[j]);
+                pairs.push((i, j, dp, dg));
+            }
+        }
+        for (i, j, dp, dg) in pairs {
+            assert!(dp >= PIXEL_MARGIN, "{:?} and {:?} differ by {dp:.3} per pixel at {SIDEBAR} pt", Pattern::ALL[i], Pattern::ALL[j]);
+            assert!(dg >= GLANCE_MARGIN, "{:?} and {:?} differ by {dg:.3} at a glance", Pattern::ALL[i], Pattern::ALL[j]);
+        }
+        // Density ranges: the diagonal is sparse (a quarter of the dots), the gradient dense, the
+        // check and the ring at half (they differ in structure, which the margins above prove).
+        let mean = |p: Pattern| { let c = coverage(SIDEBAR, p, 32); c.iter().sum::<f32>() / c.len() as f32 };
+        for p in Pattern::ALL {
+            println!("{p:?}: mean coverage {:.3}", mean(p));
+        }
+        assert!(mean(Pattern::Twill) * 1.5 < mean(Pattern::Weave).min(mean(Pattern::Halo)));
+        assert!(mean(Pattern::Dusk) > mean(Pattern::Weave).max(mean(Pattern::Halo)) * 1.3);
+        // The ring has an empty centre; the gradient is denser at the bottom than at the top.
+        let lit = |c: usize, r: usize| cell(Pattern::Halo, c, r, 8) > 0.5;
+        assert!((2..6).all(|r| (2..6).all(|c| !lit(c, r))), "the ring's middle four by four is empty");
+        assert!(!lit(0, 0) && !lit(7, 0) && !lit(0, 7) && !lit(7, 7), "and so are its corners");
+        assert!((0..8).filter(|i| lit(*i, 0) || lit(0, *i)).count() >= 2, "the ring reaches the edge");
+        let d = &glance[2];
+        assert!(d[12..16].iter().sum::<f32>() > d[0..4].iter().sum::<f32>() * 1.4, "{d:?}");
+    }
+
+    #[test]
+    fn the_letter_marks_keep_their_hues_with_chroma_toward_the_accent_family() {
+        // (id, hue before, chroma before): the phase 3 palette.
+        let before = [("letter-teal", 195.0, 0.10), ("letter-green", 150.0, 0.12), ("letter-amber", 68.0, 0.13), ("letter-rose", 12.0, 0.17)];
+        let lch = |id: &str| {
+            let Look::Letter(c) = look(id) else { panic!("{id}") };
+            let [l, a, b, _] = c.to_oklab();
+            (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+        };
+        let (_, accent_c, _) = lch("letter-indigo");
+        for (id, hue, chroma) in before {
+            let (l, c, h) = lch(id);
+            let dh = (h - hue + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(dh.abs() < 3.0, "{id} keeps its hue: {h:.1} vs {hue}");
+            assert!(c <= chroma * 0.75 && c <= accent_c * 0.6, "{id}: chroma {c:.3} (was {chroma}, accent {accent_c:.3})");
+            assert!((0.48..=0.6).contains(&l), "{id}: lightness {l:.3} near the accent's");
+        }
+        // Slate leans to the accent's hue; the indigo is the accent itself.
+        let (_, c, h) = lch("letter-slate");
+        assert!(c < 0.05 && (h - 282.0).abs() < 15.0, "slate {c:.3} {h:.1}");
     }
 }
