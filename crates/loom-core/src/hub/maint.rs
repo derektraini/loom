@@ -483,8 +483,14 @@ impl Hub {
     }
 
     /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.
+    /// Every merge goes through here: unchecked blocking todos refuse it, named (Q4).
     pub(crate) fn merge(&mut self, slug: &str, tid: &str) {
         let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() else { return };
+        if let Some(refusal) = self.todo_refusal(slug) {
+            self.toast(refusal);
+            self.emit_todos(slug);
+            return;
+        }
         let Some(repo) = t.repo.as_deref().and_then(|r| self.projects.get(slug).and_then(|p| p.meta.repo(r))).cloned() else { return };
         let (Some(branch), Some(base)) = (t.branch.clone(), t.base.clone()) else { return };
         if self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn) {

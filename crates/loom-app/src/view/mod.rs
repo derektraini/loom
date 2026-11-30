@@ -4,12 +4,14 @@ pub mod context;
 pub mod conversation;
 pub mod new_project;
 pub mod overview;
+pub mod prompts;
 pub mod review;
 pub mod scheduled;
 pub mod settings;
 pub mod sidebar;
 pub mod strip;
 pub mod thread;
+pub mod todos;
 
 use crate::state::{Confirm, Screen, UiState};
 use crate::theme;
@@ -32,6 +34,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     new_project::dialog(s, &k, &mut layer);
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    prompts::picker(s, &k, &mut layer);
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     confirm_dialog(s, &k, &mut layer);
     if !s.toasts.is_empty() {

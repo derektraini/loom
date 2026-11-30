@@ -128,6 +128,7 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
         "coordinator" => col().key(key).w_full().child(Markdown::new(e.text.clone()).selectable(true).on_link_tx(|_: &mut UiState, url, tx| drop(tx.open_url(url))).build(k)),
         "thread_card" => thread_card(s, k, key, e),
         "suggestions" => suggestions(k, slug, key, e),
+        "todo_suggestions" => super::todos::suggestion_card(k, slug, key, e),
         "proposal" => proposal(k, slug, key, e),
         "route_choice" => route_choice(s, k, slug, key, e),
         _ => row().key(key).w_full().child(text(e.text.clone()).font(k.ty.small).color(k.c.text_faint).wrap()),
@@ -312,9 +313,14 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .on_edit(|s: &mut UiState| &mut s.draft)
                 .on_submit(|s: &mut UiState, _: &mut Tx| s.submit(SendMode::Steer))
                 // Cmd+Enter interrupts and sends; Option+Enter queues.
-                .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| match crate::compose::send_mode(ev) {
+                .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
                     Some(mode) => {
                         s.submit(mode);
+                        true
+                    }
+                    // Cmd+P: the prompt library, for this composer.
+                    None if ev.is_command('p') && !ev.mods.shift => {
+                        super::prompts::toggle_from_keyboard(s, super::prompts::Target::Coordinator, tx);
                         true
                     }
                     None => false,
@@ -322,7 +328,7 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .build(k)
                 .key("composer-input"),
         )
-        .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, hint)).child(spacer()).child(action));
+        .child(row().w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(super::prompts::library_button(k, super::prompts::Target::Coordinator, paused)).child(theme::faint(k, hint)).child(spacer()).child(action));
     let held = s.view().map(|v| v.held.as_slice()).unwrap_or(&[]);
     let mut out = col().w_full().max_w(COLUMN).gap(6.0);
     if !held.is_empty() {

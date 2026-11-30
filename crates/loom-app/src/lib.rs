@@ -52,6 +52,12 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    // Cmd+P opens the prompt picker for the composer that has focus (the coordinator's otherwise).
+    if ev.is_command('p') && !ev.mods.shift && s.screen == Screen::Main && s.project().is_some() {
+        let target = if s.picker.as_ref().is_some_and(|p| p.target == view::prompts::Target::Thread) || tx.focus_within("thread-composer") { view::prompts::Target::Thread } else { view::prompts::Target::Coordinator };
+        view::prompts::toggle_from_keyboard(s, target, tx);
+        return true;
+    }
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     // Escape closes a comment being written before it leaves the page.
     if matches!(ev.key, rune::Key::Escape) && s.screen == Screen::Review && s.comment_draft.is_some() {

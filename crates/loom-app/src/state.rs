@@ -36,14 +36,16 @@ pub enum SettingsTab {
     #[default]
     General,
     Memory,
+    Prompts,
     Environment,
     Usage,
     Advanced,
 }
 
-pub const SETTINGS_TABS: [(SettingsTab, &str, &str); 5] = [
+pub const SETTINGS_TABS: [(SettingsTab, &str, &str); 6] = [
     (SettingsTab::General, "General", "general"),
     (SettingsTab::Memory, "Memory", "memory"),
+    (SettingsTab::Prompts, "Prompts", "prompts"),
     (SettingsTab::Environment, "Environment", "environment"),
     (SettingsTab::Usage, "Usage", "usage"),
     (SettingsTab::Advanced, "Advanced", "advanced"),
@@ -156,6 +158,10 @@ pub struct ProjectView {
     pub revert_blocked: Option<(String, String)>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    /// Saved prompts for this project (the picker lists them before the global ones).
+    pub prompts: Vec<loom_core::prompts::Prompt>,
+    /// The project's todo list.
+    pub todos: Vec<loom_core::todos::Todo>,
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
@@ -252,6 +258,16 @@ pub struct UiState {
     pub strip_shown: String,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    /// The global prompt library (every project).
+    pub prompts_global: Vec<loom_core::prompts::Prompt>,
+    /// The prompt picker, when open, and its search field.
+    pub picker: Option<crate::view::prompts::Picker>,
+    pub picker_query: TextEdit,
+    /// The prompt add / edit form (in the picker or in Settings > Prompts).
+    pub prompt_form: crate::view::prompts::PromptForm,
+    /// The Context tab's new-todo field and its "blocks merge" box.
+    pub todo_edit: TextEdit,
+    pub todo_blocks: bool,
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
@@ -320,6 +336,12 @@ impl UiState {
             strip_shown: String::new(),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
+            prompts_global: Vec::new(),
+            picker: None,
+            picker_query: TextEdit::new(""),
+            prompt_form: crate::view::prompts::PromptForm::default(),
+            todo_edit: TextEdit::new(""),
+            todo_blocks: false,
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         }
     }
@@ -718,6 +740,9 @@ impl UiState {
             }
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
+            UiEvent::Prompts { slug: None, items } => self.prompts_global = items,
+            UiEvent::Prompts { slug: Some(slug), items } => self.views.entry(slug).or_default().prompts = items,
+            UiEvent::Todos { slug, items } => self.views.entry(slug).or_default().todos = items,
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
             UiEvent::Toast(text) => self.toast(text),
             UiEvent::Notify { slug, kind, title, body } => crate::bridge::notify(self, &slug, kind, &title, &body),

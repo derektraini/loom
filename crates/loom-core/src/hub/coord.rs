@@ -588,10 +588,7 @@ impl Hub {
                 self.note(slug, "The coordinator proposed a fan-out, which this build cannot show yet.");
                 "not available in this build".into()
             }
-            Action::SuggestTodos { .. } => {
-                self.note(slug, "The coordinator proposed todos, which this build cannot show yet.");
-                "not available in this build".into()
-            }
+            Action::SuggestTodos { todos } => self.show_todo_suggestions(slug, todos),
         }
     }
 

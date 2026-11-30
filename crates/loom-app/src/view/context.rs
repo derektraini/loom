@@ -62,7 +62,7 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
         }
         k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
     };
-    col().key("context").w_full().grow(1.0).min_h(0.0).on_drop_files(|s: &mut UiState, files, _| add(s, files.to_vec())).child(head).child(body)
+    col().key("context").w_full().grow(1.0).min_h(0.0).on_drop_files(|s: &mut UiState, files, _| add(s, files.to_vec())).child(super::todos::section(s, k, v)).child(head.pt(10.0)).child(body)
 }
 
 fn item(k: &Kit, it: &LibItem, abs: PathBuf, slug: String) -> El {

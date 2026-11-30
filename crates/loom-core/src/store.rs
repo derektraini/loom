@@ -222,6 +222,25 @@ impl Store {
     }
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    /// Saved prompts: the global list (`slug: None`, `prompts.json` in the home) or a project's.
+    pub fn prompts_path(&self, slug: Option<&str>) -> PathBuf {
+        match slug {
+            Some(slug) => self.project_dir(slug).join("prompts.json"),
+            None => self.home.join("prompts.json"),
+        }
+    }
+    pub fn prompts(&self, slug: Option<&str>) -> Vec<crate::prompts::Prompt> {
+        read_json(&self.prompts_path(slug)).unwrap_or_default()
+    }
+    pub fn save_prompts(&self, slug: Option<&str>, p: &[crate::prompts::Prompt]) -> Result<()> {
+        write_json(&self.prompts_path(slug), &p)
+    }
+    pub fn todos(&self, slug: &str) -> Vec<crate::todos::Todo> {
+        read_json(&self.project_dir(slug).join("todos.json")).unwrap_or_default()
+    }
+    pub fn save_todos(&self, slug: &str, t: &[crate::todos::Todo]) -> Result<()> {
+        write_json(&self.project_dir(slug).join("todos.json"), &t)
+    }
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 

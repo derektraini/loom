@@ -16,6 +16,7 @@ mod coord;
 mod maint;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
+mod library2;
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 mod threads;
 
@@ -143,6 +144,18 @@ pub enum Command {
     RunSchedule { slug: String, id: String },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    /// Save a prompt to the global library (`slug: None`) or a project's; an empty id adds it.
+    SavePrompt { slug: Option<String>, prompt: crate::prompts::Prompt },
+    DeletePrompt { slug: Option<String>, id: String },
+    AddTodo { slug: String, text: String, blocks_merge: bool },
+    /// Check a todo off or reopen it, flag it as blocking the merge or not, or edit its text.
+    UpdateTodo { slug: String, id: u64, patch: crate::todos::TodoPatch },
+    DeleteTodo { slug: String, id: u64 },
+    /// "Make todo" on a diff comment: it becomes a todo keeping its `file:line` reference.
+    TodoFromComment { slug: String, tid: String, comment: u64, blocks_merge: bool },
+    /// Accept one suggested todo of a `todo_suggestions` card (`index`), or all of them (`None`).
+    AcceptTodos { slug: String, entry: u64, index: Option<usize> },
+    DismissTodos { slug: String, entry: u64 },
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     /// Remember window layout and the open project for the next launch.
     SaveUi(UiPrefs),
@@ -202,6 +215,10 @@ pub enum UiEvent {
     RevertBlocked { slug: String, tid: String, text: String },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    /// Saved prompts: the global list (`slug: None`) or a project's (replaces the list).
+    Prompts { slug: Option<String>, items: Vec<crate::prompts::Prompt> },
+    /// A project's todo list (replaces the list).
+    Todos { slug: String, items: Vec<crate::todos::Todo> },
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
@@ -682,6 +699,9 @@ impl Hub {
         self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: self.store.schedules(slug) });
         // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
         // ----
+        self.emit_prompts(Some(slug));
+        self.emit_prompts(None);
+        self.emit_todos(slug);
         // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         self.emit(UiEvent::ProjectOpened { slug: slug.to_owned() });
     }
@@ -884,6 +904,16 @@ impl Hub {
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
+            Command::SavePrompt { slug, prompt } => self.save_prompt(slug.as_deref(), prompt),
+            Command::DeletePrompt { slug, id } => self.delete_prompt(slug.as_deref(), &id),
+            Command::AddTodo { slug, text, blocks_merge } => {
+                self.add_todo(&slug, &text, blocks_merge);
+            }
+            Command::UpdateTodo { slug, id, patch } => self.update_todo(&slug, id, patch),
+            Command::DeleteTodo { slug, id } => self.delete_todo(&slug, id),
+            Command::TodoFromComment { slug, tid, comment, blocks_merge } => self.todo_from_comment(&slug, &tid, comment, blocks_merge),
+            Command::AcceptTodos { slug, entry, index } => self.accept_todos(&slug, entry, index),
+            Command::DismissTodos { slug, entry } => self.dismiss_todos(&slug, entry),
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
             Command::SaveUi(prefs) => {
                 let _ = store::write_json(&self.store.home.join("state.json"), &prefs);

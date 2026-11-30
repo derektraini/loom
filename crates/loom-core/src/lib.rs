@@ -9,6 +9,8 @@ pub mod git;
 pub mod handoff;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
+pub mod prompts;
+pub mod todos;
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 pub mod hub;
 pub mod library;
