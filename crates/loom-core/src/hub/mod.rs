@@ -680,7 +680,7 @@ impl Hub {
         let now = self.now();
         let Some(p) = self.projects.get_mut(slug) else { return 0 };
         let n = p.conv.last().map(|e| e.n + 1).unwrap_or(1);
-        let mut entry = ConvEntry { n, ts: now, kind: kind.to_owned(), text: text.into(), thread: None, items: Vec::new(), turn: None, status: String::new() };
+        let mut entry = ConvEntry { n, ts: now, kind: kind.to_owned(), text: text.into(), thread: None, items: Vec::new(), turn: None, status: String::new(), asked: String::new() };
         f(&mut entry);
         if let Err(e) = store::append_jsonl(&self.store.conversation_path(slug), &entry) {
             self.emit(UiEvent::Toast(format!("Could not save the conversation: {e}")));

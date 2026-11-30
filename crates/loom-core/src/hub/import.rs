@@ -388,7 +388,12 @@ impl Hub {
         p.threads.insert(tid.clone(), meta);
         self.save_project(slug);
         self.save_thread(slug, &tid);
-        self.conv_push(slug, "thread_card", title.clone(), |e| e.thread = Some(tid.clone()));
+        // The card records what the imported session was first asked.
+        let asked = items.iter().find(|i| i.kind == "user").map(|i| i.text.trim().to_owned()).unwrap_or_default();
+        self.conv_push(slug, "thread_card", title.clone(), |e| {
+            e.thread = Some(tid.clone());
+            e.asked = asked;
+        });
         // Checkpoints begin here: the chat as imported (no file snapshot, see `no_snapshots`).
         self.checkpoint(slug, &tid, "import", "Imported: checkpoints begin here");
         self.emit_threads(slug);

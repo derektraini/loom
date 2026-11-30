@@ -200,6 +200,71 @@ pub fn effort_for(to: &str, effort: &str) -> String {
     }
 }
 
+/// Who wrote a handoff packet's summary, as the handoff event records it (its `detail`).
+/// [`Author::sentence`] writes the event's words; [`Author::parse`] reads them back, so the card
+/// can say the same thing in its own shape without a second record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Author {
+    /// One stripped call on the receiving provider wrote it.
+    Written { by: String, model: String },
+    /// No summary could be written; it was assembled from `source` ("the thread record",
+    /// "the imported transcript") instead.
+    Assembled { why: String, source: String },
+    /// Words this version does not recognise, kept as they are.
+    Other(String),
+}
+
+impl Author {
+    pub fn sentence(&self) -> String {
+        match self {
+            Author::Written { by, model } => format!("Summary written by {by} ({model}), in one call with no tools."),
+            Author::Assembled { why, source } => format!("No summary could be written ({why}); the packet's summary was assembled from {source}."),
+            Author::Other(s) => s.clone(),
+        }
+    }
+
+    pub fn parse(sentence: &str) -> Author {
+        let s = sentence.trim();
+        if let Some(rest) = s.strip_prefix("Summary written by ").and_then(|r| r.strip_suffix("), in one call with no tools.")) {
+            if let Some((by, model)) = rest.split_once(" (") {
+                return Author::Written { by: by.to_owned(), model: model.to_owned() };
+            }
+        }
+        if let Some(rest) = s.strip_prefix("No summary could be written (").and_then(|r| r.strip_suffix('.')) {
+            if let Some((why, source)) = rest.rsplit_once("); the packet's summary was assembled from ") {
+                return Author::Assembled { why: why.to_owned(), source: source.to_owned() };
+            }
+        }
+        Author::Other(s.to_owned())
+    }
+
+    /// The card's short form: "written by pi (haiku), one call, no tools".
+    pub fn short(&self) -> String {
+        match self {
+            Author::Written { by, model } => format!("written by {by} ({model}), one call, no tools"),
+            Author::Assembled { why, source } => format!("no summary could be written ({why}), so it was assembled from {source}"),
+            Author::Other(s) => s.trim_end_matches('.').to_owned(),
+        }
+    }
+}
+
+/// A finished handoff event's detail when it continued as a new thread: the new thread's id and
+/// who wrote the summary. `None` for an in-place handoff.
+pub fn continued_as(detail: &str) -> Option<(String, Author)> {
+    let rest = detail.strip_prefix("Continued as a new thread, ")?;
+    let (tid, author) = rest.split_once(". ")?;
+    Some((tid.to_owned(), Author::parse(author)))
+}
+
+/// The handoff card's two lines (R3.11): a title, and a subline assembled from the event's own
+/// fields (`from`, `to`, its detail). The thread's name is not repeated: the panel carries it.
+pub fn card_lines(from: &str, to: &str, detail: &str) -> (String, String) {
+    match continued_as(detail) {
+        Some((tid, author)) => ("Continued as a new thread".to_owned(), format!("From {from} to {to}, as {tid} · {}", author.short())),
+        None => ("Handoff packet".to_owned(), format!("From {from} to {to} · {}", Author::parse(detail).short())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +366,19 @@ mod tests {
         assert_eq!(model_for("pi", "something-else", "sonnet"), "sonnet");
         assert_eq!(effort_for("claude", "minimal"), "low");
         assert_eq!(effort_for("pi", "xhigh"), "xhigh");
+    }
+
+    #[test]
+    fn the_author_sentence_reads_back_and_makes_the_card_lines() {
+        let w = Author::Written { by: "pi".into(), model: "haiku".into() };
+        assert_eq!(Author::parse(&w.sentence()), w);
+        assert_eq!(card_lines("claude", "pi", &w.sentence()), ("Handoff packet".to_owned(), "From claude to pi · written by pi (haiku), one call, no tools".to_owned()));
+        let a = Author::Assembled { why: "the call failed (exit 1)".into(), source: "the thread record".into() };
+        assert_eq!(Author::parse(&a.sentence()), a);
+        assert_eq!(card_lines("claude", "pi", &a.sentence()).1, "From claude to pi · no summary could be written (the call failed (exit 1)), so it was assembled from the thread record");
+        let detail = format!("Continued as a new thread, t-0002. {}", w.sentence());
+        assert_eq!(card_lines("claude", "pi", &detail), ("Continued as a new thread".to_owned(), "From claude to pi, as t-0002 · written by pi (haiku), one call, no tools".to_owned()));
+        assert_eq!(Author::parse("Something else."), Author::Other("Something else.".into()));
+        assert_eq!(card_lines("claude", "pi", "Something else.").1, "From claude to pi · Something else");
     }
 }

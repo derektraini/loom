@@ -250,7 +250,7 @@ mod tests {
     fn the_packet_has_every_section_in_cache_friendly_order() {
         let proj = project();
         let ev = Event::UserMessage { id: "m-1".into(), text: "What is 2+2? <b>".into() };
-        let conv = vec![ConvEntry { n: 1, ts: 0, kind: "user".into(), text: "hello".into(), thread: None, items: vec![], turn: None, status: String::new() }];
+        let conv = vec![ConvEntry { n: 1, ts: 0, kind: "user".into(), text: "hello".into(), thread: None, items: vec![], turn: None, status: String::new(), asked: String::new() }];
         let threads = vec![thread("t-0001", ThreadState::Working, "", 940)];
         let s = assemble(&Packet { project: &proj, instructions: "Be terse.", memory_index: "- [Friday](decisions.md#friday) — release moved", preferences: "", library: &[], threads: &threads, conversation: &conv, now: 1000, event: &ev });
         let order = ["<project ", "<instructions>", "<memory_index>", "<preferences>", "<settings ", "<repos>", "<library>", "<threads>", "<recent_conversation>", "<event type=\"user_message\">"];
@@ -274,7 +274,7 @@ mod tests {
         let long = "z".repeat(5_000);
         let mut threads: Vec<ThreadMeta> = (0..3).map(|i| thread(&format!("t-000{i}"), ThreadState::Idle, &long, 0)).collect();
         threads.extend((0..15).map(|i| thread(&format!("t-01{i:02}"), ThreadState::Resolved, "", i)));
-        let conv: Vec<ConvEntry> = (0..200).map(|n| ConvEntry { n, ts: 0, kind: "user".into(), text: "w".repeat(900), thread: None, items: vec![], turn: None, status: String::new() }).collect();
+        let conv: Vec<ConvEntry> = (0..200).map(|n| ConvEntry { n, ts: 0, kind: "user".into(), text: "w".repeat(900), thread: None, items: vec![], turn: None, status: String::new(), asked: String::new() }).collect();
         let s = assemble(&Packet { project: &proj, instructions: "", memory_index: "", preferences: "", library: &[], threads: &threads, conversation: &conv, now: 0, event: &ev });
         let threads_block = &s[s.find("<threads>").unwrap()..s.find("</threads>").unwrap()];
         assert_eq!(threads_block.lines().count() - 1, 3 + RESOLVED_SHOWN);

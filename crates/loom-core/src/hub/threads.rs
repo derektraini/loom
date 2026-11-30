@@ -254,7 +254,10 @@ impl Hub {
         self.save_thread(slug, &tid);
         self.take_pending_seed(slug, &tid);
         if card {
-            self.conv_push(slug, "thread_card", title, |e| e.thread = Some(tid.clone()));
+            self.conv_push(slug, "thread_card", title, |e| {
+                e.thread = Some(tid.clone());
+                e.asked = prompt.trim().to_owned();
+            });
         }
         // The first prompt is persisted as a pending message, then delivered when a slot is free.
         let n = self.tr_push(slug, &tid, "user", prompt.trim(), |i| i.status = "pending".into());

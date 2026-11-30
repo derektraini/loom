@@ -215,7 +215,7 @@ impl Hub {
             return;
         }
         if run.continue_as_new {
-            let author = if generated { format!("Summary written by {to} ({}), in one call with no tools.", run.model) } else { format!("No summary could be written ({why_not}); the packet's summary was assembled from the imported transcript.") };
+            let author = if generated { handoff::Author::Written { by: to.clone(), model: run.model.clone() } } else { handoff::Author::Assembled { why: why_not.to_string(), source: "the imported transcript".into() } }.sentence();
             self.finish_continue_import(slug, tid, n, &packet, &to, &author);
             return;
         }
@@ -252,7 +252,7 @@ impl Hub {
             }
         }
         self.save_thread(slug, tid);
-        let author = if generated { format!("Summary written by {to} ({}), in one call with no tools.", run.model) } else { format!("No summary could be written ({why_not}); the packet's summary was assembled from the thread record.") };
+        let author = if generated { handoff::Author::Written { by: to.clone(), model: run.model.clone() } } else { handoff::Author::Assembled { why: why_not.to_string(), source: "the thread record".into() } }.sentence();
         self.tr_update(slug, tid, |i| i.n == n, |i| {
             i.status = "done".into();
             i.text = packet;

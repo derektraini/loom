@@ -380,6 +380,10 @@ pub struct ConvEntry {
     /// For cards with a lifecycle: `open`, `applied`, `dismissed`, `started`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
+    /// For `thread_card`: what the thread was asked (its first request), so the card is a
+    /// dispatch record that reads the same after a restart.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

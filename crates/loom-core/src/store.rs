@@ -269,7 +269,7 @@ mod tests {
     fn jsonl_round_trips_and_survives_a_torn_last_line() {
         let home = temp_home("jsonl");
         let p = home.join("a/b.jsonl");
-        let e = |n| ConvEntry { n, ts: 1, kind: "user".into(), text: format!("m{n}"), thread: None, items: vec![], turn: None, status: String::new() };
+        let e = |n| ConvEntry { n, ts: 1, kind: "user".into(), text: format!("m{n}"), thread: None, items: vec![], turn: None, status: String::new(), asked: String::new() };
         append_jsonl(&p, &e(1)).unwrap();
         append_jsonl(&p, &e(2)).unwrap();
         fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"n\":3,\"ts\"").unwrap();
