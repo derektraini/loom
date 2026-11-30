@@ -944,7 +944,8 @@ impl Hub {
             m.name = v.trim().to_owned();
         }
         if let Some(v) = patch.icon {
-            m.icon = v;
+            // Only an icon from the built-in set is stored; anything else means the default.
+            m.icon = crate::icons::validate(&v);
         }
         if let Some(v) = patch.goal {
             m.goal = v;

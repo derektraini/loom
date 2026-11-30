@@ -296,7 +296,7 @@ pub fn loom_illustration(w: f32, h: f32, ink: Color) -> El {
 
 /// Density of Loom's letter-mark (the icon's woven L: stem, foot, three warp threads, three weft
 /// threads) at `(u, v)` in the unit square. Geometry, not a glyph.
-fn mark_density(u: f32, v: f32) -> f32 {
+pub fn mark_density(u: f32, v: f32) -> f32 {
     let inside = |x0: f32, y0: f32, x1: f32, y1: f32| u >= x0 && u <= x1 && v >= y0 && v <= y1;
     // Coordinates follow scripts/make_icon.py (a 1024 grid, here normalised to the mark's box).
     let n = |a: f32| (a - 250.0) / 524.0;

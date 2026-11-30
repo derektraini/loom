@@ -34,7 +34,10 @@ pub fn pane(s: &UiState, k: &Kit, layer: &mut Vec<El>) -> El {
         OverviewTab::Context => super::context::tab(s, k, v),
         OverviewTab::Scheduled => super::scheduled::tab(s, k, v),
     };
-    col().key("overview").w_full().h_full().min_h(0.0).child(col().w_full().px(12.0).pt(12.0).pb(8.0).child(tabs)).child(body).child(limits(s, k))
+    // The project's icon leads the tab row, so the Overview says whose threads these are without
+    // a header of its own (and without taking any height).
+    let mark = s.project().map(|p| row().key("overview-icon").size(22.0, 22.0).center().role("image").label(format!("{} icon: {}", p.name, crate::icons::spoken(&p.icon))).child(crate::icons::icon(&p.icon, &p.name, 22.0)));
+    col().key("overview").w_full().h_full().min_h(0.0).child(row().w_full().px(12.0).pt(12.0).pb(8.0).gap(10.0).center_y().children(mark).child(col().grow(1.0).shrink().child(tabs))).child(body).child(limits(s, k))
 }
 
 /// The limits strip: the signed-in account's five-hour and seven-day usage as bars, each with

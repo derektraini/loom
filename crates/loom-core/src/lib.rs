@@ -11,6 +11,7 @@ pub mod handoff;
 // ----
 pub mod prompts;
 pub mod todos;
+pub mod icons;
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 pub mod hub;
 pub mod library;

@@ -1,6 +1,7 @@
-//! Fixture scenes for phase 3 lane B (Q4 prompt library + merge-blocking todos).
+//! Fixture scenes for phase 3 lane B (Q4 prompt library + merge-blocking todos; Q5 project icons
+//! and the test-notification button).
 
-use super::{NOW, base, conv, review, settings};
+use super::{NOW, base, conv, project, review, settings, settle_field, thread};
 use crate::state::*;
 use crate::view::prompts::{FormHost, Picker, PromptForm, Target};
 use loom_core::model::*;
@@ -96,4 +97,55 @@ pub fn todo_suggestions(s: &mut UiState) {
         Suggestion { title: "Update CHANGELOG.md".into(), kind: Some("todo".into()), ..Suggestion::default() },
     ];
     v.conv.push(card);
+}
+
+// ---- Q5 ----------------------------------------------------------------------------------------
+
+/// Settings > General with the icon picker: every built-in icon, the teal letter-mark chosen.
+pub fn settings_icon(s: &mut UiState) {
+    settings(s, SettingsTab::General);
+    s.projects[0].icon = "letter-teal".into();
+}
+
+/// The sidebar with projects carrying different icons, beside every row state: the open project
+/// (selected, teal letter-mark), one never given an icon (the default), one working (the dither
+/// field), one waiting on you (the attention dot), one with something unread, and a name with no
+/// letter to draw (Loom's woven mark).
+pub fn sidebar_icons(s: &mut UiState) {
+    base(s);
+    s.projects[0].icon = "letter-teal".into();
+    let mut extra = |slug: &str, name: &str, icon: &str, goal: &str| {
+        let mut p = project();
+        p.slug = slug.into();
+        p.name = name.into();
+        p.icon = icon.into();
+        p.goal = goal.into();
+        p.repos.clear();
+        s.projects.push(p);
+    };
+    extra("design-system", "Design system", "tile-weave", "Tokens, type scale and the button family.");
+    extra("onboarding-emails", "Onboarding emails", "letter-amber", "");
+    extra("roadmap-2026", "2026 roadmap", "tile-halo", "");
+    extra("search-ranking", "Search ranking", "letter-rose", "");
+    extra("docs-site", "Docs site", "tile-dusk", "");
+    extra("kanji-notes", "\u{6f22}\u{5b57} notes", "", "Study notes for the JLPT N3.");
+    let busy = |id: &str, title: &str, state: ThreadState, reason: &str| {
+        let mut v = ProjectView::default();
+        v.threads = vec![thread(id, title, state, reason, "", 120, 0)];
+        v
+    };
+    s.views.insert("design-system".into(), busy("t-0001", "Button family", ThreadState::Working, ""));
+    s.views.insert("onboarding-emails".into(), busy("t-0001", "Day-three email", ThreadState::WaitingOnYou, "Which discount code?"));
+    let mut unread = busy("t-0001", "Synonym table", ThreadState::ReadyForReview, "");
+    unread.attention = true;
+    s.views.insert("search-ranking".into(), unread);
+    settle_field(s);
+}
+
+/// Settings > General at the notifications: the test button, and what it said in a build that
+/// cannot post (the fixture is not the bundled app).
+pub fn settings_notify(s: &mut UiState) {
+    settings(s, SettingsTab::General);
+    s.notify_test = Some(crate::notify::TestResult::Unavailable);
+    s.reveal = Some("settings-notify-result");
 }

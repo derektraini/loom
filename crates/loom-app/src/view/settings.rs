@@ -168,6 +168,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(name)
         .child(goal)
         .child(save_meta)
+        .child(Field::new().label("Icon").control(crate::icons::picker(k, p)).build(k))
         .child(section(k, "Coordinator", "The project conversation. It routes work and answers quick questions; it never edits files."))
         .child(setting(k, "Provider", "claude returns a structured reply; pi replies with a JSON block Loom parses.", coord_provider))
         .child(setting(k, "Model", "", coord_model))
@@ -180,10 +181,32 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(setting(k, "Threads running at once", "Enforced by Loom. The ceiling is 2.", cap))
         .child(setting(k, "Ask before starting threads", "Claude proposes threads and waits for your go-ahead.", Switch::new(go).label("Ask before starting threads").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { require_go_ahead: Some(!go), ..ProjectPatch::default() })).build(k).key("settings-go-ahead")))
         .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit continues at the reported reset time.", Switch::new(auto).label("Continue when limits reset").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { auto_continue_on_limit: Some(!auto), ..ProjectPatch::default() })).build(k).key("settings-auto-continue")))
-        .child(setting(k, "Notifications", "Claude posted, a thread hit an error, a thread needs input.", notify))
+        .child(setting(k, "Notifications", "Claude posted, a thread hit an error, needs input or is parked on a usage limit.", notify))
+        .child(test_notification(s, k))
         .child(section(k, "Instructions", "Sent to the coordinator and to every new thread."))
         .child(instructions)
         .child(text("Projects, threads and memory stay on this Mac. Prompts and project text are sent to the model provider through your own signed-in CLI; Loom holds no credentials.").key("settings-disclosure").font(k.ty.text_xsmall).color(k.c.text_faint).wrap())
+}
+
+/// "Send test notification": posts one now, whatever the window focus, so the macOS permission
+/// can be granted when it suits. What happened is said in place; the permission state itself is
+/// not shown, because the notification library cannot read it without asking.
+fn test_notification(s: &UiState, k: &Kit) -> El {
+    let button = Button::new("Send test notification")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut UiState| {
+            crate::notify::send_test(s);
+        })
+        .build(k)
+        .press_scale(crate::theme::motion::PRESS_SCALE)
+        .key("settings-notify-test");
+    let mut c = col().key("settings-notify").w_full().gap(6.0).child(setting(k, "Test notification", "Sends one notification now, even with Loom in front. The first one makes macOS ask whether Loom may notify you.", button));
+    if let Some(r) = s.notify_test {
+        let ink = if r == crate::notify::TestResult::Sent { k.c.text_muted } else { k.c.warning.icon };
+        c = c.child(crate::theme::motion::appear(text(r.sentence()).key("settings-notify-result").font(k.ty.small).color(ink).wrap().px(14.0), crate::theme::motion::CARD));
+    }
+    c
 }
 
 fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
