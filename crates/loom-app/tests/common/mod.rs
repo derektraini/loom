@@ -185,3 +185,30 @@ pub fn coord(contains: &str, say: &str, actions: serde_json::Value) -> serde_jso
 pub fn quiet_reports() -> serde_json::Value {
     serde_json::json!({"when": {"role": "coordinator", "event": "thread_reports"}, "envelope": {"say": "", "actions": []}})
 }
+
+/// A composer's send control as the user meets it: the word on it and its tooltip (R4.12: the
+/// label says what Enter does now, the tooltip what Enter and the modifiers do).
+pub fn send_control(rt: &Runtime<UiState>, key: &str) -> (String, String) {
+    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}"));
+    (text_under(rt, key).trim().to_owned(), e.help.unwrap_or_default())
+}
+
+/// Open a checkpoint's Revert menu and wait until it has finished entering (R4.13).
+pub fn open_revert_menu(rt: &mut Runtime<UiState>, id: u64) {
+    click(rt, &format!("checkpoint:{id}:revert"));
+    let item = format!("checkpoint:{id}:both");
+    pump_until(rt, 5.0, "the revert menu", |rt| rt.elements().iter().any(|e| e.key.as_deref() == Some(item.as_str()) && !e.exiting && e.opacity > 0.99));
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// Revert through a checkpoint's one Revert control: open its menu, choose files, chat or both.
+pub fn revert_via_menu(rt: &mut Runtime<UiState>, id: u64, what: &str) {
+    open_revert_menu(rt, id);
+    click(rt, &format!("checkpoint:{id}:{what}"));
+    pump_until(rt, 5.0, "the menu closed", |rt| rt.state.open_menu.is_none());
+    // The surface plays its exit for a few frames: let it go before the next press.
+    let item = format!("checkpoint:{id}:{what}");
+    pump_until(rt, 5.0, "the menu gone", |rt| !has(rt, &item));
+}

@@ -462,6 +462,11 @@ fn file(dir: &std::path::Path, rel: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(rel)).ok()
 }
 
+/// The files the last stopped revert names as changed outside the thread (R4.13).
+fn blocked_files(h: &H) -> Option<Vec<String>> {
+    h.events.iter().rev().find_map(|e| if let UiEvent::RevertBlocked { changed, .. } = e { Some(changed.clone()) } else { None })
+}
+
 fn blocked(h: &H) -> Option<String> {
     h.events.iter().rev().find_map(|e| if let UiEvent::RevertBlocked { text, .. } = e { Some(text.clone()) } else { None })
 }
@@ -610,6 +615,11 @@ fn a_files_revert_stops_on_changes_made_outside_the_thread_and_while_it_works() 
     h.wait("the revert stopped", 10.0, |h| blocked(h).is_some());
     let why = blocked(&h).unwrap();
     assert!(why.starts_with("Nothing was reverted.") && why.contains("a.txt") && why.contains("hand.txt") && why.contains("outside the thread"), "{why}");
+    // R4.13: the event carries the files themselves, so the banner can say one sentence and
+    // keep the names behind Details.
+    let mut changed = blocked_files(&h).unwrap();
+    changed.sort();
+    assert_eq!(changed, ["a.txt", "hand.txt"]);
     // Never a force: the hand edits are there, the chat too, and no checkpoint was written.
     assert_eq!((file(&dir, "hand.txt").as_deref(), file(&dir, "a.txt").as_deref()), (Some("mine\n"), Some("edited by hand\n")));
     assert_eq!(cps(&h, "t-0001").len(), 2);
@@ -625,6 +635,7 @@ fn a_files_revert_stops_on_changes_made_outside_the_thread_and_while_it_works() 
     h.wait("working", 20.0, |h| working(h, "t-0001"));
     revert(&h, "t-0001", 1, RevertWhat::Chat);
     h.wait("refused while working", 10.0, |h| blocked(h).is_some_and(|b| b.contains("is working")));
+    assert_eq!(blocked_files(&h), Some(Vec::new()), "any other refusal names no files");
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
     h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Idle));
     // The interrupted turn is checkpointed too, so its leftovers are the thread's own.

@@ -3,6 +3,9 @@
 //! refusal prediction is empty; the fitted strip never cuts a word at 1280 or at 900. R3: the
 //! thinking sentence is said once (the strip) through a real run; the card is a dispatch record
 //! while the rail carries live state; the sidebar's goal wraps to two lines in rows of one height.
+//! R4: the send control carries the Enter rule in both composers; one Revert control opens its
+//! menu from its trigger; the prompt picker is attached to the composer that summoned it; an
+//! icon-only control shows its label after a short delay, then at once along a row.
 
 mod common;
 use common::*;
@@ -449,4 +452,147 @@ fn the_sidebar_goal_wraps_to_two_lines_in_rows_of_one_height() {
     assert_eq!(el(&rt, "project:design-system").description.as_deref(), Some("Paused"));
     click(&mut rt, "project:billing-audit");
     pump_until(&mut rt, 5.0, "selected", |rt| rt.state.current.as_deref() == Some("billing-audit"));
+}
+
+// ---- R4: interaction rules -------------------------------------------------------------------
+
+/// The middle of a keyed element (for hovering).
+fn centre(rt: &Runtime<UiState>, key: &str) -> (f32, f32) {
+    let r = el(rt, key).rect;
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+fn frames(rt: &mut Runtime<UiState>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn the_send_control_carries_the_enter_rule_in_both_composers() {
+    let rules = json!([
+        coord("long job", "Started **Long job**.", json!([{"type": "start_thread", "title": "Long job", "prompt": "do the long job", "repo": "demo", "kind": "code"}])),
+        quiet_reports(),
+        {"when": {"role": "thread", "contains": "do the long job"}, "script": [{"text": "Starting.", "delay_ms": 5}, {"tool": "Bash", "input": {"command": "sleep 3"}, "run_ms": 3000, "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}]},
+        {"when": {"role": "coordinator", "event_contains": "slow question"}, "delay_ms": 6000, "envelope": {"say": "Slow answer.", "actions": []}},
+        coord("held one", "Held answer.", json!([])),
+    ]);
+    let f = Fake::new("r4-send", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+
+    // Idle: "Send", what Enter does in its tooltip, no hint paragraph, no Stop.
+    let (label, tip) = send_control(&rt, "composer-send");
+    assert_eq!((label.as_str(), tip.as_str()), ("Send", "Enter sends · Shift+Enter adds a line"));
+    assert!(!has(&rt, "composer-hint") && !has(&rt, "composer-stop"));
+
+    // Mid-turn: "Queue" with Stop beside it, both visible; the label holds with nothing typed.
+    send_message(&mut rt, "slow question");
+    pump_until(&mut rt, 10.0, "Queue mid-turn", |rt| has(rt, "composer-stop") && send_control(rt, "composer-send").0 == "Queue");
+    assert_eq!(send_control(&rt, "composer-send").1, "Enter queues this behind the coordinator's turn · Cmd+Enter stops the turn and sends");
+    assert!(rt.state.draft.text.is_empty(), "the label does not depend on a draft");
+    let (stop, send) = (el(&rt, "composer-stop").rect, el(&rt, "composer-send").rect);
+    assert!(stop[0] + stop[2] <= send[0] + 0.5 && (stop[1] - send[1]).abs() < 8.0, "Stop sits beside Queue: {stop:?} {send:?}");
+    assert_eq!(el(&rt, "composer-stop").help.as_deref(), Some("Stop the coordinator's turn"));
+    // Pressing the labelled button does what it says: the message is queued, not sent.
+    click(&mut rt, "composer-input");
+    type_text(&mut rt, "held one");
+    click(&mut rt, "composer-send");
+    pump_until(&mut rt, 5.0, "the queued row", |rt| keys(rt, "cqueue:").iter().any(|k| k.ends_with(":remove")));
+    assert!(!rt.state.view().unwrap().conv.iter().any(|e| e.text == "held one"), "queued, not in the conversation yet");
+    // Stop ends the turn; the queued message goes next and the label is Send again.
+    click(&mut rt, "composer-stop");
+    pump_until(&mut rt, 15.0, "the held message answered", |rt| screen_text(rt).contains("Held answer."));
+    pump_until(&mut rt, 10.0, "Send again", |rt| !rt.state.view().unwrap().busy && send_control(rt, "composer-send").0 == "Send");
+    pump_until(&mut rt, 5.0, "Stop gone", |rt| !has(rt, "composer-stop"));
+
+    // The thread composer: "Send" idle, "Steer" mid-turn, never a hint paragraph or an inline label.
+    send_message(&mut rt, "A long job please");
+    pump_until(&mut rt, 20.0, "the thread card", |rt| has(rt, "thread-card:t-0001"));
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 20.0, "Steer while the turn runs", |rt| has(rt, "thread-composer-send") && send_control(rt, "thread-composer-send").0 == "Steer");
+    assert_eq!(send_control(&rt, "thread-composer-send").1, "Enter steers the running turn · Cmd+Enter stops it and sends · Option+Enter queues for after");
+    assert!(!has(&rt, "thread-composer-hint") && !screen_text(&rt).contains("Goes straight to this thread"));
+    pump_until(&mut rt, 20.0, "Send once idle", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state != ThreadState::Working) && send_control(rt, "thread-composer-send").0 == "Send");
+    assert_eq!(send_control(&rt, "thread-composer-send").1, "Enter sends to this thread · Shift+Enter adds a line");
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_revert_menu_opens_from_its_trigger_with_the_three_choices() {
+    let mut rt = scene("thread-checkpoints", (1280.0, 800.0));
+    // Four checkpoints after Start, four Revert controls; the Start row has none.
+    assert_eq!(keys(&rt, "checkpoint:").iter().filter(|k| k.ends_with(":revert")).count(), 4);
+    assert!(text_under(&rt, "checkpoint:1").contains("Start") && !has(&rt, "checkpoint:1:revert"));
+    assert!(!has(&rt, "checkpoint:3:files"), "the reverts are behind the one control");
+
+    // The menu enters with the house motion: partly faded and scaled just after the press.
+    click(&mut rt, "checkpoint:3:revert");
+    frames(&mut rt, 2);
+    let surface = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("checkpoint-menu:3-menu")).expect("the menu surface");
+    assert!(surface.opacity < 0.99 || surface.scale < 0.999, "an entrance, not a cut: {} {}", surface.opacity, surface.scale);
+    frames(&mut rt, 30);
+    for what in ["files", "chat", "both"] {
+        assert!(has(&rt, &format!("checkpoint:3:{what}")), "{what}");
+    }
+    // Anchored to its trigger: just under it, right edges aligned.
+    let (t, m) = (el(&rt, "checkpoint:3:revert").rect, el(&rt, "checkpoint-menu:3-menu").rect);
+    assert!(m[1] >= t[1] + t[3] - 0.5 && m[1] - (t[1] + t[3]) < 12.0, "under its trigger: {t:?} {m:?}");
+    assert!(((m[0] + m[2]) - (t[0] + t[2])).abs() < 1.0, "right edges meet: {t:?} {m:?}");
+    // "Revert both" is in the warning colour, the others are not.
+    let both = el(&rt, "checkpoint:3:both:label");
+    let files = rt.elements().into_iter().find(|e| e.path.contains("/checkpoint:3:files/") && e.text.as_deref() == Some("Revert files")).unwrap();
+    assert_ne!(both.text_color, files.text_color);
+    let warn = loom_app::theme::kit(false).c.warning.icon;
+    assert_eq!(both.text_color, Some(warn));
+
+    // While the thread works, every option is disabled and says why.
+    rt.update(|s, _| s.view_mut().unwrap().threads[0].state = ThreadState::Working);
+    frames(&mut rt, 10);
+    let words = text_under(&rt, "checkpoint-menu:3-menu");
+    assert_eq!(words.matches("The thread is working: stop it or wait for the turn to end").count(), 3, "{words}");
+    // A disabled option does nothing.
+    click(&mut rt, "checkpoint:3:chat");
+    assert_eq!(rt.state.open_menu.as_deref(), Some("checkpoint-menu:3"), "a disabled choice leaves the menu open");
+}
+
+#[test]
+fn the_picker_is_attached_to_the_composer_that_summoned_it() {
+    let gap = loom_app::view::prompts::GAP;
+    for (size, composer, button) in [((900.0, 600.0), "composer", "composer-library"), ((900.0, 600.0), "thread-composer", "thread-composer-library"), ((1280.0, 800.0), "composer", "composer-library"), ((1280.0, 800.0), "thread-composer", "thread-composer-library")] {
+        let mut rt = scene("composer-idle", size);
+        click(&mut rt, button);
+        frames(&mut rt, 2);
+        let p = el(&rt, "picker");
+        assert!(p.opacity < 0.99, "button-opened: the appear motion ({composer} at {size:?})");
+        frames(&mut rt, 40);
+        let (p, c) = (el(&rt, "picker").rect, el(&rt, composer).rect);
+        assert!(((p[1] + p[3] + gap) - c[1]).abs() < 1.0, "its bottom edge meets the composer's top: {p:?} {c:?}");
+        assert!((p[0] - c[0]).abs() < 1.0 && (p[2] - c[2]).abs() < 1.0, "the composer's horizontal extent, never wider: {p:?} {c:?}");
+        assert!(p[0] + p[2] <= size.0, "inside the window");
+    }
+    // Opened from the keyboard: the same place, and no entrance at all.
+    let mut rt = scene("composer-idle", (900.0, 600.0));
+    click(&mut rt, "composer-input");
+    rt.key(rune::KeyEvent { key: rune::Key::Command('p'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+    assert!(el(&rt, "picker").opacity > 0.99, "keyboard-opened is instant");
+    let (p, c) = (el(&rt, "picker").rect, el(&rt, "composer").rect);
+    assert!(((p[1] + p[3] + gap) - c[1]).abs() < 1.0 && (p[2] - c[2]).abs() < 1.0, "{p:?} {c:?}");
+}
+
+#[test]
+fn icon_only_controls_show_their_label_after_a_short_delay_then_at_once() {
+    let mut rt = scene("composer-idle", (1280.0, 800.0));
+    let (x, y) = centre(&rt, "settings-open");
+    rt.pointer_move(x, y);
+    frames(&mut rt, 6);
+    assert!(rt.help_tooltip().is_none(), "not at once: a short delay first");
+    frames(&mut rt, 40);
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()).as_deref(), Some("Project settings"));
+    // The next icon along the toolbar: its label at once, no second wait.
+    let (x, y) = centre(&rt, "overview-toggle");
+    rt.pointer_move(x, y);
+    frames(&mut rt, 3);
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()).as_deref(), Some("Hide overview"));
 }

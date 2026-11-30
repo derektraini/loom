@@ -254,6 +254,7 @@ fn keys_with(rt: &rune::Runtime<loom_app::state::UiState>, prefix: &str, suffix:
 
 #[test]
 fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
+    // R4.12 (re-pointed): the hint line is gone; the send control's label and tooltip say it.
     let long = json!([{"text": "Starting.", "delay_ms": 5}, {"tool": "Bash", "input": {"command": "sleep 3"}, "run_ms": 2500, "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}]);
     let rules = json!([
         coord("long job", "Started **Long job**.", json!([{"type": "start_thread", "title": "Long job", "prompt": "do the long job", "repo": "demo", "kind": "code"}])),
@@ -271,9 +272,11 @@ fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
     click(&mut rt, "thread-card:t-0001");
     pump_until(&mut rt, 20.0, "the tool running", |rt| strip(rt).contains("running sleep 3"));
 
-    // While a turn runs, the hint says Enter steers, and names the other two modes.
-    let hint = text_under(&rt, "thread-composer-hint");
+    // While a turn runs, the button says Steer and its tooltip names the other two modes.
+    pump_until(&mut rt, 5.0, "the Steer label", |rt| send_control(rt, "thread-composer-send").0 == "Steer");
+    let (_, hint) = send_control(&rt, "thread-composer-send");
     assert!(hint.starts_with("Enter steers the running turn") && hint.contains("Cmd+Enter stops it and sends") && hint.contains("Option+Enter queues"), "{hint}");
+    assert!(!has(&rt, "thread-composer-hint"), "no hint paragraph");
 
     // Enter: steer. The message is sent now and marked as steering, then as steered.
     type_in(&mut rt, "thread-composer-input", "also update the changelog");
@@ -301,7 +304,8 @@ fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
     pump_until(&mut rt, 10.0, "idle", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state != ThreadState::Working));
     assert!(!has(&rt, "thread-queue"));
     assert_eq!(rt.state.thread("t-0001").unwrap().turns, 2, "the steer did not become a turn of its own");
-    assert!(text_under(&rt, "thread-composer-hint").starts_with("Enter sends straight to this thread"), "idle: the hint changes back");
+    pump_until(&mut rt, 5.0, "the Send label", |rt| send_control(rt, "thread-composer-send").0 == "Send");
+    assert!(send_control(&rt, "thread-composer-send").1.starts_with("Enter sends to this thread"), "idle: the button changes back");
 
     // Cmd+Enter: interrupt and send.
     type_in(&mut rt, "thread-composer-input", "run forever");
@@ -327,11 +331,16 @@ fn the_coordinator_composer_queues_while_busy_and_cmd_enter_interrupts() {
     let f = Fake::new("p3-coord", rules);
     let mut rt = f.boot();
     create_project(&mut rt, "Demo");
-    assert!(text_under(&rt, "composer-hint").starts_with("Enter sends"));
+    // R4.12 (re-pointed): the send control's label and tooltip say what Enter does.
+    assert_eq!(send_control(&rt, "composer-send").0, "Send");
+    assert!(send_control(&rt, "composer-send").1.starts_with("Enter sends") && !has(&rt, "composer-hint"));
     send_message(&mut rt, "first question");
     pump_until(&mut rt, 10.0, "the coordinator busy", |rt| rt.state.view().unwrap().busy);
-    // Busy: the hint says Enter queues, and why.
-    pump_until(&mut rt, 5.0, "the busy hint", |rt| text_under(rt, "composer-hint").starts_with("Enter queues this behind the coordinator's turn (it cannot be steered mid-turn)"));
+    // Busy: the button says Queue, its tooltip that Enter queues behind the turn, and Stop
+    // sits beside it.
+    pump_until(&mut rt, 5.0, "the Queue label", |rt| send_control(rt, "composer-send").0 == "Queue");
+    assert!(send_control(&rt, "composer-send").1.starts_with("Enter queues this behind the coordinator's turn"));
+    assert!(has(&rt, "composer-stop"), "Stop and Queue are both shown");
     send_message(&mut rt, "second question");
     type_in(&mut rt, "composer-input", "drop me");
     key_enter(&mut rt, false, true);
@@ -392,35 +401,49 @@ fn the_checkpoint_list_reverts_files_and_chat_and_explains_a_conflict() {
     click_text(&mut rt, "Checkpoints 3");
     pump_until(&mut rt, 5.0, "the list", |rt| has(rt, "checkpoint:3") && has(rt, "checkpoint:1"));
     let row = text_under(&rt, "checkpoint:3");
-    assert!(row.contains("Turn 2") && row.contains("Did turn two") && row.contains("2 files changed") && row.contains("ago"), "{row}");
+    assert!(row.contains("Turn 2") && row.contains("Did turn two") && row.contains("2 files changed") && (row.contains("ago") || row.contains("just now")), "{row}");
     assert!(text_under(&rt, "checkpoint:1").contains("Start"));
+    // R4.13 (re-pointed): one Revert control per checkpoint, none on Start; it opens the three
+    // reverts as a menu anchored to it.
+    assert!(has(&rt, "checkpoint:2:revert") && has(&rt, "checkpoint:3:revert") && !has(&rt, "checkpoint:1:revert"));
+    assert!(!has(&rt, "checkpoint:2:files"), "the reverts are behind the one control");
+    open_revert_menu(&mut rt, 2);
     for action in ["files", "chat", "both"] {
         assert!(has(&rt, &format!("checkpoint:2:{action}")));
     }
+    click(&mut rt, "checkpoint:2:revert");
+    pump_until(&mut rt, 5.0, "the menu closed", |rt| rt.state.open_menu.is_none());
 
     // Revert files only, to turn 1.
-    click(&mut rt, "checkpoint:2:files");
+    revert_via_menu(&mut rt, 2, "files");
     pump_until(&mut rt, 10.0, "files reverted", |_| read("a.txt").as_deref() == Some("one\n") && read("b.txt").is_none());
     pump_until(&mut rt, 5.0, "the revert's own checkpoint", |rt| has(rt, "checkpoint:4") && text_under(rt, "checkpoint:4").contains("Before reverting files to turn 1"));
     assert!(text_under(&rt, "checkpoint:4").contains("Before a revert"));
     assert!(rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")), "the chat was not touched");
     // Undo it from the list.
-    click(&mut rt, "checkpoint:4:files");
+    revert_via_menu(&mut rt, 4, "files");
     pump_until(&mut rt, 10.0, "the revert undone", |_| read("a.txt").as_deref() == Some("two\n") && read("b.txt").is_some());
 
     // A change made outside the thread stops a files revert, with a plain explanation.
     std::fs::write(dir.join("hand.txt"), "mine\n").unwrap();
-    reveal(&mut rt, "checkpoint:1");
-    click(&mut rt, "checkpoint:1:both");
+    // (R4.13: Start has no revert, so the conflict is met reverting both to turn 1.)
+    reveal(&mut rt, "checkpoint:2:revert");
+    revert_via_menu(&mut rt, 2, "both");
     pump_until(&mut rt, 10.0, "the explanation", |rt| has(rt, "checkpoints-blocked"));
-    let why = text_under(&rt, "checkpoints-blocked");
+    // R4.13 (re-pointed): one sentence and what to do; the hub's explanation behind Details.
+    let short = text_under(&rt, "checkpoints-blocked");
+    assert!(short.contains("Files changed outside this thread since its last turn. Commit or move them, then revert."), "{short}");
+    assert!(!short.contains("hand.txt"), "the file names are behind Details");
+    click(&mut rt, "checkpoints-blocked-details");
+    pump_until(&mut rt, 5.0, "the details", |rt| has(rt, "checkpoints-blocked-more"));
+    let why = text_under(&rt, "checkpoints-blocked-more");
     assert!(why.contains("Nothing was reverted.") && why.contains("hand.txt") && why.contains("outside the thread"), "{why}");
     assert_eq!((read("hand.txt").as_deref(), read("a.txt").as_deref()), (Some("mine\n"), Some("two\n")), "never a force");
     assert!(rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")));
 
     // Chat only still works: it touches no file.
-    reveal(&mut rt, "checkpoint:2");
-    click(&mut rt, "checkpoint:2:chat");
+    reveal(&mut rt, "checkpoint:2:revert");
+    revert_via_menu(&mut rt, 2, "chat");
     pump_until(&mut rt, 10.0, "chat reverted", |rt| !rt.state.view().unwrap().transcripts["t-0001"].iter().any(|i| i.text.contains("Did turn two")));
     assert!(!has(&rt, "checkpoints-blocked"), "the explanation goes with the next revert");
     assert_eq!(read("hand.txt").as_deref(), Some("mine\n"));
