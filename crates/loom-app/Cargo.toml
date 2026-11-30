@@ -26,6 +26,8 @@ loom-engine = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
+# The same parser the kit's Markdown uses, to find inline code spans (R6.22).
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 loom-fakeagent = { path = "../loom-fakeagent" }

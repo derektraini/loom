@@ -8,6 +8,8 @@ pub mod compose;
 pub mod dither;
 pub mod icons;
 pub mod notify;
+pub mod prose;
+pub mod rail;
 pub mod scenes;
 pub mod state;
 pub mod strip;
@@ -37,7 +39,7 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('i') && ev.mods.alt {
-        s.inspector.toggle();
+        s.toggle_rail();
         return true;
     }
     if ev.is_command('n') {
@@ -110,7 +112,7 @@ pub fn run() {
         handle.update(move |s, _| {
             if let Some(slug) = slug.filter(|sl| s.projects.iter().any(|p| &p.slug == sl)) {
                 s.select_project(&slug);
-                s.inspector.set_open(true);
+                s.rail.opened(&mut s.inspector);
             }
         });
         handle.focus();

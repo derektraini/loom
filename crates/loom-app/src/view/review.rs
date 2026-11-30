@@ -8,7 +8,6 @@ use loom_core::hub::Command;
 use loom_core::model::{DisplayState, ThreadState};
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::diff::DiffView;
-use rune_kit::shell::Page;
 use loom_core::comments::DiffComment;
 use rune_kit::diff::Annotation;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
@@ -154,7 +153,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 .build(s, k)
         }))
     };
-    Page::new(body).title(format!("Review · {title}")).leading(back).trailing(refresh).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+    super::surface(cx, s, k, back, format!("Review · {title}"), vec![refresh], body)
 }
 
 /// What sits under a commented line: a saved comment, or the one being written.

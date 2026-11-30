@@ -31,7 +31,7 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
     // Before any text arrives the conversation shows nothing new: the strip is the one place
     // that says the coordinator is thinking (R3.9), and the composer shows Stop.
     if v.busy && !v.stream.trim().is_empty() {
-        list = list.child(col().key("conv-stream").w_full().child(Markdown::new(v.stream.clone()).streaming(true).selectable(true).build(k)));
+        list = list.child(col().key("conv-stream").w_full().child(crate::prose::markdown(k, &v.stream, "conv-stream", false, true)));
     }
 
     let mut banners = col().w_full().max_w(COLUMN).gap(8.0);
@@ -151,7 +151,7 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
     let key = format!("entry:{}", e.n);
     match e.kind.as_str() {
         "user" => row().key(key).w_full().pl(56.0).justify_end().child(col().shrink().max_w(COLUMN * 0.82).px(14.0).py(9.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(e.text.clone()).font(k.ty.body).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))),
-        "coordinator" => col().key(key).w_full().child(Markdown::new(e.text.clone()).selectable(true).on_link_tx(|_: &mut UiState, url, tx| drop(tx.open_url(url))).build(k)),
+        "coordinator" => col().key(key).w_full().selection_copy(|sel| Some(crate::prose::copied(sel.text()))).child(Markdown::new(crate::prose::whole_code(&e.text).0).selectable(true).on_link_tx(|_: &mut UiState, url, tx| drop(tx.open_url(url))).build(k)),
         "thread_card" => thread_card(s, k, key, e),
         "suggestions" => suggestions(k, slug, key, e),
         "todo_suggestions" => super::todos::suggestion_card(k, slug, key, e),

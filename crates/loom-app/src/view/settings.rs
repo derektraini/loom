@@ -7,7 +7,6 @@ use loom_core::hub::{Command, ProjectPatch};
 use loom_core::model::*;
 use loom_core::usage;
 use rune::{Cx, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, spacer, text};
-use rune_kit::shell::Page;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Select, Switch, TextArea, TextInput};
 
 const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
@@ -94,7 +93,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> 
     };
     let body = col().key("settings").w_full().h_full().min_h(0.0).child(row().w_full().justify_center().py(12.0).child(tabs)).child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(col().w_full().items_center().px(24.0).pb(32.0).child(col().w_full().max_w(680.0).gap(18.0).child(content)))));
     let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.leave_settings()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-back");
-    Page::new(body).title(format!("{} · Settings", p.name)).leading(back).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+    super::surface(cx, s, k, back, "Settings".to_owned(), vec![], body)
 }
 
 fn section(k: &Kit, title: &str, hint: &str) -> El {

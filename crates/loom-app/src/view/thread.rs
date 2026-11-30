@@ -7,7 +7,7 @@ use crate::trunc;
 use loom_core::hub::{Command, PermChoice};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextArea};
 
 pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let (Some(t), Some(v), Some(p)) = (s.thread(tid), s.view(), s.project()) else { return col() };
@@ -210,7 +210,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     }
     let stream = v.streams.get(tid).map(String::as_str).unwrap_or("");
     if !stream.trim().is_empty() {
-        list = list.child(col().key("thread-stream").w_full().child(Markdown::new(stream.to_owned()).streaming(true).selectable(true).build(k)));
+        list = list.child(col().key("thread-stream").w_full().child(crate::prose::markdown(k, stream, "thread-stream", true, true)));
     } else if working {
         // Never a bare spinner: the dither field with the words for the real event in flight.
         let doing = v.activity.iter().find(|a| a.tid == tid).map(|a| a.action.clone()).unwrap_or_else(|| "starting".to_owned());
@@ -499,7 +499,7 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
                 .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(heading).key(format!("handoff:{}:title", it.n)).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
                 .child(row().w_full().px(12.0).pl(12.0 + 14.0 + 8.0).pt(2.0).pb(10.0).child(theme::faint(k, subline).key(format!("handoff:{}:subline", it.n)).wrap().grow(1.0).shrink().min_w(0.0)));
             if open {
-                c = c.child(theme::motion::appear(col().key(format!("handoff:{}:packet", it.n)).w_full().px(12.0).pb(12.0).child(col().w_full().max_h(360.0).min_h(0.0).px(10.0).py(8.0).radius(k.radius.md).fill(k.c.layer_02).scroll(ScrollSpec::default()).child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k))), theme::motion::CARD));
+                c = c.child(theme::motion::appear(col().key(format!("handoff:{}:packet", it.n)).w_full().px(12.0).pb(12.0).child(col().w_full().max_h(360.0).min_h(0.0).px(10.0).py(8.0).radius(k.radius.md).fill(k.c.layer_02).scroll(ScrollSpec::default()).child(crate::prose::markdown(k, &it.text, &format!("handoff:{}:packet", it.n), true, false))), theme::motion::CARD));
             }
             c
         }
@@ -529,7 +529,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
             });
             col().key(key).w_full().pl(28.0).items_end().gap(2.0).child(col().shrink().max_w(320.0).px(12.0).py(8.0).radius(k.radius.lg).fill(k.c.layer_02).child(text(it.text.clone()).font(k.ty.small).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection()))).children(note.map(|n| theme::faint(k, n)))
         }
-        "assistant" => col().key(key).w_full().child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k)),
+        "assistant" => col().key(key.clone()).w_full().child(crate::prose::markdown(k, &it.text, &key, true, false)),
         "tool" => {
             let ink = match it.status.as_str() {
                 "error" => k.c.danger.icon,
@@ -569,7 +569,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
                 "in_progress" => ("In progress", k.c.text_accent),
                 _ => ("Done", k.c.success.icon),
             };
-            let mut c = theme::card(k).key(key).child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(text("Report").font(k.ty.text_xsmall_medium).color(k.c.text_muted)).child(theme::pill(k, label, ink))).child(col().w_full().px(12.0).pt(6.0).pb(10.0).child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k)));
+            let mut c = theme::card(k).key(key.clone()).child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(text("Report").font(k.ty.text_xsmall_medium).color(k.c.text_muted)).child(theme::pill(k, label, ink))).child(col().w_full().px(12.0).pt(6.0).pb(10.0).child(crate::prose::markdown(k, &it.text, &key, true, false)));
             if !it.detail.is_empty() {
                 c = c.child(row().w_full().px(12.0).pb(10.0).child(theme::faint(k, it.detail.clone())));
             }

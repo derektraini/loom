@@ -1646,6 +1646,7 @@ dependencies = [
  "loom-core",
  "loom-engine",
  "loom-fakeagent",
+ "pulldown-cmark",
  "rune",
  "rune-kit",
  "rune-notify",

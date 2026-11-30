@@ -276,3 +276,55 @@ pub(super) fn sidebar_icons_all(s: &mut UiState) {
         .collect();
     settle_field(s);
 }
+
+// ---- R6: space and navigation ----
+
+/// A project that has just been created: the coordinator has said hello and there are no
+/// threads, so the rail is hidden and the conversation has the width.
+pub(super) fn rail_empty(s: &mut UiState) {
+    base(s);
+    let p = &mut s.projects[0];
+    p.slug = "pricing-page".into();
+    p.name = "Pricing page".into();
+    p.goal = "Rewrite the pricing page around the three new plans.".into();
+    s.current = Some("pricing-page".into());
+    let mut v = ProjectView::default();
+    v.conv = vec![
+        conv(1, "user", "Here's the plan matrix for the new pricing page. Where should we start?"),
+        conv(2, "coordinator", "I read the plan matrix and the current page in `site/pricing/`. Two things can start in parallel: the plan cards and the comparison table. Say the word and I'll start a thread for each."),
+    ];
+    v.threads_loaded = true;
+    s.views.insert("pricing-page".into(), v);
+    s.inspector.set_open(true);
+    s.entry_seq += 1;
+    s.fit_rail();
+    settle_field(s);
+}
+
+/// The same fresh project with the rail opened by hand: the Overview's empty Threads tab, with
+/// Context and Scheduled beside it.
+pub(super) fn rail_empty_opened(s: &mut UiState) {
+    rail_empty(s);
+    s.toggle_rail();
+}
+
+/// The thread panel at the standard width with prose whose inline code falls at a line end:
+/// the code moves to the next line whole.
+pub(super) fn code_wrap(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0001".into());
+    let v = s.view_mut().unwrap();
+    v.transcripts.insert(
+        "t-0001".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "The checkout total test fails about one run in five. Find out why and fix it.") },
+            item(2, "assistant", CODE_WRAP_PROSE),
+        ],
+    );
+    v.activity.clear();
+    settle_field(s);
+}
+
+/// The prose in `code-wrap`: its first code span sits at the end of a line in the thread panel
+/// at 1280 x 800, where break-anywhere layout would split it.
+pub const CODE_WRAP_PROSE: &str = "The total is computed twice: once in the cart summary and once at checkout, where the formatter is built with `new Intl.NumberFormat(locale)` for every line item. Caching the formatter per locale makes the totals agree.";

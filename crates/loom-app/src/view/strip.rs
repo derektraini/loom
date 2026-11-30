@@ -208,7 +208,7 @@ fn more(k: &Kit, dropped: &[Segment]) -> El {
         .on_press_tx(|s: &mut UiState, tx: &mut Tx| {
             tx.instant();
             s.screen = Screen::Main;
-            s.inspector.set_open(true);
+            s.rail.opened(&mut s.inspector);
         });
     motion::appear(motion::press(pill), motion::POPOVER)
 }

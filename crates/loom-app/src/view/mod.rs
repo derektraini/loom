@@ -20,7 +20,7 @@ use crate::theme;
 use crate::trunc;
 use loom_core::hub::Command;
 use rune::{Cx, El, col, row, text};
-use rune_kit::shell::{self, SplitView, Toolbar};
+use rune_kit::shell::{self, Page, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Toast, ToastRegion};
 
 pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
@@ -56,19 +56,34 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     rune_kit::root(body, layer)
 }
 
-fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> El {
+/// The toolbar's title on every screen: the project's name, cut at the end when the toolbar is
+/// narrow, with the whole name as tooltip (the kit's own title would cut it with none).
+fn toolbar_title(s: &UiState, k: &Kit) -> El {
     let title = s.project().map(|p| p.name.clone()).unwrap_or_else(|| "Loom".to_owned());
+    trunc::end(text(title.clone()).key("title").font(k.ty.ui_medium).color(k.c.text_base), title)
+}
+
+/// A full-window surface (Compare, Review, Settings) in the main screen's chrome (R6.24): the
+/// titlebar row is the main screen's (the project's name in the middle, nothing beside the
+/// traffic lights); Back, the surface's title and its own actions sit in a content header row
+/// below it. Escape goes back as before (`on_key`).
+pub fn surface(cx: &mut Cx<UiState>, s: &UiState, k: &Kit, back: El, title: String, actions: Vec<El>, body: El) -> El {
+    let heading = trunc::end(text(title.clone()).key("page-title").font(k.ty.ui_medium).color(k.c.text_base), title);
+    let header = row().key("page-header").w_full().px(12.0).pb(6.0).gap(8.0).center_y().child(back).child(col().grow(1.0).shrink().min_w(0.0).child(heading)).children(actions);
+    let content = col().w_full().h_full().min_h(0.0).child(header).child(col().w_full().grow(1.0).min_h(0.0).child(body));
+    Page::new(content).center(toolbar_title(s, k)).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+}
+
+fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> El {
     let has_project = s.project().is_some();
-    // The project's name, cut at the end when the toolbar is narrow, with the whole name as
-    // tooltip (the kit's own title would cut it with none).
-    let mut toolbar = Toolbar::new().center(trunc::end(text(title.clone()).key("title").font(k.ty.ui_medium).color(k.c.text_base), title));
+    let mut toolbar = Toolbar::new().center(toolbar_title(s, k));
     if has_project {
         let open = s.inspector.is_open();
         let attention = s.view().is_some_and(|v| v.attention);
         let toggle = theme::icon_button(k, &shell::INSPECTOR, if open { "Hide overview" } else { "Show overview" })
             .expanded(open)
             .on_press(|s: &mut UiState| {
-                s.inspector.toggle();
+                s.toggle_rail();
                 if let Some(v) = s.view_mut() {
                     v.attention = false;
                 }
@@ -87,9 +102,16 @@ fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) 
         toolbar = toolbar.trailing(gear).trailing(toggle);
     }
     let main = conversation::pane(s, k, layer);
-    let mut split = SplitView::new(main).sidebar(&s.sidebar, |s: &mut UiState| &mut s.sidebar, sidebar::sidebar(s, k));
+    // At the window's width, the coordinator pane yields first, then the rail, then the sidebar
+    // (R6.22). The panes keep their chosen widths; only what is drawn is fitted.
+    let window = cx.layout_with("split", |r| r[2].round()).unwrap_or(crate::SIZE.0);
+    let open = |p: &rune_kit::shell::PaneState| p.is_open().then(|| (p.width(), p.min_width()));
+    let (sw, rw) = crate::rail::fit(window, open(&s.sidebar), if has_project { open(&s.inspector) } else { None });
+    let side = if s.sidebar.is_open() { crate::rail::drawn(&s.sidebar, sw) } else { s.sidebar };
+    let rail = if s.inspector.is_open() { crate::rail::drawn(&s.inspector, rw) } else { s.inspector };
+    let mut split = SplitView::new(main).sidebar(&side, |s: &mut UiState| &mut s.sidebar, sidebar::sidebar(s, k));
     if has_project {
-        split = split.inspector(&s.inspector, |s: &mut UiState| &mut s.inspector, overview::pane(s, k, layer));
+        split = split.inspector(&rail, |s: &mut UiState| &mut s.inspector, overview::pane(s, k, layer));
     }
     split.toolbar(toolbar).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().sidebar_padding(14.0, 8.0).reduced_motion(cx.is_reduced_motion()).build(k)
 }

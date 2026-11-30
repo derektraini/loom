@@ -9,7 +9,6 @@ use loom_core::fanout::{Candidate, cost_words, diff_summary, elapsed_words, pick
 use loom_core::hub::Command;
 use loom_core::model::*;
 use rune::{Cx, El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::shell::Page;
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl, TextArea};
 
 // ---- the dialog -------------------------------------------------------------------------------
@@ -209,7 +208,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         cards = cards.child(theme::motion::appear(candidate(s, k, &slug, &gid, c, live), theme::motion::CARD).enter_delay(theme::motion::stagger(i)).grow(1.0).min_w(0.0));
     }
     body = body.child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(cards)));
-    Page::new(body).title(format!("Compare · {}", g.title)).leading(back).trailing(refresh).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
+    super::surface(cx, s, k, back, format!("Compare · {}", g.title), vec![refresh], body)
 }
 
 /// One attempt: what it changed, what it said, how long it took and what it cost, and the two
@@ -330,7 +329,7 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
     // The reason sits directly above the button it disables, in the same group.
     let mut actions = col().key(format!("{key}:actions")).w_full().gap(6.0).pt(2.0).role("group").label("Actions");
     if let Some(why) = refusal.filter(|_| !matches!(state, ThreadState::Landing)) {
-        actions = actions.child(row().w_full().justify_end().child(text(why).key(format!("{key}:merge-note")).font(k.ty.text_xsmall).color(k.c.warning.icon).wrap().align(rune::Align::End)));
+        actions = actions.child(row().w_full().justify_end().child(text(why).key(format!("{key}:merge-note")).font(k.ty.text_xsmall).color(k.c.warning.icon).wrap().align(rune::Align::End).shrink().min_w(0.0)));
     }
     card.child(actions.child(buttons))
 }

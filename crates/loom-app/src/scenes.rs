@@ -117,6 +117,11 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("overview-states", phase4::overview_states),
     // R5: every built-in icon in the sidebar at its own size.
     ("sidebar-icons-all", phase4::sidebar_icons_all),
+    // R6: a fresh project with no threads (rail hidden), the same with the rail opened by
+    // hand, and thread prose whose inline code falls at a line end.
+    ("rail-empty", phase4::rail_empty),
+    ("rail-empty-opened", phase4::rail_empty_opened),
+    ("code-wrap", phase4::code_wrap),
     // ---- phase 4: add above this line ----
 ];
 

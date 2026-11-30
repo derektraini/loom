@@ -161,6 +161,8 @@ pub struct ProjectView {
     pub stream: String,
     pub stuck: Option<String>,
     pub threads: Vec<ThreadMeta>,
+    /// The hub has sent this project's thread list at least once.
+    pub threads_loaded: bool,
     pub transcripts: HashMap<String, Vec<TranscriptItem>>,
     pub streams: HashMap<String, String>,
     pub library: Vec<LibItem>,
@@ -217,6 +219,10 @@ pub struct UiState {
 
     pub sidebar: PaneState,
     pub inspector: PaneState,
+    /// When the rail shows by itself (R6.23).
+    pub rail: crate::rail::RailMemory,
+    /// Counts each time a project comes into view, so the empty-project rule runs once per entry.
+    pub entry_seq: u64,
     pub screen: Screen,
     pub tab: OverviewTab,
     pub settings_tab: SettingsTab,
@@ -344,8 +350,10 @@ impl UiState {
             probed: false,
             current: None,
             views: HashMap::new(),
-            sidebar: PaneState::new(248.0).range(180.0, 420.0),
-            inspector: PaneState::new(380.0).range(300.0, 640.0),
+            sidebar: crate::rail::sidebar_pane(),
+            inspector: crate::rail::rail_pane(),
+            rail: crate::rail::RailMemory::default(),
+            entry_seq: 0,
             screen: Screen::Main,
             tab: OverviewTab::Threads,
             settings_tab: SettingsTab::General,
@@ -466,9 +474,24 @@ impl UiState {
         }
     }
 
+    /// The empty-project rule for the project in view, once its thread list is known (R6.23).
+    pub fn fit_rail(&mut self) {
+        let Some(v) = self.current.as_deref().and_then(|c| self.views.get(c)) else { return };
+        if !v.threads_loaded {
+            return;
+        }
+        let has = !v.threads.is_empty();
+        self.rail.entered(&mut self.inspector, self.entry_seq, has);
+    }
+
+    /// The toolbar toggle and Cmd+Option+I: the user opens or closes the rail by hand.
+    pub fn toggle_rail(&mut self) {
+        self.rail.toggled(&mut self.inspector);
+    }
+
     /// The layout and project worth remembering for the next launch.
     pub fn prefs(&self) -> UiPrefs {
-        UiPrefs { last_project: self.current.clone(), sidebar_width: self.sidebar.width(), sidebar_open: self.sidebar.is_open(), inspector_width: self.inspector.width(), inspector_open: self.inspector.is_open(), welcomed: self.welcomed }
+        UiPrefs { last_project: self.current.clone(), sidebar_width: self.sidebar.width(), sidebar_open: self.sidebar.is_open(), inspector_width: self.inspector.width(), inspector_open: self.rail.saved_open(&self.inspector), welcomed: self.welcomed }
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
@@ -587,6 +610,8 @@ impl UiState {
     pub fn select_project(&mut self, slug: &str) {
         if self.current.as_deref() != Some(slug) {
             self.current = Some(slug.to_owned());
+            self.entry_seq += 1;
+            self.fit_rail();
             self.open_thread = None;
             self.review = None;
             self.screen = Screen::Main;
@@ -602,7 +627,7 @@ impl UiState {
         }
         self.open_thread = Some(tid.to_owned());
         self.tab = OverviewTab::Threads;
-        self.inspector.set_open(true);
+        self.rail.opened(&mut self.inspector);
         self.thread_draft.clear();
         if let Some(slug) = self.current.clone() {
             self.send(Command::OpenThread { slug, tid: tid.to_owned() });
@@ -783,10 +808,10 @@ impl UiState {
             UiEvent::UiPrefs(prefs) => {
                 // Restore the window's layout and remember which project to reopen.
                 if prefs.sidebar_width >= self.sidebar.min_width() {
-                    self.sidebar = PaneState::new(248.0).range(180.0, 420.0).with_width(prefs.sidebar_width);
+                    self.sidebar = crate::rail::sidebar_pane().with_width(prefs.sidebar_width);
                 }
                 if prefs.inspector_width >= self.inspector.min_width() {
-                    self.inspector = PaneState::new(380.0).range(300.0, 640.0).with_width(prefs.inspector_width);
+                    self.inspector = crate::rail::rail_pane().with_width(prefs.inspector_width);
                 }
                 self.sidebar.set_open(prefs.sidebar_open);
                 self.inspector.set_open(prefs.inspector_open);
@@ -835,6 +860,8 @@ impl UiState {
                 }
                 if self.current.as_deref() != Some(slug.as_str()) {
                     self.current = Some(slug);
+                    self.entry_seq += 1;
+                    self.fit_rail();
                     self.open_thread = None;
                     self.screen = Screen::Main;
                     self.instr_loaded_for = None;
@@ -878,9 +905,17 @@ impl UiState {
                         done.push(StripNote { slug: slug.clone(), tid: t.id.clone(), text: text.to_owned(), tone: crate::strip::Tone::Good, finished: true, whole: false, at: clock, until: clock + crate::strip::FINISHED_SECS });
                     }
                 }
+                let first = v.threads_loaded && v.threads.is_empty() && !threads.is_empty();
                 v.threads = threads;
+                v.threads_loaded = true;
                 for n in done {
                     self.note(n);
+                }
+                if self.current.as_deref() == Some(slug.as_str()) {
+                    if first {
+                        self.rail.first_thread(&mut self.inspector);
+                    }
+                    self.fit_rail();
                 }
             }
             UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
