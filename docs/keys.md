@@ -31,4 +31,7 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 
 <!-- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line -->
 
+| Prompt library (Q4) | `composer-library`, `thread-composer-library` (Cmd+P opens the picker from either composer), `picker`, `picker-search`, `picker-new`, `picker-list`, `picker-item:<id>`, `picker-edit:<id>`, `picker-delete:<id>`, `picker-empty`, `picker-count`, `prompt-form`, `prompt-form-name`, `prompt-form-desc`, `prompt-form-body`, `prompt-form-scope`, `prompt-form-save`, `prompt-form-cancel`, `settings-prompts`, `settings-prompts-project`, `settings-prompts-global`, `settings-prompt-new`, `settings-prompt:<id>`, `settings-prompt-edit:<id>`, `settings-prompt-delete:<id>`; prompt ids are `pr-NNN` (project) and `g-NNN` (global) |
+| Todos (Q4) | `todos`, `todos-count`, `todos-empty`, `todo-input`, `todo-blocks`, `todo-add`, `todo-list`, `todo:<id>`, `todo:<id>:done`, `todo:<id>:blocks`, `todo:<id>:delete`, `todo:<id>:ref`; Review: `review-todo-blockers`, `review-todo-refusal`, `review-todo:<id>`, `review-todo:<id>:done`, `review-todo:<id>:ref`, `comment:<id>:todo` (Make todo); suggested todos: `todosug:<n>:item:<i>`, `todosug:<n>:accept:<i>`, `todosug:<n>:accept-all`, `todosug:<n>:dismiss` |
+
 <!-- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line -->
