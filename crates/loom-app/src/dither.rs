@@ -242,6 +242,56 @@ pub fn field(frame: Frame, ink: Color, accent: Color) -> El {
     .size(W, H)
 }
 
+/// The strip draws the field coarser than the dot pitch: at 48 x 14 pt a 2 pt ordered dither
+/// reads as a texture (a QR code, a rendering artifact) instead of an amount. Each block covers
+/// 2 x 2-3 dots and shows their mean lit fraction, so what reads at strip size is density. The
+/// frame, its modes and its motion are the field's own; only the cell size changes.
+pub const BLOCK_COLS: usize = COLS / 2;
+pub const BLOCK_ROWS: usize = 3;
+/// The dot rows each block row covers (7 rows as 2 / 3 / 2).
+const BLOCK_ROW_SPANS: [(usize, usize); BLOCK_ROWS] = [(0, 2), (2, 5), (5, 7)];
+
+impl Frame {
+    /// Mean lit fraction of each strip block, `[col][row]`, each in [0, 1].
+    pub fn blocks(&self) -> [[f32; BLOCK_ROWS]; BLOCK_COLS] {
+        let mut out = [[0.0; BLOCK_ROWS]; BLOCK_COLS];
+        for (b, col) in out.iter_mut().enumerate() {
+            for (rr, cell) in col.iter_mut().enumerate() {
+                let (r0, r1) = BLOCK_ROW_SPANS[rr];
+                let mut sum = 0.0;
+                for c in b * 2..b * 2 + 2 {
+                    let d = self.density(c);
+                    for r in r0..r1 {
+                        sum += dot(d, c, r);
+                    }
+                }
+                *cell = sum / (2 * (r1 - r0)) as f32;
+            }
+        }
+        out
+    }
+}
+
+/// The field at strip scale: [`Frame::blocks`] drawn as soft density blocks, `ink` at rest,
+/// leaning to `accent` as the frame asks.
+pub fn strip_field(frame: Frame, ink: Color, accent: Color) -> El {
+    rune::canvas_with(move |size, _| {
+        let (bw, bh) = (size[0] / BLOCK_COLS as f32, size[1] / BLOCK_ROWS as f32);
+        let (w, h) = (bw - 1.0, bh - 1.0);
+        let color = ink.mix(accent, frame.accent);
+        let mut shape = Shape::new();
+        for (b, col) in frame.blocks().iter().enumerate() {
+            for (rr, v) in col.iter().enumerate() {
+                // The same faint ghost as the dot field keeps the footprint readable when quiet.
+                let a = 0.07 + 0.93 * v;
+                shape = shape.rounded_rect([b as f32 * bw + 0.5, rr as f32 * bh + 0.5, w, h], 1.0, color.alpha(color.a * a));
+            }
+        }
+        shape
+    })
+    .size(W, H)
+}
+
 // ---- still pictures -------------------------------------------------------------------------
 
 /// Density of the loom illustration at `(u, v)` in the unit square: two beams, the warp threads
@@ -498,6 +548,28 @@ mod tests {
         assert_eq!((s.wave, s.pulse), (0.0, 0.0));
         assert!(s.base > 0.3);
         assert!(Field::at(Mode::Waiting).still_frame().accent > 0.99);
+    }
+
+    #[test]
+    fn the_strip_blocks_are_coarse_and_carry_density_not_texture() {
+        // A quarter of the cells of the dot field, each at least twice the pitch.
+        assert!(BLOCK_COLS * BLOCK_ROWS * 4 <= COLS * ROWS, "at most a quarter of the dot field's cells");
+        assert!(W / BLOCK_COLS as f32 >= 2.0 * PITCH && H / BLOCK_ROWS as f32 >= 2.0 * PITCH);
+        let mean = |f: &Frame| f.blocks().iter().flatten().sum::<f32>() / (BLOCK_COLS * BLOCK_ROWS) as f32;
+        let quiet = Field::at(Mode::Quiet).still_frame();
+        let waiting = Field::at(Mode::Waiting).still_frame();
+        let tool = Field::at(Mode::Tool { active: 3 }).still_frame();
+        assert!(mean(&quiet) < 0.1, "quiet is near empty: {}", mean(&quiet));
+        assert!(mean(&quiet) < mean(&waiting) && mean(&waiting) < mean(&tool), "denser modes draw denser blocks");
+        // The blocks average the dots: the same lit fraction as the dot field, within rounding.
+        assert!((mean(&tool) - tool.coverage()).abs() < 0.05);
+        // Waiting is frozen at one density: its blocks read as an even tone, not a checkerboard.
+        let w = waiting.blocks();
+        let (lo, hi) = w.iter().flatten().fold((1.0f32, 0.0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        assert!(hi - lo <= 0.5, "waiting blocks spread {lo}..{hi}");
+        for v in w.iter().flatten() {
+            assert!((0.0..=1.0).contains(v));
+        }
     }
 
     #[test]

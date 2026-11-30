@@ -31,6 +31,21 @@ pub enum Tone {
     Warn,
 }
 
+/// Where a segment stands when the strip runs out of room: earlier ranks are kept, later ones
+/// drop first. Waiting on you is never dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    Waiting,
+    /// Parked on a usage limit that Loom resumes by itself.
+    Parked,
+    /// A working thread that has gone silent: named before the ones that are moving.
+    Stalled,
+    /// Working, and the fresh named moments (finished, resumed, handed off).
+    Working,
+    Coordinator,
+    Queued,
+}
+
 /// One thread's statement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chip {
@@ -43,6 +58,7 @@ pub struct Chip {
     /// Elapsed time of the turn in flight, when there is one.
     pub elapsed: Option<String>,
     pub tone: Tone,
+    pub rank: Rank,
 }
 
 impl Chip {
@@ -72,7 +88,35 @@ pub struct Model {
     pub mode: Mode,
     pub waiting: Option<Waiting>,
     pub coordinator: Option<String>,
+    /// Thread chips, already in priority order (parked, stalled, working, queued).
     pub chips: Vec<Chip>,
+}
+
+/// One thing the strip says, as drawn: a pinned waiting segment, the coordinator's sentence, or
+/// a thread's chip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Segment<'a> {
+    Waiting(&'a Waiting),
+    Coordinator(&'a str),
+    Chip(&'a Chip),
+}
+
+impl Segment<'_> {
+    pub fn rank(&self) -> Rank {
+        match self {
+            Segment::Waiting(_) => Rank::Waiting,
+            Segment::Coordinator(_) => Rank::Coordinator,
+            Segment::Chip(c) => c.rank,
+        }
+    }
+
+    pub fn sentence(&self) -> String {
+        match self {
+            Segment::Waiting(w) => w.text.clone(),
+            Segment::Coordinator(c) => (*c).to_owned(),
+            Segment::Chip(c) => c.sentence(),
+        }
+    }
 }
 
 impl Model {
@@ -80,17 +124,58 @@ impl Model {
         self.waiting.is_none() && self.coordinator.is_none() && self.chips.is_empty()
     }
 
+    /// Every segment in priority order: waiting on you, parked, working (a stall first), the
+    /// coordinator, queued. The strip draws them in this order, so what drops is the tail.
+    pub fn segments(&self) -> Vec<Segment<'_>> {
+        let mut out: Vec<Segment> = self.waiting.iter().map(Segment::Waiting).collect();
+        out.extend(self.chips.iter().map(Segment::Chip));
+        out.extend(self.coordinator.as_deref().map(Segment::Coordinator));
+        // Stable: within a rank the model's own order (current project first, then by id) holds.
+        out.sort_by_key(Segment::rank);
+        out
+    }
+
     /// Everything the strip says, in order, as text (the accessible label, and what tests read).
     pub fn sentences(&self) -> Vec<String> {
         if self.quiet() {
             return vec!["All quiet.".to_owned()];
         }
-        let mut out = Vec::new();
-        out.extend(self.waiting.iter().map(|w| w.text.clone()));
-        out.extend(self.coordinator.iter().cloned());
-        out.extend(self.chips.iter().map(Chip::sentence));
-        out
+        self.segments().iter().map(Segment::sentence).collect()
     }
+}
+
+/// What fits on the strip: the first `keep` segments (in priority order) and one summary
+/// segment for the `more` that were dropped. `squeeze` is set only when the first segment
+/// cannot fit by itself: the width it gets, to end-truncate its thread title within.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub keep: usize,
+    pub more: usize,
+    pub squeeze: Option<f32>,
+}
+
+/// The strip's priority fit. `widths` are the measured widths of the segments in priority
+/// order, `gap` the space between two segments, `more_width(n)` the width of the "+n more"
+/// summary. Whole segments are kept in order until the next would not fit (with the summary
+/// beside it); everything after is replaced by the summary. The first segment is always kept
+/// (waiting on you is always first when it exists, so it never drops).
+pub fn fit(widths: &[f32], budget: f32, gap: f32, more_width: impl Fn(usize) -> f32) -> Fit {
+    let n = widths.len();
+    let span = |k: usize| widths[..k].iter().sum::<f32>() + gap * k.saturating_sub(1) as f32;
+    if n == 0 || span(n) <= budget {
+        return Fit { keep: n, more: 0, squeeze: None };
+    }
+    let mut keep = 0;
+    while keep < n - 1 && span(keep + 1) + gap + more_width(n - keep - 1) <= budget {
+        keep += 1;
+    }
+    if keep > 0 {
+        return Fit { keep, more: n - keep, squeeze: None };
+    }
+    // Not even the first segment fits beside the summary: it stays, cut to the room there is.
+    let more = n - 1;
+    let room = if more > 0 { budget - gap - more_width(more) } else { budget };
+    Fit { keep: 1, more, squeeze: Some(room.max(0.0)) }
 }
 
 /// "12s", "1m 05s", "1h 02m".
@@ -192,7 +277,7 @@ pub fn model(s: &UiState) -> Model {
     let mut parked_frac: Option<f32> = None;
     for slug in &slugs {
         let Some(v) = s.views.get(*slug) else { continue };
-        let chip = |t: &ThreadMeta, text: String, whole: bool, elapsed: Option<String>, tone: Tone| Chip { slug: (*slug).to_owned(), tid: t.id.clone(), title: clip(&t.title, 36), text, whole, elapsed, tone };
+        let chip = |t: &ThreadMeta, text: String, whole: bool, elapsed: Option<String>, tone: Tone, rank: Rank| Chip { slug: (*slug).to_owned(), tid: t.id.clone(), title: clip(&t.title, 36), text, whole, elapsed, tone, rank };
         let mut ts: Vec<&ThreadMeta> = v.threads.iter().collect();
         ts.sort_by(|a, b| a.id.cmp(&b.id));
         for t in ts {
@@ -201,19 +286,19 @@ pub fn model(s: &UiState) -> Model {
             if let Some(n) = s.notes.iter().find(|n| n.slug == *slug && n.tid == t.id && fresh(n.until)) {
                 // A named event (finished, resumed) is this thread's one truth while it is fresh.
                 let text = if n.whole { format!("{} {}", clip(&t.title, 36), n.text) } else { n.text.clone() };
-                chips.push(chip(t, text, n.whole, None, n.tone));
+                chips.push(chip(t, text, n.whole, None, n.tone, Rank::Working));
                 continue;
             }
             match t.state {
                 ThreadState::Working => {
                     let Some(a) = act else {
-                        chips.push(chip(t, "starting".into(), false, None, Tone::Normal));
+                        chips.push(chip(t, "starting".into(), false, None, Tone::Normal, Rank::Working));
                         thread_thinking = true;
                         continue;
                     };
                     let silent = now - a.last_event;
                     if silent >= STALL_SECS {
-                        chips.push(chip(t, format!("No events from {} for {} min", clip(&t.title, 36), silent / 60), true, Some(elapsed(now - a.turn_started)), Tone::Warn));
+                        chips.push(chip(t, format!("No events from {} for {} min", clip(&t.title, 36), silent / 60), true, Some(elapsed(now - a.turn_started)), Tone::Warn, Rank::Stalled));
                         continue;
                     }
                     let running_tool = !matches!(a.action.as_str(), loom_core::activity::STARTING | loom_core::activity::THINKING | loom_core::activity::WRITING);
@@ -226,9 +311,9 @@ pub fn model(s: &UiState) -> Model {
                     if a.queued > 0 {
                         text.push_str(&format!(" · {} queued", a.queued));
                     }
-                    chips.push(chip(t, text, false, Some(elapsed(now - a.turn_started)), Tone::Normal));
+                    chips.push(chip(t, text, false, Some(elapsed(now - a.turn_started)), Tone::Normal, Rank::Working));
                 }
-                ThreadState::Queued => chips.push(chip(t, "queued".into(), false, None, Tone::Muted)),
+                ThreadState::Queued => chips.push(chip(t, "queued".into(), false, None, Tone::Muted, Rank::Queued)),
                 ThreadState::WaitingOnYou if auto_parked(t) => {
                     let p = t.limit_park.as_ref().unwrap();
                     let resets = p.resets_at.unwrap_or(now);
@@ -237,12 +322,15 @@ pub fn model(s: &UiState) -> Model {
                     parked_frac = Some(parked_frac.map_or(frac, |f: f32| f.max(frac)));
                     let left = resets - now;
                     let when = if left > 0 { format!("parked on the usage limit, resumes in {}", countdown(left)) } else { "parked on the usage limit, resuming now".to_owned() };
-                    chips.push(chip(t, when, false, None, Tone::Muted));
+                    chips.push(chip(t, when, false, None, Tone::Muted, Rank::Parked));
                 }
                 _ => {}
             }
         }
     }
+
+    // Priority order; stable, so the current project and thread ids keep their order in a rank.
+    chips.sort_by_key(|c| c.rank);
 
     // ---- the field -------------------------------------------------------------------------
     // A fixture scene has no clock to speak of: it holds the completion's band so it can be seen.
@@ -446,6 +534,81 @@ mod tests {
         assert_eq!(model(&s).chips.len(), 1, "the words outlast the band");
         s.clock = 100.0 + FINISHED_SECS + 0.1;
         assert!(model(&s).quiet());
+    }
+
+    // ---- R1: the priority fit ----------------------------------------------------------------
+
+    fn more(n: usize) -> f32 {
+        // "+n more": wider with more digits, as a measured pill would be.
+        40.0 + 6.0 * n.to_string().len() as f32
+    }
+
+    #[test]
+    fn fit_keeps_everything_that_fits_with_no_summary() {
+        assert_eq!(fit(&[100.0, 80.0, 60.0], 260.0, 10.0, more), Fit { keep: 3, more: 0, squeeze: None });
+        assert_eq!(fit(&[], 0.0, 10.0, more), Fit { keep: 0, more: 0, squeeze: None });
+    }
+
+    #[test]
+    fn fit_at_the_exact_edge_keeps_the_segment() {
+        // 100 + 10 + 80 + 10 + 60 = 260: exactly the budget fits; a hair less does not.
+        assert_eq!(fit(&[100.0, 80.0, 60.0], 260.0, 10.0, more).more, 0);
+        let f = fit(&[100.0, 80.0, 60.0], 259.9, 10.0, more);
+        assert_eq!((f.keep, f.more), (2, 1), "{f:?}");
+        // Exact fit with the summary: 100 + 10 + 80 + 10 + more(1)=46 -> 246.
+        assert_eq!(fit(&[100.0, 80.0, 60.0], 246.0, 10.0, more), Fit { keep: 2, more: 1, squeeze: None });
+        assert_eq!(fit(&[100.0, 80.0, 60.0], 245.9, 10.0, more), Fit { keep: 1, more: 2, squeeze: None });
+    }
+
+    #[test]
+    fn fit_drops_whole_segments_from_the_tail_and_counts_them() {
+        let w = [120.0, 90.0, 90.0, 90.0, 90.0, 90.0];
+        let f = fit(&w, 400.0, 14.0, more);
+        // 120 + 14 + 90 + 14 + 90 = 328, + 14 + more(3)=46 -> 388 fits; a fourth would not.
+        assert_eq!(f, Fit { keep: 3, more: 3, squeeze: None });
+        assert_eq!(f.keep + f.more, w.len(), "every segment is either shown or counted");
+        // Narrower: fewer kept, the summary counts the rest.
+        let g = fit(&w, 300.0, 14.0, more);
+        assert_eq!((g.keep, g.more), (2, 4));
+    }
+
+    #[test]
+    fn fit_never_drops_the_first_segment_and_squeezes_it_when_alone_it_cannot_fit() {
+        // The waiting segment is first; it is wider than the whole budget.
+        let f = fit(&[500.0, 80.0], 300.0, 10.0, more);
+        assert_eq!((f.keep, f.more), (1, 1));
+        assert_eq!(f.squeeze, Some(300.0 - 10.0 - more(1)));
+        // Alone and too wide: kept, cut to the budget, no summary.
+        assert_eq!(fit(&[500.0], 300.0, 10.0, more), Fit { keep: 1, more: 0, squeeze: Some(300.0) });
+    }
+
+    #[test]
+    fn segments_come_in_priority_order_and_the_waiting_one_never_drops() {
+        let mut s = state();
+        let now = s.now();
+        {
+            let v = v(&mut s);
+            v.busy = true;
+            for (id, st) in [("t-0001", ThreadState::Working), ("t-0002", ThreadState::Working), ("t-0004", ThreadState::Queued), ("t-0005", ThreadState::WaitingOnYou), ("t-0006", ThreadState::WaitingOnYou)] {
+                let t = v.threads.iter_mut().find(|t| t.id == id).unwrap();
+                t.state = st;
+            }
+            v.threads.iter_mut().find(|t| t.id == "t-0005").unwrap().limit_park = Some(LimitPark { since: now - 60, resets_at: Some(now + 600), auto: true });
+            v.threads.iter_mut().find(|t| t.id == "t-0006").unwrap().reason = "Needs permission: Bash".into();
+            // t-0001 moving, t-0002 silent for three minutes: the stall is named first.
+            v.activity = vec![act("t-0001", "running cargo test", now - 20, now - 3, now), act("t-0002", "running pnpm test", now - 400, now - 300, now - 180)];
+        }
+        let m = model(&s);
+        let ranks: Vec<Rank> = m.segments().iter().map(Segment::rank).collect();
+        assert_eq!(ranks, [Rank::Waiting, Rank::Parked, Rank::Stalled, Rank::Working, Rank::Coordinator, Rank::Queued]);
+        assert!(m.sentences()[0].contains("waiting on you"));
+        assert!(m.sentences()[2].starts_with("No events from"), "{:?}", m.sentences());
+        // However narrow the strip, the waiting segment is the one that stays.
+        let widths: Vec<f32> = m.segments().iter().map(|s| s.sentence().len() as f32 * 6.0).collect();
+        let f = fit(&widths, 120.0, 14.0, more);
+        assert_eq!(f.keep, 1);
+        assert_eq!(f.more, widths.len() - 1);
+        assert!(matches!(m.segments()[0], Segment::Waiting(_)));
     }
 
     #[test]
