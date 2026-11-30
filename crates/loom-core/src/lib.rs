@@ -23,6 +23,7 @@ pub mod schedule;
 pub mod store;
 pub mod thread_fsm;
 pub mod usage;
+pub mod words;
 
 /// Unix seconds.
 pub fn now() -> i64 {

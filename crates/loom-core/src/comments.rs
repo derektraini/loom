@@ -48,12 +48,12 @@ impl DiffComment {
 pub fn count_text(comments: &[DiffComment]) -> String {
     let open = comments.iter().filter(|c| c.is_open()).count();
     let resolved = comments.len() - open;
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    use crate::words::plural;
     match (open, resolved) {
         (0, 0) => "No comments".to_owned(),
         (o, 0) => plural(o, "open comment"),
-        (0, r) => format!("No open comments · {r} resolved"),
-        (o, r) => format!("{} · {r} resolved", plural(o, "open comment")),
+        (0, r) => format!("No open comments · {} resolved", crate::words::number(r)),
+        (o, r) => format!("{} · {} resolved", plural(o, "open comment"), crate::words::number(r)),
     }
 }
 

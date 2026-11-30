@@ -87,7 +87,7 @@ pub fn pick_refusal(c: &Candidate, state: ThreadState, blocking_todos: usize) ->
         return Some("Uncommitted changes: the merge would refuse".to_owned());
     }
     if blocking_todos > 0 {
-        return Some(format!("{blocking_todos} blocking todo{} unchecked", if blocking_todos == 1 { "" } else { "s" }));
+        return Some(crate::words::phrase(blocking_todos, "blocking todo", "unchecked"));
     }
     // Anything else the guarded merge refuses that the hub could see (the main checkout not
     // clean, or not on the base branch), in its own words.
@@ -121,8 +121,7 @@ pub fn diff_file_lines(diff: &str) -> Vec<(String, usize, usize)> {
 pub fn diff_summary(files: usize, file_lines: &[(String, usize, usize)]) -> String {
     let count = match files {
         0 => return "No files changed yet".to_owned(),
-        1 => "1 file changed".to_owned(),
-        n => format!("{n} files changed"),
+        n => crate::words::phrase(n, "file", "changed"),
     };
     // The first of equals wins, so the line is stable.
     let top = file_lines.iter().filter(|f| f.1 + f.2 > 0).fold(None::<&(String, usize, usize)>, |best, f| match best {
