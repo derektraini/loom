@@ -5,7 +5,7 @@ use crate::state::{Screen, UiState};
 use crate::theme;
 use crate::trunc;
 use loom_core::hub::Command;
-use loom_core::model::ThreadState;
+use loom_core::model::{DisplayState, ThreadState};
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::diff::DiffView;
 use rune_kit::shell::Page;
@@ -70,7 +70,10 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .py(10.0)
         .gap(8.0)
         .center_y()
-        .child(theme::pill(k, state.label(), theme::state_color(k, state)))
+        .child({
+            let d = t.map_or(DisplayState::Done, |t| t.display_state());
+            theme::pill(k, d.label(), theme::state_color(k, d))
+        })
         .child({
             let said = format!("{} · +{adds} −{dels} · never pushed", loom_core::words::phrase(files.len(), "file", "changed"));
             trunc::end(theme::muted(k, said.clone()), said).grow(1.0).shrink()

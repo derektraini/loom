@@ -114,7 +114,7 @@ impl Project {
     }
 }
 
-/// The six Overview groups plus `Queued` (shown inside Working with a badge).
+/// The engine's thread states. What the user sees is [`DisplayState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadState {
@@ -128,26 +128,17 @@ pub enum ThreadState {
 }
 
 impl ThreadState {
-    /// The Overview group key this state is listed under.
-    pub fn group(self) -> &'static str {
+    /// The engine's identifier for this state (what is stored and what the coordinator's
+    /// `set_thread_state` action takes). Not shown to the user: see [`DisplayState`].
+    pub fn id(self) -> &'static str {
         match self {
-            ThreadState::Queued | ThreadState::Working => "working",
+            ThreadState::Queued => "queued",
+            ThreadState::Working => "working",
             ThreadState::WaitingOnYou => "waiting_on_you",
             ThreadState::ReadyForReview => "ready_for_review",
             ThreadState::Landing => "landing",
             ThreadState::Idle => "idle",
             ThreadState::Resolved => "resolved",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            ThreadState::Queued => "Queued",
-            ThreadState::Working => "Working",
-            ThreadState::WaitingOnYou => "Waiting on you",
-            ThreadState::ReadyForReview => "Ready for review",
-            ThreadState::Landing => "Landing",
-            ThreadState::Idle => "Idle",
-            ThreadState::Resolved => "Resolved",
         }
     }
     pub fn parse(s: &str) -> Option<ThreadState> {
@@ -164,15 +155,83 @@ impl ThreadState {
     }
 }
 
-/// Overview groups in display order.
-pub const GROUPS: [(&str, &str); 6] = [
-    ("ready_for_review", "Ready for review"),
-    ("waiting_on_you", "Waiting on you"),
-    ("working", "Working"),
-    ("landing", "Landing"),
-    ("idle", "Idle"),
-    ("resolved", "Resolved"),
-];
+/// The state a user sees: seven of them, the one mapping from the engine's [`ThreadState`]
+/// (plus the limit park) to words, Overview groups and the coordinator's prompt. The engine,
+/// its state machine and everything on disk keep [`ThreadState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DisplayState {
+    WaitingOnYou,
+    ReadyForReview,
+    /// `WaitingOnYou` because a usage limit parked the thread. `manual`: Loom will not resume it
+    /// by itself (no reset reported, auto-continue off, or it already auto-resumed once).
+    ParkedOnLimit { manual: bool },
+    Working,
+    Queued,
+    /// The engine's `Landing`: the branch is being merged.
+    Merging,
+    /// The engine's `Idle` and `Resolved`: nothing is running and nothing is asked of the user.
+    /// A resolved thread still offers Reopen and an idle one still takes a message.
+    Done,
+}
+
+impl DisplayState {
+    /// Every display state in Overview order (the parked one once, as auto).
+    pub const ALL: [DisplayState; 7] = [
+        DisplayState::WaitingOnYou,
+        DisplayState::ReadyForReview,
+        DisplayState::ParkedOnLimit { manual: false },
+        DisplayState::Working,
+        DisplayState::Queued,
+        DisplayState::Merging,
+        DisplayState::Done,
+    ];
+
+    pub fn of(state: ThreadState, park: Option<&LimitPark>) -> DisplayState {
+        match state {
+            ThreadState::WaitingOnYou => match park {
+                Some(p) => DisplayState::ParkedOnLimit { manual: !p.auto },
+                None => DisplayState::WaitingOnYou,
+            },
+            ThreadState::ReadyForReview => DisplayState::ReadyForReview,
+            ThreadState::Working => DisplayState::Working,
+            ThreadState::Queued => DisplayState::Queued,
+            ThreadState::Landing => DisplayState::Merging,
+            ThreadState::Idle | ThreadState::Resolved => DisplayState::Done,
+        }
+    }
+
+    /// The Overview group key (`group:<key>`) and a stable identifier for scenes and tests.
+    pub fn key(self) -> &'static str {
+        match self {
+            DisplayState::WaitingOnYou => "waiting_on_you",
+            DisplayState::ReadyForReview => "ready_for_review",
+            DisplayState::ParkedOnLimit { .. } => "parked_on_limit",
+            DisplayState::Working => "working",
+            DisplayState::Queued => "queued",
+            DisplayState::Merging => "merging",
+            DisplayState::Done => "done",
+        }
+    }
+
+    /// The words for this state, everywhere it is named (pills, group headers, accessible
+    /// labels, the coordinator's thread table).
+    pub fn label(self) -> &'static str {
+        match self {
+            DisplayState::WaitingOnYou => "Waiting on you",
+            DisplayState::ReadyForReview => "Ready for review",
+            DisplayState::ParkedOnLimit { .. } => "Parked on limit",
+            DisplayState::Working => "Working",
+            DisplayState::Queued => "Queued",
+            DisplayState::Merging => "Merging",
+            DisplayState::Done => "Done",
+        }
+    }
+
+    /// Overview order: the order of [`DisplayState::ALL`].
+    pub fn rank(self) -> usize {
+        DisplayState::ALL.iter().position(|d| d.key() == self.key()).unwrap_or(usize::MAX)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitFacts {
@@ -332,6 +391,10 @@ pub struct Imported {
 }
 
 impl ThreadMeta {
+    /// The state the user sees (see [`DisplayState`]).
+    pub fn display_state(&self) -> DisplayState {
+        DisplayState::of(self.state, self.limit_park.as_ref())
+    }
     /// Every provider this thread has run on, in order, without repeats in a row.
     pub fn provider_trail(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -724,5 +787,56 @@ mod tests {
         assert_eq!(p.parallel_cap(), HARD_MAX_PARALLEL);
         p.max_parallel_threads = 0;
         assert_eq!(p.parallel_cap(), 1);
+    }
+
+    #[test]
+    fn display_states_collapse_the_engine_states_into_seven() {
+        use DisplayState as D;
+        use ThreadState as S;
+        let auto = LimitPark { since: 0, resets_at: Some(10), auto: true };
+        let manual = LimitPark { since: 0, resets_at: None, auto: false };
+        let cases = [
+            (S::WaitingOnYou, None, D::WaitingOnYou, "Waiting on you"),
+            (S::WaitingOnYou, Some(&auto), D::ParkedOnLimit { manual: false }, "Parked on limit"),
+            (S::WaitingOnYou, Some(&manual), D::ParkedOnLimit { manual: true }, "Parked on limit"),
+            (S::ReadyForReview, None, D::ReadyForReview, "Ready for review"),
+            (S::Working, None, D::Working, "Working"),
+            (S::Queued, None, D::Queued, "Queued"),
+            (S::Landing, None, D::Merging, "Merging"),
+            (S::Idle, None, D::Done, "Done"),
+            (S::Resolved, None, D::Done, "Done"),
+        ];
+        for (st, park, want, label) in cases {
+            let got = D::of(st, park);
+            assert_eq!(got, want, "{st:?} {park:?}");
+            assert_eq!(got.label(), label);
+        }
+        // A park only matters while the thread is waiting: a stale park on a working thread is ignored.
+        assert_eq!(D::of(S::Working, Some(&auto)), D::Working);
+        // Seven names, seven group keys, none of them the engine's internal words.
+        let labels: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.label()).collect();
+        let keys: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.key()).collect();
+        assert_eq!((labels.len(), keys.len()), (7, 7));
+        for d in D::ALL {
+            for word in ["Landing", "Idle", "Resolved", "landing", "idle", "resolved"] {
+                assert!(!d.label().contains(word) && !d.key().contains(word), "{d:?}");
+            }
+        }
+        assert_eq!(D::ALL.map(|d| d.key()), ["waiting_on_you", "ready_for_review", "parked_on_limit", "working", "queued", "merging", "done"]);
+        assert_eq!(D::ParkedOnLimit { manual: true }.rank(), 2);
+    }
+
+    #[test]
+    fn a_thread_meta_maps_through_its_park() {
+        let mut t: ThreadMeta = serde_json::from_value(serde_json::json!({
+            "id":"t-0001","title":"x","state":"waiting_on_you","provider":"claude","native_session_id":"",
+            "model":"opus","effort":"low","kind":"code","cwd":"/tmp","origin":"user","created":0,"updated":0
+        }))
+        .unwrap();
+        assert_eq!(t.display_state(), DisplayState::WaitingOnYou);
+        t.limit_park = Some(LimitPark { since: 1, resets_at: None, auto: false });
+        assert_eq!(t.display_state(), DisplayState::ParkedOnLimit { manual: true });
+        t.state = ThreadState::Landing;
+        assert_eq!(t.display_state().label(), "Merging");
     }
 }

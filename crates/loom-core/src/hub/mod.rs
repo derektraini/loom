@@ -889,7 +889,7 @@ impl Hub {
             Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),
             Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
             Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),
-            Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked resolved".into())),
+            Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked done".into())),
             Command::ReopenThread { slug, tid } => self.reopen_thread(&slug, &tid),
             Command::SetThreadModel { slug, tid, model, effort } => self.set_thread_model(&slug, &tid, model, effort),
             Command::StartSuggestion { slug, entry, index } => self.start_suggestion(&slug, entry, index),

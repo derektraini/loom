@@ -104,13 +104,16 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
         list = list.child(theme::motion::appear(f, theme::motion::CARD));
         shown += 1;
     }
-    for (group, label) in GROUPS {
-        let mut members: Vec<&ThreadMeta> = v.threads.iter().filter(|t| t.state.group() == group).collect();
+    // One group per display state, in its order; empty groups are not shown.
+    for d in DisplayState::ALL {
+        let (group, label) = (d.key(), d.label());
+        let mut members: Vec<&ThreadMeta> = v.threads.iter().filter(|t| t.display_state().key() == group).collect();
         if members.is_empty() {
             continue;
         }
         members.sort_by_key(|t| std::cmp::Reverse(t.updated));
-        let ink = theme::state_color(k, members[0].state);
+        // A parked group takes the warning colour when any of its threads needs a manual resume.
+        let ink = theme::state_color(k, members.iter().map(|t| t.display_state()).find(|d| matches!(d, DisplayState::ParkedOnLimit { manual: true })).unwrap_or(d));
         // The count is its own element; the group reads as words: "Waiting on you, 2 threads".
         let said = group_label(label, members.len());
         let mut g = col().key(format!("group:{group}")).w_full().gap(2.0).role("group").label(said.clone()).child(
@@ -159,14 +162,11 @@ fn thread_row(_s: &UiState, k: &Kit, t: &ThreadMeta, now: i64) -> El {
     // A branch differs at its end: cut in the middle. Anything else is a preview: cut at the end.
     let is_branch = t.branch.as_deref() == Some(sub.as_str());
     let mut head = row().w_full().gap(8.0).center_y().child(trunc::end(text(t.title.clone()).font(k.ty.ui).color(k.c.text_base), t.title.clone()).grow(1.0).shrink());
-    if t.state == ThreadState::Queued {
-        head = head.child(theme::pill(k, "queued", k.c.text_muted));
-    }
     if t.git.ahead > 0 || t.git.dirty {
         head = head.child(theme::faint(k, if t.git.dirty { format!("+{} · uncommitted", t.git.ahead) } else { format!("+{}", loom_core::words::plural(t.git.ahead as usize, "commit")) }));
     }
     head = head.child(theme::faint(k, theme::age(now, t.updated)));
-    k.interactive(col().w_full().px(10.0).py(8.0).gap(3.0).radius(k.radius.md).role("button").label(format!("{}, {}", t.title, t.state.label())).focusable(true).child(head).child({
+    k.interactive(col().w_full().px(10.0).py(8.0).gap(3.0).radius(k.radius.md).role("button").label(format!("{}, {}", t.title, t.display_state().label())).focusable(true).child(head).child({
         let el = text(sub.clone()).key(format!("thread:{}:sub", t.id)).font(k.ty.text_xsmall).color(k.c.text_muted);
         if is_branch { trunc::middle(el, sub) } else { trunc::end(el, sub) }
     }))

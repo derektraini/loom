@@ -22,7 +22,7 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     for p in projects {
         println!("{} [{}] {:?}  coordinator {} {} · threads {} {}", p.name, p.slug, p.status, p.coordinator.model, p.coordinator.effort, p.threads.model, p.threads.effort);
         for t in store.list_threads(&p.slug) {
-            println!("  {} {:<16} {}  {}", t.id, t.state.label(), t.title, t.branch.unwrap_or_default());
+            println!("  {} {:<16} {}  {}", t.id, t.display_state().label(), t.title, t.branch.unwrap_or_default());
             if !t.reason.is_empty() {
                 println!("      {}", t.reason);
             }

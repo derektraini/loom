@@ -136,7 +136,7 @@ impl Hub {
     fn sweep_idle(&mut self, slug: &str, now: i64) {
         let stale: Vec<String> = self.projects.get(slug).map(|p| p.threads.values().filter(|t| t.state == ThreadState::Idle && now - t.updated >= WEEK).map(|t| t.id.clone()).collect()).unwrap_or_default();
         for tid in stale {
-            self.set_state(slug, &tid, &Ev::Resolve("Resolved after 7 days idle".into()));
+            self.set_state(slug, &tid, &Ev::Resolve("Done: no activity for 7 days".into()));
         }
     }
 

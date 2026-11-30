@@ -39,7 +39,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         }));
     } else {
         let (sl, th) = (slug.clone(), tid.to_owned());
-        menu = menu.item(MenuItem::new("Mark resolved").key("thread-menu-resolve").disabled(working).on_select(move |s: &mut UiState| {
+        menu = menu.item(MenuItem::new("Mark done").key("thread-menu-resolve").disabled(working).on_select(move |s: &mut UiState| {
             s.open_menu = None;
             s.send(Command::ResolveThread { slug: sl.clone(), tid: th.clone() });
         }));

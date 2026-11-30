@@ -218,6 +218,7 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
     let key = format!("compare-card:{}", c.tid);
     // The thread's own record is the freshest word on its state and report.
     let state = live.map_or(c.state, |t| t.state);
+    let shown = live.map_or(DisplayState::of(c.state, None), |t| t.display_state());
     let summary = live.map(|t| t.last_report.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| c.summary.clone());
     let archived = live.map_or(c.archived, |t| t.archived);
     let (pill, ink) = if c.winner {
@@ -225,7 +226,7 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
     } else if archived {
         ("Archived".to_owned(), k.c.text_faint)
     } else {
-        (state.label().to_owned(), theme::state_color(k, state))
+        (shown.label().to_owned(), theme::state_color(k, shown))
     };
     let head = row()
         .w_full()
@@ -279,7 +280,7 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
     let mut card = theme::card(k)
         .key(key.clone())
         .role("group")
-        .label(format!("Attempt {}, {}", c.index, if c.winner { "the winner" } else if archived { "archived" } else { state.label() }))
+        .label(format!("Attempt {}, {}", c.index, if c.winner { "the winner" } else if archived { "archived" } else { shown.label() }))
         .padding(14.0)
         .gap(10.0)
         .child(head)

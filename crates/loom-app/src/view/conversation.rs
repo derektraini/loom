@@ -345,7 +345,7 @@ fn route_choice(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) ->
         for t in open {
             let (sl, tid) = (slug.to_owned(), t.id.clone());
             card = card.child(
-                k.interactive(row().w_full().px(14.0).py(7.0).gap(8.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).role("button").label(format!("Send to {}", t.title)).focusable(true).child(theme::dot(theme::state_color(k, t.state))).child(trunc::end(text(t.title.clone()).font(k.ty.small).color(k.c.text_base), t.title.clone()).grow(1.0).shrink()).child(theme::faint(k, t.id.clone())))
+                k.interactive(row().w_full().px(14.0).py(7.0).gap(8.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).role("button").label(format!("Send to {}", t.title)).focusable(true).child(theme::dot(theme::state_color(k, t.display_state()))).child(trunc::end(text(t.title.clone()).font(k.ty.small).color(k.c.text_base), t.title.clone()).grow(1.0).shrink()).child(theme::faint(k, t.id.clone())))
                     .on_press(move |s: &mut UiState| {
                         s.route_pick = None;
                         s.send(Command::RouteChoice { slug: sl.clone(), entry: n, choice: Route::Existing(tid.clone()) });

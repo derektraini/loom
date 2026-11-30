@@ -2,7 +2,7 @@
 //! so every kit component follows it in light and dark. Plus the few icons the kit lacks and
 //! small shared element builders.
 
-use loom_core::model::ThreadState;
+use loom_core::model::DisplayState;
 use rune::{Color, El, HelpLook, Icon, Tx, col, oklch, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, PaletteSeed};
 
@@ -13,6 +13,9 @@ pub fn kit(dark: bool) -> Kit {
         PaletteSeed { bg: oklch(0.988, 0.002, 275.0), fg: oklch(0.24, 0.012, 275.0), accent: oklch(0.52, 0.17, 282.0) }
     };
     let mut k = Kit::from_palette(seed);
+    if !dark {
+        light_pass(&mut k);
+    }
     k.radius.md = 7.0;
     k.radius.lg = 10.0;
     // Motion tokens (see `motion`). The kit's control/overlay/disclosure slots are typed as
@@ -22,6 +25,55 @@ pub fn kit(dark: bool) -> Kit {
     k.motion.disclosure = rune::Spring::new(motion::PANEL, 0.0);
     k.motion.press = Some((motion::ease_out(motion::PRESS).into(), motion::ease_out(motion::PRESS).into()));
     k
+}
+
+/// The light theme's own pass (phase 4, R5.20), measured against dark by
+/// `the_light_theme_keeps_at_least_the_dark_themes_hierarchy`: the kit derives light as dark
+/// inverted, which left the panes, the text tiers and the cards closer together than in dark.
+/// Here the sidebar and the window frame sit a step below the page, cards and raised layers
+/// step down as far as dark's step up, and muted and faint text are darkened until their
+/// contrast on the page and on a card is at least dark's. Dark is untouched.
+fn light_pass(k: &mut Kit) {
+    let c = &mut k.c;
+    let page = c.bg_base;
+    let [lp, a, b, _] = page.to_oklab();
+    let tone = |l: f32| Color::from_oklab([l, a, b, 1.0]);
+    // Surfaces, as OKLab L below the page (dark steps up by 0.04, 0.07, 0.10, 0.13).
+    let (l1, l2, l3, l4) = (tone(lp - 0.042), tone(lp - 0.075), tone(lp - 0.105), tone(lp - 0.14));
+    c.bg_deep = tone(lp - 0.024);
+    c.layer_01 = l1;
+    c.layer_02 = l2;
+    c.layer_03 = l3;
+    c.layer_04 = l4;
+    c.bg_button_neutral = l1;
+    c.surface_base = l2;
+    c.surface_weak = l1;
+    c.surface_raised = l1;
+    c.surface_raised_base = l1;
+    c.surface_raised_hover = l3;
+    c.surface_disabled = l2;
+    // Text tiers: the lightest ink (toward the page) that still reaches each contrast on both
+    // the page and a card. Dark measures muted 7.65 / 6.95 and faint 4.58 / 4.16.
+    let fg = c.text_base;
+    let fl = fg.to_oklab()[0];
+    let ink = |page_min: f32, card_min: f32| {
+        let at = |t: f32| tone(lp + (fl - lp) * t);
+        let ok = |x: Color| contrast(x, page) >= page_min && contrast(x, l1) >= card_min;
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..30 {
+            let mid = (lo + hi) / 2.0;
+            if ok(at(mid)) { hi = mid } else { lo = mid }
+        }
+        at(hi)
+    };
+    let (muted, faint) = (ink(7.7, 7.0), ink(4.62, 4.2));
+    c.text_muted = muted;
+    c.text_weak = muted;
+    c.icon_muted = muted;
+    c.std_icon = muted;
+    c.text_faint = faint;
+    c.icon_faint = faint;
+    c.icon_weaker = faint;
 }
 
 /// Loom's motion tokens. Ease-out for entrances, ease-in-out for movement on screen, linear only
@@ -180,27 +232,23 @@ impl IconBtn<'_> {
     }
 }
 
-/// The colour that names a thread state everywhere (dot, pill, group header).
-pub fn state_color(k: &Kit, st: ThreadState) -> Color {
+/// The colour that names a thread state everywhere (dot, pill, group header), and the only
+/// place a state gets one. Four colours in all: accent (something runs), warning (the user is
+/// needed), success (ready to review), neutral (nothing asked of anyone). A park Loom will not
+/// resume by itself needs the user, so it takes the warning colour.
+pub fn state_color(k: &Kit, st: DisplayState) -> Color {
     match st {
-        ThreadState::Working => k.c.text_accent,
-        ThreadState::Queued => k.c.text_faint,
-        ThreadState::WaitingOnYou => k.c.warning.icon,
-        ThreadState::ReadyForReview => k.c.success.icon,
-        ThreadState::Landing => k.c.info.icon,
-        ThreadState::Idle => k.c.text_muted,
-        ThreadState::Resolved => k.c.text_faint,
+        DisplayState::Working | DisplayState::Merging => k.c.text_accent,
+        DisplayState::WaitingOnYou | DisplayState::ParkedOnLimit { manual: true } => k.c.warning.icon,
+        DisplayState::ReadyForReview => k.c.success.icon,
+        DisplayState::ParkedOnLimit { manual: false } | DisplayState::Queued | DisplayState::Done => k.c.text_muted,
     }
 }
 
-/// The words and colour for a thread's state pill. A thread parked on a usage limit that Loom
-/// will resume by itself is not waiting on anyone, whatever its Overview group says.
+/// The words and colour for a thread's state pill.
 pub fn state_pill(k: &Kit, t: &loom_core::model::ThreadMeta) -> (&'static str, Color) {
-    match (&t.limit_park, t.state) {
-        (Some(p), ThreadState::WaitingOnYou) if p.auto => ("Parked on limit", k.c.text_muted),
-        (Some(_), ThreadState::WaitingOnYou) => ("Parked: resume manually", k.c.warning.icon),
-        (_, st) => (st.label(), state_color(k, st)),
-    }
+    let d = t.display_state();
+    (d.label(), state_color(k, d))
 }
 
 pub fn dot(c: Color) -> El {
@@ -269,6 +317,38 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// The light theme's measured hierarchy (phase 4, R5.20): what the light-palette test reads,
+/// for light and dark alike. Contrast is the WCAG ratio; a lightness step is the OKLab L
+/// distance between two surfaces.
+#[derive(Clone, Copy, Debug)]
+pub struct Hierarchy {
+    /// Base, muted and faint text on the page (the main pane).
+    pub text_on_page: [f32; 3],
+    /// Base, muted and faint text on a card.
+    pub text_on_card: [f32; 3],
+    /// Page to sidebar, page to card, card to the raised layer above it.
+    pub steps: [f32; 3],
+    /// A card's border against the page around it.
+    pub card_border: f32,
+}
+
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (a.luminance(), b.luminance());
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+pub fn hierarchy(k: &Kit) -> Hierarchy {
+    let c = &k.c;
+    let l = |x: Color| x.to_oklab()[0];
+    let texts = |bg: Color| [contrast(c.text_base, bg), contrast(c.text_muted, bg), contrast(c.text_faint, bg)];
+    Hierarchy {
+        text_on_page: texts(c.bg_base),
+        text_on_card: texts(c.layer_01),
+        steps: [(l(c.bg_base) - l(c.bg_deep)).abs(), (l(c.layer_01) - l(c.bg_base)).abs(), (l(c.layer_02) - l(c.layer_01)).abs()],
+        card_border: contrast(c.border_weak, c.bg_base),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::motion::*;
@@ -305,5 +385,25 @@ mod tests {
         assert_eq!(k.motion.overlay, rune::Spring::new(POPOVER, 0.0));
         assert_eq!(k.motion.disclosure, rune::Spring::new(PANEL, 0.0));
         assert!(k.motion.press.is_some());
+    }
+
+    #[test]
+    fn the_light_theme_keeps_at_least_the_dark_themes_hierarchy() {
+        let (light, dark) = (super::hierarchy(&super::kit(false)), super::hierarchy(&super::kit(true)));
+        println!("light {light:?}\ndark  {dark:?}");
+        let pairs = [
+            ("base text on the page", light.text_on_page[0], dark.text_on_page[0]),
+            ("muted text on the page", light.text_on_page[1], dark.text_on_page[1]),
+            ("faint text on the page", light.text_on_page[2], dark.text_on_page[2]),
+            ("base text on a card", light.text_on_card[0], dark.text_on_card[0]),
+            ("muted text on a card", light.text_on_card[1], dark.text_on_card[1]),
+            ("faint text on a card", light.text_on_card[2], dark.text_on_card[2]),
+            ("page to sidebar", light.steps[0], dark.steps[0]),
+            ("page to card", light.steps[1], dark.steps[1]),
+            ("card to raised", light.steps[2], dark.steps[2]),
+            ("card border against the page", light.card_border, dark.card_border),
+        ];
+        let short: Vec<String> = pairs.iter().filter(|(_, l, d)| l + 1e-4 < *d).map(|(n, l, d)| format!("{n}: light {l:.3} < dark {d:.3}")).collect();
+        assert!(short.is_empty(), "{short:#?}");
     }
 }
