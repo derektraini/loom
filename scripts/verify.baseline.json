@@ -87,6 +87,7 @@
  "M7.keep-awake",
  "M7.limit",
  "M7.pause",
+ "M7.project-icon",
  "M7.restart-claude",
  "M7.review-limit-once",
  "M7.scene.cli-missing",
@@ -253,5 +254,16 @@
  "Q4.ui-make-todo",
  "Q4.ui-manage",
  "Q4.ui-picker",
- "Q4.ui-suggest"
+ "Q4.ui-suggest",
+ "Q5.icon-drawing",
+ "Q5.icon-hub",
+ "Q5.icon-set",
+ "Q5.no-text-glyph-visuals",
+ "Q5.notify-policy",
+ "Q5.park-notice",
+ "Q5.scene.settings-icon",
+ "Q5.scene.settings-notify",
+ "Q5.scene.sidebar-icons",
+ "Q5.ui-icons",
+ "Q5.ui-test-notification"
 ]
