@@ -237,7 +237,7 @@ fn an_imported_claude_session_resumes_in_place_and_its_record_grows() {
     let cps = checkpoints(&fx.h, &t.id);
     assert_eq!(cps.len(), 1);
     assert_eq!((cps[0].kind.as_str(), cps[0].transcript_n, cps[0].oid.as_deref()), ("import", 5, None));
-    assert!(fx.h.events.iter().any(|e| matches!(e, UiEvent::Checkpoints { tid, files_note: Some(n), .. } if *tid == t.id && n.contains("Loom did not create") && n.contains("never creates, removes or cleans"))));
+    fx.h.wait("the event the UI is sent", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Checkpoints { tid, files_note: Some(n), .. } if *tid == t.id && n.contains("Loom did not create") && n.contains("never creates, removes or cleans"))));
 
     // The next message resumes that same session through the CLI's own resume.
     fx.h.send_thread(&t.id, "What is the code word?");

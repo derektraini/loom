@@ -70,10 +70,21 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("import-readonly", lane_c::import_readonly),
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
+    // Q4: the prompt picker over each composer, a merge refused by blocking todos, the todo
+    // list, Settings > Prompts, and the coordinator's suggested todos.
+    ("prompt-picker", lane_b::prompt_picker),
+    ("prompt-picker-thread", lane_b::prompt_picker_thread),
+    ("review-blocked", lane_b::review_blocked),
+    ("context-todos", lane_b::context_todos),
+    ("settings-prompts", lane_b::settings_prompts),
+    ("todo-suggestions", lane_b::todo_suggestions),
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 ];
 
 pub const NOW: i64 = 1_796_000_000;
+
+// Phase 3 lane B scenes live in their own file (keeps the two lanes' edits apart).
+mod lane_b;
 
 fn probe_ok() -> Probe {
     Probe { provider: "claude".into(), path: Some("/Users/you/.local/bin/claude".into()), source: "login-shell".into(), version: Some("2.1.326 (Claude Code)".into()), signed_in: Some(true), problems: vec![] }

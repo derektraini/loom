@@ -225,6 +225,8 @@ impl Hub {
                 None
             };
             let merge_note = if facts.dirty && !t.archived { Some("It has uncommitted changes, so the merge will refuse until it commits them.".to_owned()) } else { blocker.clone().map(|b| format!("{b} The merge will refuse until that changes.")) };
+            // Unchecked blocking todos hold every merge of the project, a pick included (Q4).
+            let merge_note = merge_note.or_else(|| self.todo_refusal(slug).map(|r| r.replacen("Merge refused: ", "A pick would be refused: ", 1)));
             out.push(Candidate {
                 tid: tid.clone(),
                 title: t.title.clone(),

@@ -808,7 +808,7 @@ fn picking_a_winner_merges_exactly_it_then_archives_the_others_losslessly_and_th
     h.events.clear();
     h.cmd(Command::LoadReview { slug: "demo".into(), tid: "t-0003".into() });
     h.wait("the archived review", 10.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Review { tid, diff, blocker, .. } if tid == "t-0003" && diff.contains("notes/todo.txt") && diff.contains("c.txt") && blocker.as_deref().is_some_and(|b| b.contains("archived")))));
-    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Comments { tid, items, .. } if tid == "t-0003" && items.len() == 1)));
+    h.wait("the event the UI is sent", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Comments { tid, items, .. } if tid == "t-0003" && items.len() == 1)));
     let c = compare(&mut h, "f-001");
     assert!(c[2].archived && c[2].from_checkpoint && c[2].files == ["README.md", "c.txt", "notes/todo.txt"], "{:?}", c[2]);
     assert!(c[1].winner && c.iter().all(|x| x.pick_block.is_some()));
@@ -880,6 +880,35 @@ fn a_refused_blocked_or_conflicting_pick_archives_nothing_and_says_why() {
     assert!(unchanged(&h));
     assert_eq!(git(&h.repo, &["rev-parse", "main"]), main1, "the merge was aborted");
     assert_eq!(git(&h.repo, &["status", "--porcelain"]), "");
+}
+
+/// Integration of Q2 with Q4: "Pick as winner" is a merge, so the todo guard holds it too.
+#[test]
+fn an_unchecked_blocking_todo_refuses_a_pick_names_the_todo_and_archives_nothing() {
+    let mut h = three_done("q2q4-pick-guard");
+    let main0 = git(&h.repo, &["rev-parse", "main"]);
+    h.cmd(Command::AddTodo { slug: "demo".into(), text: "Run the migration on staging first".into(), blocks_merge: true });
+    h.wait("the todo", 5.0, |h| h.store.todos("demo").len() == 1);
+    // The compare card says so before anything is pressed.
+    let note = compare(&mut h, "f-001").into_iter().find(|c| c.tid == "t-0001").and_then(|c| c.merge_note).unwrap_or_default();
+    assert!(note.starts_with("A pick would be refused: 1 blocking todo is unchecked: \"Run the migration on staging first\""), "{note}");
+
+    pick(&h, "t-0001");
+    h.wait("the refusal naming the todo", 5.0, |h| h.toasts().iter().any(|t| t.starts_with("Merge refused: 1 blocking todo is unchecked: \"Run the migration on staging first\"")) && h.toasts().iter().any(|t| t.contains("was not merged, so nothing was archived")));
+    assert_eq!(git(&h.repo, &["rev-parse", "main"]), main0, "the base branch is untouched");
+    let g = groups(&h)[0].clone();
+    assert!(g.status == "active" && g.winner.is_none());
+    assert!(h.threads().iter().all(|t| !t.archived) && ["t-0001", "t-0002", "t-0003"].iter().all(|t| wt(&h, t).exists()), "nothing was archived");
+    assert_eq!(h.state("t-0001"), Some(ReadyForReview));
+
+    // Checking the blocker off lets the same pick through, and only then are the others archived.
+    let id = h.store.todos("demo")[0].id;
+    h.cmd(Command::UpdateTodo { slug: "demo".into(), id, patch: loom_core::todos::TodoPatch { done: Some(true), ..Default::default() } });
+    h.wait("checked off", 5.0, |h| h.store.todos("demo")[0].done);
+    pick(&h, "t-0001");
+    h.wait("picked and the others archived", 30.0, |h| groups(h)[0].status == "picked" && h.thread("t-0002").is_some_and(|t| t.archived) && h.thread("t-0003").is_some_and(|t| t.archived));
+    assert_eq!(groups(&h)[0].winner.as_deref(), Some("t-0001"));
+    assert!(h.repo.join("a.txt").exists(), "the winner's work is on the base branch");
 }
 
 #[test]

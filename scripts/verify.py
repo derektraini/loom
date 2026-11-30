@@ -314,6 +314,27 @@ CHECKS = [
     ("Q3.real.R20", Q3, "U3", "REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared", "real", "r20"),
     ("Q3.real.R21", Q3, "U3", "REAL: the same for a real pi session (pi resumes by file)", "real", "r21"),
     # ---- Q3 session import (U3): end ----
+    ("Q4.fuzzy", Q4, "U4", "Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties", "test", "-p loom-core --lib prompts"),
+    ("Q4.todo-logic", Q4, "U4", "Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence", "test", "-p loom-core --lib todos"),
+    ("Q4.prompts", Q4, "U4", "Hub: prompts are saved, edited and deleted, globally (LOOM_HOME/prompts.json) and per project, ids never reused, and they survive a restart; nothing reaches the CLI", "test", "-p loom-core --test hub_phase3b prompts_are_saved"),
+    ("Q4.todos", Q4, "U4", "Hub: todos are added, checked, flagged, edited and deleted (projects/<slug>/todos.json) and survive a restart", "test", "-p loom-core --test hub_phase3b todos_are_added"),
+    ("Q4.merge-guard", Q4, "U4", "Hub: a merge with an unchecked blocking todo is refused in the hub's merge path, the refusal names the blocker, the base branch is untouched; after the check-off the same merge goes through", "test", "-p loom-core --test hub_phase3b an_unchecked_blocking_todo"),
+    ("Q4.non-blocking", Q4, "U4", "Hub: an unchecked todo that does not block (and a checked blocking one) refuses nothing", "test", "-p loom-core --test hub_phase3b a_non_blocking_unchecked_todo"),
+    ("Q4.comment-todo", Q4, "U4", "Hub: Make todo on a diff comment turns it into a todo that keeps its file:line reference (single line, range, removed line, removed range) and survives a restart", "test", "-p loom-core --test hub_phase3b a_diff_comment_becomes_a_todo"),
+    ("Q4.suggest", Q4, "U4", "Hub: the coordinator's suggest_todos only shows a card; todos exist only for the items accepted (one, then the rest); a dismissed card adds nothing", "test", "-p loom-core --test hub_phase3b suggested_todos_are_only_a_card"),
+    ("Q4.ui-picker", Q4, "U4", "UI: the picker opens by button (popover entrance) and by Cmd+P (instant) from both composers; fuzzy filtering, Up/Down and Enter; the chosen prompt lands in the composer it was opened from and the fake CLI receives nothing", "test", "-p loom-app --test ui_phase3b the_picker_opens"),
+    ("Q4.ui-manage", Q4, "U4", "UI: prompts are added, edited (including a move to every project) and deleted in the picker and in Settings > Prompts", "test", "-p loom-app --test ui_phase3b prompts_are_added_edited"),
+    ("Q4.ui-guard", Q4, "U4", "UI: the todo list lives in the Context tab; Review refuses the merge naming the blocker, with its checkbox; checking it there enables the same Merge button, which merges", "test", "-p loom-app --test ui_phase3b the_context_tab_lists_todos"),
+    ("Q4.ui-make-todo", Q4, "U4", "UI: Make todo on a comment card moves it to the todo list with its file:line reference, shown in the Context tab", "test", "-p loom-app --test ui_phase3b make_todo_on_a_diff_comment"),
+    ("Q4.ui-suggest", Q4, "U4", "UI: the suggested-todos card; Accept adds that one todo, Dismiss adds nothing more", "test", "-p loom-app --test ui_phase3b the_coordinators_suggested_todos"),
+    ("Q4.no-text-glyph-visuals", Q4, "U4", "Hard rule holds with the new picker, todo list and cards: no text glyphs as visuals", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("Q4.scene.prompt-picker", Q4, "U4", "Scene: the prompt picker over the coordinator composer with a filter typed", "scene", "prompt-picker"),
+    ("Q4.scene.prompt-picker-thread", Q4, "U4", "Scene: the prompt picker over a thread's composer", "scene", "prompt-picker-thread"),
+    ("Q4.scene.review-blocked", Q4, "U4", "Scene: Review with the merge refused by two blocking todos, named, with their checkboxes", "scene", "review-blocked"),
+    ("Q4.scene.context-todos", Q4, "U4", "Scene: the Context tab with the todo list (a todo from a comment shows its reference)", "scene", "context-todos"),
+    ("Q4.scene.settings-prompts", Q4, "U4", "Scene: Settings > Prompts with both libraries and a prompt being edited", "scene", "settings-prompts"),
+    ("Q4.scene.todo-suggestions", Q4, "U4", "Scene: the coordinator's suggested-todos card, one accepted", "scene", "todo-suggestions"),
+    ("Q4.pick-guard", Q4, "U4", "Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off", "test", "-p loom-core --test hub_phase3 an_unchecked_blocking_todo_refuses_a_pick"),
     # ---- Q4 prompt library + merge-blocking todos (U4): end ----
     # ---- Q5 project icons + notification path (U5): end ----
 ]
@@ -364,6 +385,12 @@ SCENE_KEYS = {
     "import-thread": ["thread-imported", "thread-imported-where", "thread-imported-rules", "thread-review", "item:7"],
     "import-readonly": ["thread-readonly", "thread-continue-import", "thread-imported-rules", "thread-composer-input"],
     # ---- Q3 scenes: end ----
+    "prompt-picker": ["picker", "picker-search", "picker-new", "picker-item:g-001", "picker-item:pr-001", "picker-edit:g-001", "picker-delete:g-001", "picker-count", "composer-library"],
+    "prompt-picker-thread": ["picker", "picker-search", "picker-item:pr-001", "picker-item:pr-002", "picker-item:g-003", "thread-composer-library", "composer-library"],
+    "review-blocked": ["review-merge", "review-todo-blockers", "review-todo-refusal", "review-todo:1", "review-todo:1:done", "review-todo:1:ref", "review-todo:2:done"],
+    "context-todos": ["todos", "todos-count", "todo-input", "todo-blocks", "todo-add", "todo-list", "todo:1", "todo:1:done", "todo:1:blocks", "todo:1:delete", "todo:1:ref", "todo:4:done", "context-add"],
+    "settings-prompts": ["settings-tabs", "settings-prompts", "settings-prompt-new", "prompt-form", "prompt-form-name", "prompt-form-desc", "prompt-form-body", "prompt-form-scope", "prompt-form-save", "prompt-form-cancel", "settings-prompt:pr-001", "settings-prompt-edit:pr-001", "settings-prompt-delete:pr-001"],
+    "todo-suggestions": ["todosug:10:accept:1", "todosug:10:accept:2", "todosug:10:accept-all", "todosug:10:dismiss", "todosug:10:item:0", "composer-library"],
     # ---- Q4 scenes: end ----
     # ---- Q5 scenes: end ----
 }

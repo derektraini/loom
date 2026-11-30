@@ -23,10 +23,11 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> 
     let Some(p) = s.project() else { return col() };
     let selected = SETTINGS_TABS.iter().position(|(t, _, _)| *t == s.settings_tab).unwrap_or(0);
     let labels: Vec<&str> = SETTINGS_TABS.iter().map(|(_, l, _)| *l).collect();
-    let tabs = SegmentedControl::new(&labels, Some(selected)).label("Settings section").width(Some(520.0)).as_tabs().on_pick(|s: &mut UiState, i, _| s.settings_tab = SETTINGS_TABS[i.min(SETTINGS_TABS.len() - 1)].0).build(k).key("settings-tabs");
+    let tabs = SegmentedControl::new(&labels, Some(selected)).label("Settings section").width(Some(660.0)).as_tabs().on_pick(|s: &mut UiState, i, _| s.settings_tab = SETTINGS_TABS[i.min(SETTINGS_TABS.len() - 1)].0).build(k).key("settings-tabs");
     let content = match s.settings_tab {
         SettingsTab::General => general(s, k, p, layer),
         SettingsTab::Memory => memory(s, k, p),
+        SettingsTab::Prompts => super::prompts::manager(s, k),
         SettingsTab::Environment => environment(s, k, p),
         SettingsTab::Usage => usage_tab(s, k),
         SettingsTab::Advanced => advanced(s, k, p),

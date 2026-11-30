@@ -206,9 +206,14 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             .on_edit(|s: &mut UiState| &mut s.thread_draft)
             .on_submit(|s: &mut UiState, _: &mut Tx| s.submit_thread(SendMode::Steer))
             // Cmd+Enter interrupts and sends; Option+Enter queues.
-            .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| match crate::compose::send_mode(ev) {
+            .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
                 Some(mode) => {
                     s.submit_thread(mode);
+                    true
+                }
+                // Cmd+P: the prompt library, for this composer.
+                None if ev.is_command('p') && !ev.mods.shift => {
+                    super::prompts::toggle_from_keyboard(s, super::prompts::Target::Thread, tx);
                     true
                 }
                 None => false,
@@ -216,7 +221,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("thread-composer-input"),
     )
-    .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
+    .child(row().w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(super::prompts::library_button(k, super::prompts::Target::Thread, paused)).child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
 
     let composer = super::import::read_only_composer(s, k, t).unwrap_or(composer);
     let cps = v.checkpoints.get(tid);

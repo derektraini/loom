@@ -33,7 +33,9 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let (a, b, c) = (slug.clone(), slug.clone(), slug.clone());
     let (ta, tb, tc) = (r.tid.clone(), r.tid.clone(), r.tid.clone());
     let cmd = r.merge_cmd.clone();
-    let can_merge = r.blocker.is_none() && !r.empty && !landing && !merged;
+    // Unchecked blocking todos hold the merge (the hub refuses it too); they are listed below.
+    let todo_blocked = s.view().is_some_and(|v| loom_core::todos::refusal(&v.todos).is_some());
+    let can_merge = r.blocker.is_none() && !todo_blocked && !r.empty && !landing && !merged;
     let merge = Button::new(if landing { "Merging…".to_owned() } else if merged { "Merged".to_owned() } else { format!("Merge into {base}") })
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Small)
@@ -103,6 +105,9 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .child(send);
 
     let mut body = col().key("review").w_full().h_full().min_h(0.0).child(summary);
+    if !merged {
+        body = body.children(super::todos::review_blockers(s, k));
+    }
     if !r.empty || !comments.is_empty() {
         body = body.child(comment_bar);
     }
@@ -185,7 +190,16 @@ fn comment_card(k: &Kit, slug: &str, tid: &str, c: &DiffComment, with_reference:
     if c.sent.is_some() {
         head = head.child(theme::faint(k, "sent to the thread").nowrap());
     }
-    head = head.child(rune::spacer()).child(toggle).child(delete);
+    let (sl, th) = (slug.to_owned(), tid.to_owned());
+    let make_todo = Button::new("Make todo")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .help("Move this comment to the project's todo list, keeping its file and line")
+        .on_press(move |s: &mut UiState| s.send(Command::TodoFromComment { slug: sl.clone(), tid: th.clone(), comment: id, blocks_merge: false }))
+        .build(k)
+        .press_scale(theme::motion::PRESS_SCALE)
+        .key(format!("comment:{id}:todo"));
+    head = head.child(rune::spacer()).child(make_todo).child(toggle).child(delete);
     col()
         .key(format!("comment:{id}"))
         .w_full()
