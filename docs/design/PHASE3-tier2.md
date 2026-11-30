@@ -166,11 +166,14 @@ milestone is implemented by an Opus worker. Two lanes run side by side:
 
 | Lane | Milestones, in order | Worktree | Branch | Build output |
 |---|---|---|---|---|
-| A | Q1 handoff, Q2 fan-out, Q3 import | `~/Developer/Worktrees/loom/phase3-tier2` | `phase3/tier2` | `/Volumes/Mini-External/Development/Builds/loom/target` |
+| A | Q1 handoff, Q2 fan-out (Q3 was planned here and moved to lane C once Q1 was tagged) | `~/Developer/Worktrees/loom/phase3-tier2` | `phase3/tier2` | `/Volumes/Mini-External/Development/Builds/loom/target` |
 | B | Q4 prompts + todos, Q5 icons + notifications | `~/Developer/Worktrees/loom/phase3-lane-b` | `phase3/lane-b` | `…/Builds/loom/target-lane-b` (named in the worktree's untracked `.loom-target`) |
+| C | Q3 import | `~/Developer/Worktrees/loom/phase3-lane-c` | `phase3/lane-c` | `…/Builds/loom/target-lane-c` |
 
-Lane B is merged into `phase3/tier2` by the orchestrator after Q3, one milestone at a time, so
-the tag trail on the branch reads q1 … q5.
+Lanes B and C are merged into `phase3/tier2` by the orchestrator in ladder order (Q3 after q2,
+then Q4, then Q5), so the tag trail on the branch reads q1 … q5. Each milestone's verify run
+happens in a fourth checkout, `~/Developer/Worktrees/loom/phase3-verify`, on exactly the
+reviewed commit.
 
 Rules for a worker:
 

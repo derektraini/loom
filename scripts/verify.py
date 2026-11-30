@@ -268,6 +268,7 @@ CHECKS = [
     ("Q1.scene.handoff-suggestion", Q1, "U1", "Scene: the coordinator's handoff suggestion card", "scene", "handoff-suggestion"),
     ("Q1.real.R17", Q1, "U1", "REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone", "real", "r17"),
     ("Q1.real.R18", Q1, "U1", "REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone", "real", "r18"),
+    ("Q1.windowed", Q1, "U1", "Windowed screenshot of the handoff event with its packet open is in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/handoff-packet.png"),
     # ---- Q1 same-thread provider handoff (U1): end ----
     ("Q2.fan-out", Q2, "U2", "A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout", "test", "-p loom-core --test hub_phase3 a_fan_out_of_three_runs_distinct"),
     ("Q2.pinned-base", Q2, "U2", "Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared", "test", "-p loom-core --test hub_phase3 a_fan_out_of_three_runs_distinct"),
@@ -289,6 +290,7 @@ CHECKS = [
     ("Q2.scene.fanout-overview", Q2, "U2", "Scene: the fan-out in the Overview and its card in the conversation", "scene", "fanout-overview"),
     ("Q2.scene.fanout-suggestion", Q2, "U2", "Scene: the coordinator's fan-out suggestion card", "scene", "fanout-suggestion"),
     ("Q2.real.R19", Q2, "U2", "REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files", "real", "r19"),
+    ("Q2.windowed", Q2, "U2", "Windowed screenshot of the fan-out compare view is in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/compare.png"),
     # ---- Q2 fan-out compare (U2): end ----
     ("Q3.engine-list", Q3, "U3", "Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated", "test", "-p loom-engine --test sessions sessions_for_a_repository pi_sessions_list"),
     ("Q3.engine-parse", Q3, "U3", "A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from", "test", "-p loom-engine --test sessions transcript_parses pi_sessions_list"),
@@ -313,6 +315,7 @@ CHECKS = [
     ("Q3.scene.import-readonly", Q3, "U3", "Scene: a read-only import with Continue as new thread", "scene", "import-readonly"),
     ("Q3.real.R20", Q3, "U3", "REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared", "real", "r20"),
     ("Q3.real.R21", Q3, "U3", "REAL: the same for a real pi session (pi resumes by file)", "real", "r21"),
+    ("Q3.windowed", Q3, "U3", "Windowed screenshot of the import list is in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/import-list.png"),
     # ---- Q3 session import (U3): end ----
     ("Q4.fuzzy", Q4, "U4", "Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties", "test", "-p loom-core --lib prompts"),
     ("Q4.todo-logic", Q4, "U4", "Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence", "test", "-p loom-core --lib todos"),
@@ -335,6 +338,7 @@ CHECKS = [
     ("Q4.scene.settings-prompts", Q4, "U4", "Scene: Settings > Prompts with both libraries and a prompt being edited", "scene", "settings-prompts"),
     ("Q4.scene.todo-suggestions", Q4, "U4", "Scene: the coordinator's suggested-todos card, one accepted", "scene", "todo-suggestions"),
     ("Q4.pick-guard", Q4, "U4", "Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off", "test", "-p loom-core --test hub_phase3 an_unchecked_blocking_todo_refuses_a_pick"),
+    ("Q4.windowed", Q4, "U4", "Windowed screenshots of the prompt picker and of a merge refused by a blocking todo are in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/prompt-picker.png -a -s evidence/phase3/windowed/merge-refused.png"),
     # ---- Q4 prompt library + merge-blocking todos (U4): end ----
     ("Q5.icon-set", Q5, "U5", "Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark)", "test", "-p loom-core --lib icons"),
     ("Q5.icon-drawing", Q5, "U5", "Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps", "test", "-p loom-app --lib icons::"),
@@ -347,6 +351,7 @@ CHECKS = [
     ("Q5.scene.settings-icon", Q5, "U5", "Scene: the icon picker in Settings > General with every built-in icon and one chosen", "scene", "settings-icon"),
     ("Q5.scene.sidebar-icons", Q5, "U5", "Scene: the sidebar with projects carrying different icons (the default included) beside the selected, working, waiting and unread row states", "scene", "sidebar-icons"),
     ("Q5.scene.settings-notify", Q5, "U5", "Scene: Settings with the Send test notification button and what it says when notifications are unavailable", "scene", "settings-notify"),
+    ("Q5.windowed", Q5, "U5", "Windowed screenshot of the project icon picker is in evidence/phase3/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase3/windowed/icon-picker.png"),
     # ---- Q5 project icons + notification path (U5): end ----
 ]
 

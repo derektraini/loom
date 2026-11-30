@@ -454,3 +454,68 @@ LOOM_REAL=1 scripts/verify.sh all    # reruns every real-CLI check (haiku, low e
 python3 scripts/scorecard.py --check # both scorecards in this file match evidence/all/verify.json
 ```
 
+## What phase 3 added
+
+Phase 3 is the five Tier 2 items, as a ladder Q1-Q5 on branch `phase3/tier2`. Each line names
+the checks that prove it. How the work was organised (Fable as orchestrator and reviewer, each
+milestone implemented by an Opus worker) and the review verdict on each milestone are in
+[STATUS.md](STATUS.md).
+
+- **Q1 · Same-thread provider handoff.** A thread continues on the other provider in place ("Continue on pi" / "Continue on claude" in the thread menu): same thread, worktree, branch and checkpoints; the provider is recorded per segment and the header says "Ran on claude, then pi" (`Q1.both-ways`, `Q1.ui-menu`). The receiving provider starts a fresh native session whose first message carries the handoff packet: the project instructions, a summary in four parts (goal, decisions made, current state of the work, open questions) written by exactly one tool-less one-shot on the receiving provider, and the last 10 turns verbatim; the packet is one click away on the event in the thread, and the strip says "Fix tests handed off from claude to pi" (`Q1.packet`, `Q1.packet-unit`, `Q1.summary-oneshot`, `Q1.ui-menu`). A summary call that fails does not stop the handoff; the packet is then assembled from the thread record and says so (`Q1.fallback`). Checkpoints, the diff and diff comments work across a handoff, and a chat revert across one goes back to the earlier provider's session when that is the point in time asked for (`Q1.git-level`, `Q1.chat-revert`). A thread parked on a usage limit offers the handoff beside "Resume now"; it clears the park and runs the pending turn on the new provider, with zero further writes to the parked provider's session, counted (`Q1.parked`, `Q1.ui-parked`). It is refused in words while a turn runs, and a quit or crash mid-handoff leaves the thread on its old provider (`Q1.refusals`, `Q1.quit`). Usage rows go to the right provider and the cost checkpoint restarts with the new session (`Q1.usage`). The coordinator can only propose a handoff, as a card (`Q1.suggest`, `Q1.ui-suggestion`); with the other provider missing the control is disabled and says why (`Q1.ui-unavailable`). REAL, one per direction: the receiving agent answers a code word only the earlier conversation held (`Q1.real.R17` claude to pi, `Q1.real.R18` pi to claude).
+- **Q2 · Fan-out compare.** "Fan out" by the composer takes a prompt and a count (2 to 4, 3 preselected) and starts that many attempts, each an ordinary code thread in its own worktree, all forked from one commit pinned when the group is created (`Q2.fan-out`, `Q2.pinned-base`, `Q2.refusals`). The ceiling exception is exactly the brief's: members of an active group may run while fewer than 4 workers run in total, every other thread still needs fewer than 2, two projects cannot stack it past 4, and the phase-1 ceiling tests pass unchanged (`Q2.ceiling`, `Q2.ceiling-two-projects`, `Q2.ceiling-unit`, `M4.cap`, `M4.review-slots`). The compare page has one card per attempt with diff stat, files, the final summary, time in turns and cost; a card opens the attempt's full diff, where the phase-2 diff comments work, and Back returns to the comparison (`Q2.compare`, `Q2.ui-flow`). "Pick as winner" runs the existing guarded merge; only when it has merged are the others archived: a final checkpoint is taken and verified equal to the worktree before the worktree is removed, the branch, transcript, checkpoints and comments are kept, and an archived attempt reopens as an ordinary thread with exactly its files, uncommitted and untracked ones included (`Q2.pick`, `Q2.archive-lossless`). A refused, blocked or conflicting merge archives nothing and says why, and a quit between merge and archive leaves a consistent group (`Q2.blocked`, `Q2.recovery`). The coordinator can only propose a fan-out, as a card (`Q2.suggest`, `Q2.ui-suggestion`). REAL: a fan-out of 2 on a trivial task, both from one pinned commit, one picked and merged, the other archived and reopened with its files (`Q2.real.R19`).
+- **Q3 · Session import.** "Import session" in the Overview lists the CLIs' own sessions for the project's repository, newest first, with the first prompt, when it was last active, its folder (and that it differs from the project folder when it does), the provider, and the kind in words (`Q3.engine-list`, `Q3.engine-unit`, `Q3.list`, `Q3.ui-list`). Importing binds a thread to the native session id and sends nothing; the transcript is rendered from the CLI's record; the next message resumes that same session through the CLI's own resume, so its record grows and no new session file appears (`Q3.engine-parse`, `Q3.bind`, `Q3.true-resume`, `Q3.fake-store`, `Q3.ui-import`). A session in another folder works there, and in a folder Loom did not create it takes chat checkpoints only and never snapshots, cleans or removes anything, said in place (`Q3.worktree`, `Q3.checkpoints`). The first usage row after an import starts from the cost the record already holds (`Q3.usage-baseline`). pi keeps a session store with a resume path, so pi sessions import the same way (`Q3.pi-resume`); a session whose folder is gone, for either provider, imports read-only with "Continue as new thread", which starts a fresh thread briefed with a Q1 packet built from the imported transcript (`Q3.read-only`, `Q3.refusals`, `Q3.ui-read-only`). An import survives a restart and can itself be handed off (`Q3.restart`, `Q3.handoff-after`). REAL: a real claude session and a real pi session, each created outside Loom in a scratch repository, imported, continued from Loom; the CLI's own record for that id grew with Loom's message and no other session file appeared (`Q3.real.R20`, `Q3.real.R21`). This closes phase 1's deferred `M10.import-session`.
+- **Q4 · Prompt library and merge-blocking todos.** Saved prompts (name, body, optional one-line description), global and per project, kept across a restart (`Q4.prompts`). Both composers have a library button and Cmd+P opens a fuzzy picker (instantly from the keyboard); arrow keys and Enter choose; the prompt is inserted into the composer it was opened from and nothing is sent; prompts are added, edited and deleted in the picker and in Settings > Prompts (`Q4.fuzzy`, `Q4.ui-picker`, `Q4.ui-manage`). The project's todo list sits with the library in the Context tab: text, a done checkbox, a "blocks merge" flag (`Q4.todos`, `Q4.todo-logic`). The guarded merge refuses while any blocking todo is unchecked and names the blockers, the base branch untouched; the Review page lists them with their checkboxes, and checking the last one enables the same Merge button (`Q4.merge-guard`, `Q4.non-blocking`, `Q4.ui-guard`). The guard is in the hub's merge path, so a fan-out's "Pick as winner" is held by it too (`Q4.pick-guard`). "Make todo" on a diff comment moves it to the list with its `file:line` reference (`Q4.comment-todo`, `Q4.ui-make-todo`). The coordinator can propose todos; they exist only once accepted (`Q4.suggest`, `Q4.ui-suggest`).
+- **Q5 · Project icons and the notification path.** Each project carries an icon from a built-in set of ten, all drawn by the app (the letter-mark as a dot matrix in six colors, four Bayer dither tiles), chosen in Settings > General, stored and validated by the hub, shown in the sidebar and the Overview (`Q5.icon-set`, `Q5.icon-drawing`, `Q5.icon-hub`, `Q5.ui-icons`). This closes phase 1's deferred `M7.project-icon`. Settings has "Send test notification", which posts one labelled test whatever the window focus and says in place what happened or that this build cannot post (`Q5.ui-test-notification`); what posts for real is unchanged (`Q5.notify-policy`) except that a usage-limit park now says "parked" and when it resumes (`Q5.park-notice`). Delivery itself is still yours to allow (`M9.notify-delivery`, DEFERRED).
+
+The load-bearing rules of the earlier phases were left as they were and are still in the ladder: the 2-worker ceiling outside a fan-out (`M4.cap`, `M4.review-slots`), dispatch idempotency (`M3.idempotency`, `M4.review-sending`, `M4.uncertain-dispatch`), the serialized spawns, no text glyphs as visuals (`P1.no-text-glyph-visuals`) and cumulative-delta usage accounting (`M7.usage-unit`, `M3.follow-up`).
+
+## Phase 3 scorecard
+
+FINAL_RUN_SENTENCE
+
+<!-- PHASE3-SCORECARD:BEGIN -->
+<!-- PHASE3-SCORECARD:END -->
+
+## Blocked or deferred after phase 3, and why
+
+- **`M7.limit-real` and `P2.limit-real` BLOCKED**, as before: a real usage-limit stop cannot be provoked without exhausting your plan, and the brief rules that out. The parked-thread handoff of Q1 is therefore also proved against the fake CLI only (`Q1.parked`).
+- **`M9.notify-delivery` DEFERRED**: no notification was delivered and the macOS permission prompt was never raised; pressing "Send test notification" in the bundled app is what raises it, on your timing.
+
+Nothing new is blocked or deferred in phase 3, and two of phase 1's three deferred rows are closed (`M7.project-icon`, `M10.import-session`).
+
+## What phase 3 found, and fixed
+
+1. **Hub tests that asserted an event had "already arrived".** The hub persists first and tells the UI a moment later. Tests that waited on disk state and then asserted on the events collected so far could lose that race on a busy machine: it failed once each in a Q1 test, a Q3 test and one phase-2 checkpoint test, always passing alone. Every such positive assertion in the phase-2 and phase-3 hub tests is now a wait on the same condition; one UI test had the same shape and was fixed the same way.
+2. **A row of an earlier milestone could not be closed by a later one.** A milestone run carries earlier milestones' real-check verdicts from their own evidence, so `M10.import-session` kept its old "not built" text after Q3 built it. `scripts/verify.py` has a new `alias` check kind: the row takes the verdict of `Q3.real.R20` in the same run.
+3. **The thread header was overfull once a thread had a provider trail** (found in the scene renders, not by a test): the id, model and place were squeezed to "t…". The trail has its own line.
+4. **claude 2.1.326 keeps its cost counter across `--resume`** (measured for Q3, recorded in the session's own record). Loom's cumulative-delta accounting already handled that for its own threads; for an imported session the baseline is now read from the record so earlier spend is never booked to Loom.
+
+## Known gaps in phase 3 that are not checks
+
+- **The handoff out of a parked thread was not run against a real limit** (see above). Its two real checks hand off idle threads.
+- **A handoff, a fan-out and an import were each run for real once per direction or kind**, on haiku, on trivial tasks. Long conversations (a packet with a large summary input), four-way fan-outs and very large session records were exercised only against the fake CLI and fixtures.
+- **Archiving does not keep gitignored files.** Checkpoints never held them; the archive note names them. Everything else is verified against the final checkpoint before a worktree is removed.
+- **An imported session resumes on the project's thread model**, not necessarily the model it was started on, and Loom's thread brief is appended for the resumed process.
+- **The coordinator is not shown the todo list**; it can propose todos but may repeat ones that exist.
+- **No confirmation on deleting a prompt or a todo.**
+- **Permission state for notifications is not shown**: the library cannot read it without raising the prompt.
+- **The windowed screenshots are fixture scenes** in the release binary (`evidence/phase3/windowed/README.md`), as in phase 2. Live behaviour is what the driven tests and real checks cover.
+- **Visual review is the orchestrator's** (`evidence/visual-review.json` says which renders were opened, in which theme); the workers also looked at their own scenes.
+- **One probe exceeded the per-call cap**: while measuring how a resumed claude session reports cost, a worker ran the real CLI directly from a shell (about $0.82 over two turns; the budget flag did not stop it). Every check in the ladder runs through `loomctl` on haiku at low effort with the cap.
+
+## Evidence for phase 3
+
+- `evidence/q1` … `evidence/q5`: `scorecard.md`, `verify.json`, `logs/`, `scenes/` for each milestone run, and `evidence/all` for the final full run.
+- `evidence/phase3/windowed/`: the handoff event with its packet, the fan-out compare view, the import list, the prompt picker, a merge refused by a blocking todo, and the project icon picker, captured from the rebuilt Loom.app's window, with a README saying how.
+- `docs/design/PHASE3-tier2.md`: the brief and the architecture each milestone was built to.
+- Tags `q1` … `q5` on `phase3/tier2`.
+
+## How to check phase 3
+
+```sh
+cd ~/Developer/Worktrees/loom/phase3-tier2
+scripts/verify.sh q5                 # the ladder up to Q5; earlier milestones' real-CLI verdicts are carried and labelled
+scripts/verify.sh all                # everything; real-CLI verdicts carried from the last full real run
+LOOM_REAL=1 scripts/verify.sh all    # reruns every real-CLI check (haiku, low effort, capped)
+python3 scripts/scorecard.py --check # the three scorecards in this file match evidence/all/verify.json
+```

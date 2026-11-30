@@ -10,6 +10,25 @@ Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks 
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
 untouched. It never pushes, fetches, or sends anything anywhere itself.
 
+## Since phase 3 (branch `phase3/tier2`)
+
+- **Provider handoff.** A thread can continue on the other provider in place ("Continue on pi" /
+  "Continue on claude" in its menu, and on a thread parked on a usage limit). Same thread,
+  worktree and checkpoints; the new session is briefed with a handoff packet you can read on the
+  event in the thread.
+- **Fan-out.** "Fan out" by the composer starts 2 to 4 attempts at one prompt, each in its own
+  worktree from the same commit, and a compare page to pick the winner. The winner goes through
+  the guarded merge; the others are archived and can be reopened. While a fan-out runs, its
+  attempts may use up to 4 worker slots instead of 2.
+- **Session import.** "Import session" in the Overview lists your `claude` and `pi` CLI sessions
+  for the project's repository. Importing continues the real session from Loom (it is resumed,
+  not copied); a session whose folder is gone imports read-only and can be continued as a new thread.
+- **Prompt library and todos.** Saved prompts, global and per project, behind the library button
+  on either composer or Cmd+P. A per-project todo list in the Context tab; a todo flagged
+  "blocks merge" holds the merge (and a fan-out pick) until it is checked.
+- **Project icons, test notification.** Each project has an icon from a built-in set (Settings >
+  General). "Send test notification" there is how to give Loom macOS's permission to notify.
+
 ## Since phase 2 (branch `phase2/tier1`)
 
 - **Activity strip.** One line along the bottom of the window that always says what Loom is
@@ -61,6 +80,7 @@ scripts/bundle.sh                  # release build + Loom.app (ad-hoc signed)
 ```sh
 scripts/verify.sh m3               # every check of milestones M0..M3
 scripts/verify.sh p2               # M0..M10 and phase-2 milestones P1..P2
+scripts/verify.sh q2               # ... and phase-3 milestones Q1..Q2
 scripts/verify.sh all              # everything
 LOOM_REAL=1 scripts/verify.sh all  # also the real-CLI checks (haiku, low effort, capped budget)
 ```
