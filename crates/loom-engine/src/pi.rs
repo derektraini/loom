@@ -27,6 +27,8 @@ const STATS_ID: &str = "loom-stats";
 #[derive(Clone, Debug)]
 pub struct Pi {
     bin: Option<Resolved>,
+    /// The agent dir whose `sessions/` holds the store, when not the CLI's default (tests).
+    store: Option<PathBuf>,
 }
 
 impl Pi {
@@ -36,11 +38,17 @@ impl Pi {
     }
 
     pub fn resolve_with_config(config_bin: Option<&Path>) -> Self {
-        Pi { bin: resolve::resolve_bin("pi", BIN_ENV, config_bin) }
+        Pi { bin: resolve::resolve_bin("pi", BIN_ENV, config_bin), store: None }
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Pi { bin: Some(Resolved { path: path.into(), source: "config".into() }) }
+        Pi { bin: Some(Resolved { path: path.into(), source: "config".into() }), store: None }
+    }
+
+    /// Read sessions from this agent dir instead of `PI_CODING_AGENT_DIR` / `~/.pi/agent` (tests).
+    pub fn with_store(mut self, root: impl Into<PathBuf>) -> Self {
+        self.store = Some(root.into());
+        self
     }
 
     pub fn bin(&self) -> Option<&Resolved> {
@@ -89,11 +97,17 @@ fn session_dir(spec: &SessionSpec) -> PathBuf {
 }
 
 pub fn thread_argv(spec: &SessionSpec) -> Vec<String> {
-    let mut a: Vec<String> = ["--mode", "rpc", "--session-dir"].iter().map(|s| (*s).to_owned()).collect();
-    a.push(session_dir(spec).to_string_lossy().into_owned());
-    // `--session-id` opens the session with this id for the cwd, or creates it: one flag for both
-    // the first spawn and every resume.
-    a.extend(["--session-id".to_owned(), spec.native_id.clone()]);
+    let mut a: Vec<String> = ["--mode", "rpc"].iter().map(|s| (*s).to_owned()).collect();
+    match &spec.session_file {
+        // An imported session: continue that record in place (pi 1.7.0 appends to the same file).
+        Some(file) => a.extend(["--session".to_owned(), file.to_string_lossy().into_owned()]),
+        None => {
+            a.extend(["--session-dir".to_owned(), session_dir(spec).to_string_lossy().into_owned()]);
+            // `--session-id` opens the session with this id for the cwd, or creates it: one flag
+            // for both the first spawn and every resume.
+            a.extend(["--session-id".to_owned(), spec.native_id.clone()]);
+        }
+    }
     if let Some(m) = model_arg(&spec.model) {
         a.extend(["--model".to_owned(), m]);
     }
@@ -470,7 +484,9 @@ impl Provider for Pi {
         if spec.native_id.trim().is_empty() {
             anyhow::bail!("SessionSpec.native_id is empty");
         }
-        let _ = std::fs::create_dir_all(session_dir(spec));
+        if spec.session_file.is_none() {
+            let _ = std::fs::create_dir_all(session_dir(spec));
+        }
         let spawn = SpawnSpec { bin: self.bin_path()?, args: thread_argv(spec), cwd: Some(spec.cwd.clone()), env: with_role(&spec.env, "thread"), path_env: None };
         let Spawned { proc, stdin, stdout, stderr } = proc::spawn(&spawn)?;
         let shared = Arc::new(Shared { stdin: Mutex::new(Some(stdin)), in_turn: AtomicBool::new(false), sent: AtomicU64::new(0), seq: AtomicU64::new(0) });
@@ -480,6 +496,12 @@ impl Provider for Pi {
         let handler = Handler { parser: PiParser::new(), shared: Some(shared.clone()) };
         let reader = proc::pump(proc.clone(), stdout, stderr, Box::new(handler), sink);
         Ok(Box::new(PiSession { proc, shared, reader: Some(reader) }))
+    }
+
+    fn session_store(&self) -> Option<crate::sessions::SessionStore> {
+        let root = self.store.clone().or_else(|| crate::sessions::default_root(crate::sessions::StoreKind::Pi))?;
+        // `--session <file>` continues a stored session in that same file (verified with pi 1.7.0).
+        Some(crate::sessions::SessionStore { kind: crate::sessions::StoreKind::Pi, root, resumes: true })
     }
 }
 
@@ -690,7 +712,7 @@ mod tests {
 
     #[test]
     fn a_missing_binary_reports_not_installed() {
-        let pi = Pi { bin: None };
+        let pi = Pi { bin: None, store: None };
         assert_eq!(pi.probe().problems, vec!["not installed".to_string()]);
         assert!(!pi.caps().structured_output && !pi.caps().permission_prompts);
         assert!(pi.open(&SessionSpec { native_id: "x".into(), ..SessionSpec::default() }, Box::new(|_| {})).is_err());

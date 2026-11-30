@@ -16,6 +16,7 @@ mod coord;
 mod maint;
 mod handoff;
 mod fanout;
+mod import;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -160,6 +161,12 @@ pub enum Command {
     PickWinner { slug: String, group: String, tid: String },
     /// End a fan-out without a winner (its attempts stay ordinary threads).
     CloseFanout { slug: String, group: String },
+    /// List the CLI sessions that can be imported into this project (answered by `UiEvent::Imports`).
+    ListImports { slug: String },
+    /// Import one listed session as a thread bound to it. Nothing is sent.
+    ImportSession { slug: String, provider: String, session_id: String, file: PathBuf },
+    /// A read-only import: start a fresh thread seeded with a handoff packet built from it.
+    ContinueImport { slug: String, tid: String },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -224,6 +231,8 @@ pub enum UiEvent {
     Fanouts { slug: String, groups: Vec<FanoutGroup>, dirty: Vec<String>, running: usize },
     /// One group's candidates as the compare view shows them (replaces that group's list).
     Compare { slug: String, group: String, candidates: Vec<crate::fanout::Candidate> },
+    /// The project's importable CLI sessions, newest first (`loading` while they are being read).
+    Imports { slug: String, rows: Vec<ImportRow>, loading: bool },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -241,6 +250,10 @@ pub(crate) enum HubMsg {
     Curated { slug: String, result: Result<TurnEnd, String> },
     /// The handoff summary one-shot answered; `n` is the handoff item it belongs to.
     HandoffSummary { slug: String, tid: String, n: u64, result: Result<TurnEnd, String> },
+    /// The import list was read off the hub thread (`seq` fences older listings).
+    ImportList { slug: String, seq: u64, rows: Vec<ImportRow> },
+    /// One session was read for import.
+    ImportRead { slug: String, session_id: String, result: Result<import::ImportReady, String> },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -432,6 +445,11 @@ pub(crate) struct Proj {
     pub handoffs: HashMap<String, handoff::HandoffRun>,
     /// Fan-out groups (`fanouts.json`), oldest first.
     pub fanouts: Vec<FanoutGroup>,
+    /// Import listings asked for (fences the answers), sessions being read for import, and the
+    /// packet a thread being created from a read-only import gets before anything is sent.
+    pub import_seq: u64,
+    pub importing: std::collections::HashSet<String>,
+    pub pending_seed: Option<String>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -529,6 +547,8 @@ impl Hub {
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
                 HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
                 HubMsg::HandoffSummary { slug, tid, n, result } => self.on_handoff_summary(&slug, &tid, n, result),
+                HubMsg::ImportList { slug, seq, rows } => self.on_import_list(&slug, seq, rows),
+                HubMsg::ImportRead { slug, session_id, result } => self.on_import_read(&slug, &session_id, result),
                 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
                 // ----
                 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -612,6 +632,9 @@ impl Hub {
             held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
             handoffs: HashMap::new(),
             fanouts: self.store.fanouts(slug),
+            import_seq: 0,
+            importing: Default::default(),
+            pending_seed: None,
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -923,6 +946,9 @@ impl Hub {
             Command::LoadCompare { slug, group } => self.emit_compare(&slug, &group),
             Command::PickWinner { slug, group, tid } => self.pick_winner(&slug, &group, &tid),
             Command::CloseFanout { slug, group } => self.close_fanout(&slug, &group),
+            Command::ListImports { slug } => self.list_imports(&slug),
+            Command::ImportSession { slug, provider, session_id, file } => self.import_session(&slug, &provider, &session_id, &file),
+            Command::ContinueImport { slug, tid } => self.continue_import(&slug, &tid),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

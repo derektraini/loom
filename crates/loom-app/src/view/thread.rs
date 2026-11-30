@@ -121,8 +121,9 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         let words = trail.join(", then ");
         top = top.child(row().w_full().px(14.0).pb(8.0).child(theme::faint(k, format!("Ran on {words}")).key("thread-trail").label(format!("Ran on {words}")).truncate()));
     }
+    top = top.children(super::import::thread_note(s, k, t));
     // A park has its own, fuller line below; the bare reason would only repeat it.
-    if !t.reason.is_empty() && t.limit_park.is_none() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
+    if !t.reason.is_empty() && t.imported.as_ref().is_none_or(|i| !i.read_only) && t.limit_park.is_none() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
         top = top.child(row().w_full().px(14.0).pb(8.0).child(text(t.reason.clone()).key("thread-reason").font(k.ty.small).color(if t.state == ThreadState::WaitingOnYou { k.c.warning.icon } else { k.c.text_muted }).wrap()));
     }
     if let Some(park) = t.limit_park.as_ref().filter(|_| t.state == ThreadState::WaitingOnYou) {
@@ -217,6 +218,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     )
     .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
 
+    let composer = super::import::read_only_composer(s, k, t).unwrap_or(composer);
     let cps = v.checkpoints.get(tid);
     let n_cps = cps.map_or(0, |c| c.items.len());
     let tabs = rune_kit::SegmentedControl::new(&["Conversation".to_owned(), if n_cps > 0 { format!("Checkpoints {n_cps}") } else { "Checkpoints".to_owned() }], Some(if s.thread_tab == ThreadTab::Chat { 0 } else { 1 }))
@@ -238,7 +240,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .child(top)
         .child(col().w_full().px(12.0).py(8.0).child(tabs))
         .child(body)
-        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(crate::compose::thread_hint(working, &t.provider, paused)).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
+        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(super::import::read_only_hint(t).unwrap_or_else(|| crate::compose::thread_hint(working, &t.provider, paused))).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
 }
 
 /// The checkpoint list: one row per ended turn (and per revert), newest first, each with the
@@ -262,6 +264,7 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
     for cp in items.iter().rev() {
         let title = match cp.kind.as_str() {
             "start" => "Start".to_owned(),
+            "import" => "Imported".to_owned(),
             "before_revert" => "Before a revert".to_owned(),
             _ => format!("Turn {}", cp.turn),
         };
@@ -329,8 +332,9 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
     let key = format!("item:{}", it.n);
     let (from, to) = (it.id.as_str(), it.tool.as_str());
     let inner = match it.status.as_str() {
-        "preparing" => row().key(format!("handoff:{}", it.n)).gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, format!("Preparing the handoff to {to}…"))),
+        "preparing" => row().key(format!("handoff:{}", it.n)).gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, if it.detail == "new thread" { format!("Preparing a new thread on {to}…") } else { format!("Preparing the handoff to {to}…") })),
         "done" => {
+            let heading = if it.detail.starts_with("Continued as a new thread") { format!("Continued as a new thread on {to}") } else { format!("Handed off from {from} to {to}") };
             let open_key = format!("{tid}:{}", it.n);
             let open = s.packets_open.contains(&open_key);
             let toggle = Button::new(if open { "Hide packet" } else { "Show packet" })
@@ -349,8 +353,8 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
             let mut c = theme::card(k)
                 .key(format!("handoff:{}", it.n))
                 .role("group")
-                .label(format!("Handed off from {from} to {to}"))
-                .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(format!("Handed off from {from} to {to}")).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
+                .label(heading.clone())
+                .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
                 .child(row().w_full().px(12.0).pt(4.0).pb(10.0).child(theme::faint(k, it.detail.clone()).wrap()));
             if open {
                 c = c.child(theme::motion::appear(col().key(format!("handoff:{}:packet", it.n)).w_full().px(12.0).pb(12.0).child(col().w_full().max_h(360.0).min_h(0.0).px(10.0).py(8.0).radius(k.radius.md).fill(k.c.layer_02).scroll(ScrollSpec::default()).child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k))), theme::motion::CARD));

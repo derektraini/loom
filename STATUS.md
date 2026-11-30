@@ -140,9 +140,9 @@ managed worktree in the place the Mac's conventions give for those.
 
 | Milestone | Implemented by | Review verdict (Fable) |
 |---|---|---|
-| **Q1** | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED. One fix made by Fable directly rather than sent back (small, and the lane was waiting): the provider trail shared the header row with the id, model and place and squeezed them to "t…"; it now sits on its own line ("Ran on claude, then pi"), with the test's expected text updated to match. Found when reviewing the scene renders for the visual rubric (`M9.visual`), which Fable also recorded for the five new scenes. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
+| **Q1** | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED. One fix made by Fable directly rather than sent back (small, and the lane was waiting): the provider trail shared the header row with the id, model and place and squeezed them to "t…"; it now sits on its own line ("Ran on claude, then pi"), with the test's expected text updated to match. Found when reviewing the scene renders for the visual rubric (`M9.visual`), which Fable also recorded for the five new scenes. A second direct fix, later: one Q1 hub test read the strip note from the events collected so far instead of waiting for it (it failed once in a full run of the merged tree and passed alone); it now waits. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
 | **Q2** | Opus worker (3 commits, `35f1d6f`, `b3fafc6`, `1cd709a`; pure ceiling rule, hub, compare page, dialog, 5 scenes, 10 driven tests, 1 real check) | ACCEPTED. One fix made by Fable directly: the first q2 verify run failed `Q2.ui-flow` on its last line, which read the screen in the same frame the thread's state changed, one frame before the thread's own "reopened" line arrived (4 of 4 reruns passed; a race in the test, not in the app). The test now waits for that line. Read: the ceiling rule (`fanout::may_start`, `has_slot_for`, `start_queued`) and the archive / reopen path in `hub/fanout.rs`; looked at all five scenes. Checked specifically: `HARD_MAX_PARALLEL` is still 2 and the existing ceiling tests pass unchanged; only members of an active group may use slots 3 and 4, app-wide; picking goes through `Hub::merge` and archives only after `on_merged` reports a merge; a worktree is removed only after a final checkpoint that is verified equal to it, otherwise it is kept and the card says so; no branch or checkpoint ref is ever deleted. |
-| **Q3** | Opus worker | pending |
+| **Q3** | Opus worker (3 commits on `phase3/lane-c`, `28ad982`, `47ef2cb`, `79a7ec7`; engine session stores, fake-CLI records, hub import, list and thread views, 3 scenes, engine + 11 driven tests, 2 real checks) | ACCEPTED as delivered; merged into `phase3/tier2` by Fable (nine files conflicted with Q2, all two-sided insertions at the lane anchors except three one-line joins in `hub/threads.rs`, `hub/checkpoints.rs` and the smoke list, resolved by hand and proved by the full suite). Read: `hub/import.rs`, every hook in shared hub code, that `sessions.rs` only reads; looked at the import list and read-only scenes. Checked specifically: importing sends nothing; the thread is bound to the CLI's own id and resumed with the CLI's own flag, with no rename; Loom never writes to a session store and never snapshots, cleans or removes a folder it did not create; the first usage row starts from the cost the record already holds; a read-only import refuses sends in words. Harness change by Fable: `M10.import-session` now takes the verdict of `Q3.real.R20` (a new `alias` check kind), because a row of an earlier milestone otherwise carries that milestone's old verdict. |
 | **Q4** | Opus worker (3 commits on `phase3/lane-b`, `5c8c114`..`d115122`; core modules, hub, picker, todo views, 6 scenes, 11 driven tests) | ACCEPTED as delivered, pending integration after Q3. Read: `hub/library2.rs`, the merge guard in `Hub::merge`, the Review page changes, the verify rows; looked at the picker and refused-merge scenes in light and dark. Checked specifically: the guard is in the hub's merge path before anything touches git and names every blocker; todos and prompts are on disk before the UI hears; a suggested todo exists only after Accept. |
 | **Q5** | Opus worker (2 commits on `phase3/lane-b`, `9184b15`, `0e7b475`; icon set and drawing, picker, notification seam, 3 scenes, tests) | ACCEPTED as delivered, pending integration after Q4. Read: the hub and bridge diffs, `deferred.json`; looked at the picker and sidebar scenes in light and dark (icons sit in the kit's own leading slot, row heights unchanged, every row state still reads). Checked specifically: the hub validates the icon id, nothing raises the macOS prompt from a test or a headless run, the notification policy test is untouched, a park is its own kind with "parked" wording. |
 
@@ -227,6 +227,36 @@ None of these block the ladder; each names what was done in the meantime.
 23. **The removal of an archived attempt's worktree is forced** (`git worktree remove
     --force`), the only forced git operation in Loom, and only after the verified checkpoint
     above. `git.rs` says so at the top.
+24. **pi sessions import the same way as claude's.** pi 1.7.0 keeps a session store and
+    resumes a session by its record file (`pi --mode rpc --session <file>`), proved against the
+    real CLI. The read-only kind exists for either provider when a session's folder no longer
+    exists; its row says "Read-only: its folder no longer exists" and its thread offers
+    "Continue as new thread" (a fresh thread on the project's thread provider, briefed with a
+    handoff packet built from the imported transcript).
+25. **Which sessions the list shows.** Sessions whose folder is the project repository's main
+    checkout, a subfolder of it, or one of its linked worktrees; sessions already bound to a
+    Loom thread are left out. "Last active" is when the CLI last wrote the record.
+26. **Loom's thread brief is appended when an imported session is resumed** (as a system-prompt
+    addition for that process, not stored in the session), so the thread ends its turns with
+    Loom's report like any other. The session is never renamed. It resumes on the project's
+    thread model and effort, not necessarily the model it was started on.
+27. **An imported thread works in a folder Loom did not create**, so it gets chat checkpoints
+    only: no file snapshots, no file revert, and deleting the project never removes that
+    folder. The thread says so in place. A session in a linked worktree on its own branch can
+    be reviewed and merged through the usual guarded merge.
+28. **A long session shows its last 200 items** in Loom, with a line saying how many earlier
+    ones remain in the CLI's own record.
+29. **Cost of an imported session.** Loom's first usage row starts from the cost the CLI's
+    record already holds, so earlier spend is never booked to Loom. (claude 2.1.326 keeps
+    counting across a resume; this was measured, not assumed.)
+30. **Spend note.** The real checks in this phase ran on haiku at low effort with the $0.25
+    cap, as the brief requires, with one exception: while establishing how a resumed claude
+    session reports cost, the Q3 worker ran the real `claude` directly from a shell rather than
+    through `loomctl`, which loaded your full user configuration; two turns cost about $0.82
+    in total and `--max-budget-usd 0.25` did not stop them. Nothing else exceeded the cap. The
+    probe and real-check sessions the CLIs themselves created remain in `~/.claude/projects`
+    and `~/.pi/agent/sessions` under scratch-path names (`q3-probe`, `smoke-real-r20`,
+    `smoke-real-r21`); Loom never deletes from those stores, so they were left for you.
 
 ## On first launch (things only Derek can do)
 

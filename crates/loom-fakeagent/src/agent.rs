@@ -77,6 +77,10 @@ struct Agent {
     structured_output: Option<Value>,
     usage_override: Option<Value>,
     exit_code: i32,
+    /// The session's record in a claude-format store (`CLAUDE_CONFIG_DIR` set), appended per turn.
+    record: Option<(std::path::PathBuf, String, String)>,
+    /// The user message of the turn in flight (for the record).
+    current: String,
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -107,7 +111,21 @@ pub fn run(args: &[String]) -> i32 {
     log.set("resume", json!(resume.is_some()));
 
     let out = Out::new(session_id.clone(), model_name(arg_value(args, "--model")), permission_mode, tools);
-    let state = SessionState::load(&session_id);
+    let mut state = SessionState::load(&session_id);
+    // A session store named with CLAUDE_CONFIG_DIR (never the real ~/.claude): the record is
+    // appended per turn, and a `--resume` of a session this fake never ran continues the record
+    // it finds there (its message count and cumulative cost), as the real CLI does.
+    let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+    let record = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty() && bidirectional).map(|root| (loom_fakeagent::native::claude_path(std::path::Path::new(&root), &cwd, &session_id), session_id.clone(), cwd.clone()));
+    if let (Some((path, _, _)), Some(_), false) = (&record, resume, state.existed) {
+        if let Some(r) = loom_fakeagent::native::read_claude(path) {
+            state.turns = r.user_messages;
+            state.cost = r.cost;
+            state.existed = true;
+            state.save();
+            log.set("resumed_from_record", json!(path.display().to_string()));
+        }
+    }
 
     // Same failures as the real CLI (captured from 2.1.326).
     if resume.is_some() && !state.existed {
@@ -171,6 +189,8 @@ pub fn run(args: &[String]) -> i32 {
         structured_output: None,
         usage_override: None,
         exit_code: 0,
+        record,
+        current: String::new(),
     };
     agent.main_loop();
     // The real CLI exits 1 after a turn was interrupted.
@@ -268,6 +288,7 @@ impl Agent {
     }
 
     fn turn(&mut self, text: String) {
+        self.current = text.clone();
         self.state.turns += 1;
         self.state.save();
         self.in_turn = true;
@@ -606,6 +627,10 @@ impl Agent {
                 ResultLine { is_error: true, result: Some(text), terminal_reason: "blocking_limit", stop_reason: None, api_error_status: Some(429), ..base }
             }
         };
+        if let Some((path, id, cwd)) = &self.record {
+            let reply = line.result.clone().unwrap_or_default();
+            loom_fakeagent::native::claude_turn(path, id, cwd, loom_fakeagent::native::now(), &self.current, &reply, self.state.cost);
+        }
         self.out.result(line);
     }
 }

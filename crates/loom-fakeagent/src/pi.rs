@@ -43,6 +43,12 @@ struct Pi {
     eof: bool,
     abort: bool,
     exit_code: i32,
+    /// The session's record file (`--session <file>`, or a new file in a store named with
+    /// `PI_CODING_AGENT_DIR`), appended per turn like the real CLI's.
+    record: Option<std::path::PathBuf>,
+    current: String,
+    reply: String,
+    cost_before: f64,
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -56,18 +62,42 @@ pub fn run(args: &[String]) -> i32 {
     };
     let rpc = arg_value(args, "--mode") == Some("rpc");
     let role = std::env::var("LOOM_ROLE").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| if rpc { "thread" } else { "coordinator" }.to_string());
-    let session_id = arg_value(args, "--session-id").map(str::to_owned).unwrap_or_else(|| format!("pi-fake-{:06}", log.n.max(1)));
+    // `--session <file>` opens that record and continues it (verified against pi 1.7.0: same file,
+    // appended; cumulative cost continues). A record this fake never ran is taken as it is.
+    let opened = arg_value(args, "--session").map(std::path::PathBuf::from);
+    let from_record = opened.as_deref().and_then(loom_fakeagent::native::read_pi);
+    if opened.is_some() && from_record.is_none() {
+        eprintln!("Error: session not found or unreadable: {}", opened.as_deref().map(|p| p.display().to_string()).unwrap_or_default());
+        return 1;
+    }
+    let session_id = from_record.as_ref().map(|r| r.id.clone()).or_else(|| arg_value(args, "--session-id").map(str::to_owned)).unwrap_or_else(|| format!("pi-fake-{:06}", log.n.max(1)));
     let model = arg_value(args, "--model").map(|m| m.rsplit('/').next().unwrap_or(m).to_owned()).unwrap_or_else(|| "pi-fake-1".into());
-    let state = SessionState::load(&session_id);
+    let mut state = SessionState::load(&session_id);
+    if let (Some(r), false) = (&from_record, state.existed) {
+        state.turns = r.user_messages;
+        state.cost = r.cost;
+        state.existed = true;
+        state.save();
+        log.set("resumed_from_record", json!(opened.as_deref().map(|p| p.display().to_string())));
+    }
+    let store = std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let record = match (&opened, &store) {
+        (Some(file), _) => Some(file.clone()),
+        (None, Some(root)) if rpc && arg_value(args, "--session-dir").is_none() && !args.iter().any(|a| a == "--no-session") => {
+            let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+            Some(loom_fakeagent::native::new_pi_session(root, &cwd, &session_id))
+        }
+        _ => None,
+    };
     log.set("provider", json!("pi"));
     log.set("role", json!(role));
     log.set("session_id", json!(session_id));
     // `--session-id` opens the existing session or creates it: "resume" is simply "it existed".
     log.set("resume", json!(state.existed));
-    let mut pi = Pi { log, scenario, state, role, session_id, model, rx: None, queue: VecDeque::new(), eof: false, abort: false, exit_code: 0 };
+    let mut pi = Pi { log, scenario, state, role, session_id, model, rx: None, queue: VecDeque::new(), eof: false, abort: false, exit_code: 0, record, current: String::new(), reply: String::new(), cost_before: 0.0 };
 
     if rpc {
-        if !pi.state.existed && arg_value(args, "--session-id").is_some() {
+        if !pi.state.existed && arg_value(args, "--session-id").is_some() && pi.record.is_none() {
             eprintln!("Warning: No project session found with id '{}'; creating a new session with that id.", pi.session_id);
         }
         let (tx, rx) = mpsc::channel();
@@ -122,7 +152,7 @@ impl Pi {
     fn absorb(&mut self, v: Value, in_turn: bool) {
         self.log.push("stdin", v.clone());
         match v["type"].as_str().unwrap_or("") {
-            "get_state" => self.respond(&v, json!({"model": {"id": self.model, "provider": "anthropic", "contextWindow": 200000}, "thinkingLevel": "low", "isStreaming": in_turn, "sessionId": self.session_id, "sessionFile": format!("/fake/{}.jsonl", self.session_id), "messageCount": self.state.turns * 2})),
+            "get_state" => self.respond(&v, json!({"model": {"id": self.model, "provider": "anthropic", "contextWindow": 200000}, "thinkingLevel": "low", "isStreaming": in_turn, "sessionId": self.session_id, "sessionFile": self.record.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| format!("/fake/{}.jsonl", self.session_id)), "messageCount": self.state.turns * 2})),
             "get_session_stats" => self.respond(&v, json!({"sessionId": self.session_id, "tokens": {"input": 100 * self.state.turns, "output": 20 * self.state.turns, "cacheRead": 1000 * self.state.turns, "cacheWrite": 50 * self.state.turns}, "cost": self.state.cost})),
             "prompt" | "steer" | "follow_up" => {
                 let text = v["message"].as_str().unwrap_or("").to_owned();
@@ -210,10 +240,16 @@ impl Pi {
             m["errorMessage"] = json!(e);
         }
         self.state.cost += 0.001;
+        if !text.is_empty() {
+            self.reply = text.to_owned();
+        }
         emit(json!({"type": "message_end", "message": m}));
     }
 
     fn settle(&mut self, aborted: bool) {
+        if let Some(path) = &self.record {
+            loom_fakeagent::native::pi_turn(path, loom_fakeagent::native::now(), &self.current, &std::mem::take(&mut self.reply), self.state.cost - self.cost_before);
+        }
         emit(json!({"type": "turn_end", "message": {"role": "assistant"}, "toolResults": []}));
         emit(json!({"type": "agent_end", "messages": [], "willRetry": false}));
         self.state.save();
@@ -222,6 +258,9 @@ impl Pi {
     }
 
     fn turn(&mut self, text: String) {
+        self.current = text.clone();
+        self.reply.clear();
+        self.cost_before = self.state.cost;
         self.state.turns += 1;
         self.state.save();
         let attempt = bump_attempt(&self.role, &text);

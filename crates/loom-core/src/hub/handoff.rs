@@ -28,6 +28,8 @@ pub(crate) struct HandoffRun {
     /// The one-shot's cancel handle, set from the worker thread as soon as the process exists;
     /// `true` once cancelled (a handle that arrives later is cancelled on arrival).
     pub cancel: Arc<Mutex<(bool, Option<Arc<dyn Cancel>>)>>,
+    /// The packet seeds a fresh thread instead of switching this one (a read-only import, Q3).
+    pub continue_as_new: bool,
 }
 
 /// The app-written message that carries a parked thread's interrupted turn to the new provider.
@@ -88,6 +90,12 @@ impl Hub {
             self.toast(format!("Not handed off. {why}"));
             return;
         }
+        self.launch_handoff(slug, tid, &t, to, false);
+    }
+
+    /// Persist the handoff item, then run the summary one-shot on `to`. With `continue_as_new`
+    /// the packet seeds a fresh thread instead of switching this one (Q3's read-only imports).
+    pub(crate) fn launch_handoff(&mut self, slug: &str, tid: &str, t: &ThreadMeta, to: String, continue_as_new: bool) {
         let Some(provider) = self.providers.get(&to).cloned() else { return };
         let from = t.provider.clone();
         // 1. Persist first: the event is in the thread before anything runs.
@@ -95,6 +103,9 @@ impl Hub {
             i.status = "preparing".into();
             i.id = from.clone();
             i.tool = to.clone();
+            if continue_as_new {
+                i.detail = "new thread".into();
+            }
         });
         // 2. One stripped one-shot on the receiving provider writes the summary.
         let dir = self.store.thread_dir(slug, tid);
@@ -122,7 +133,7 @@ impl Hub {
         };
         let cancel: Arc<Mutex<(bool, Option<Arc<dyn Cancel>>)>> = Arc::new(Mutex::new((false, None)));
         if let Some(p) = self.projects.get_mut(slug) {
-            p.handoffs.insert(tid.to_owned(), HandoffRun { n, from: from.clone(), to: to.clone(), model, cancel: cancel.clone() });
+            p.handoffs.insert(tid.to_owned(), HandoffRun { n, from: from.clone(), to: to.clone(), model, cancel: cancel.clone(), continue_as_new });
         }
         self.emit(UiEvent::ThreadNote { slug: slug.to_owned(), tid: tid.to_owned(), text: format!("preparing the handoff to {to}") });
         let tx = self.tx.clone();
@@ -201,6 +212,11 @@ impl Hub {
         let file = format!("{k:03}.md");
         if let Err(e) = store::write_atomic(&dir.join(&file), packet.as_bytes()) {
             self.handoff_failed(slug, tid, n, &format!("the packet could not be saved ({e})"));
+            return;
+        }
+        if run.continue_as_new {
+            let author = if generated { format!("Summary written by {to} ({}), in one call with no tools.", run.model) } else { format!("No summary could be written ({why_not}); the packet's summary was assembled from the imported transcript.") };
+            self.finish_continue_import(slug, tid, n, &packet, &to, &author);
             return;
         }
         // The pending turn of a parked thread: the last request the parked provider took.

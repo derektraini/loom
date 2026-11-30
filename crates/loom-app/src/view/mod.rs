@@ -3,6 +3,7 @@
 pub mod context;
 pub mod conversation;
 pub mod fanout;
+pub mod import;
 pub mod new_project;
 pub mod overview;
 pub mod review;
@@ -33,6 +34,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     launch_mark(s, &k, &mut layer);
     new_project::dialog(s, &k, &mut layer);
     fanout::dialog(s, &k, &mut layer);
+    import::dialog(s, &k, &mut layer);
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

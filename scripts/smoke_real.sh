@@ -35,7 +35,7 @@ PY
     sleep 1
     "$LOOMCTL" smoke r8b
     ;;
-  r10|r14|r17|r18)
+  r10|r14|r17|r18|r20|r21)
     # pi is not on PATH on this Mac; the build installs it repo-local (plan R2). A pi on PATH wins.
     if ! command -v pi >/dev/null 2>&1 && [ -x .tools/pi/node_modules/.bin/pi ]; then
       export LOOM_PI_BIN="$PWD/.tools/pi/node_modules/.bin/pi"
@@ -46,5 +46,5 @@ PY
     "$LOOMCTL" smoke "$1"
     ;;
   *)
-    echo "usage: scripts/smoke_real.sh r1..r19"; exit 2 ;;
+    echo "usage: scripts/smoke_real.sh r1..r21"; exit 2 ;;
 esac

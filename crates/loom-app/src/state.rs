@@ -180,6 +180,8 @@ pub struct ProjectView {
     pub running: usize,
     /// Compare data per group.
     pub candidates: HashMap<String, Vec<loom_core::fanout::Candidate>>,
+    /// The CLI sessions this project can import (Q3), as the hub last listed them.
+    pub imports: crate::view::import::ImportList,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -282,6 +284,10 @@ pub struct UiState {
     pub fanout_dialog: FanoutDialog,
     pub compare: Option<String>,
     pub review_return: Option<Screen>,
+    /// The Import session list is open.
+    pub import_open: bool,
+    /// A session being imported from the list: its thread opens when it exists.
+    pub import_pending: Option<String>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -354,6 +360,8 @@ impl UiState {
             fanout_dialog: FanoutDialog::default(),
             compare: None,
             review_return: None,
+            import_open: false,
+            import_pending: None,
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -792,6 +800,7 @@ impl UiState {
             UiEvent::Compare { slug, group, candidates } => {
                 self.views.entry(slug).or_default().candidates.insert(group, candidates);
             }
+            UiEvent::Imports { slug, rows, loading } => crate::view::import::on_imports(self, slug, rows, loading),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

@@ -37,4 +37,7 @@ impl Provider for WithEnv {
         spec.env.extend(self.env.iter().cloned());
         self.inner.open(&spec, sink)
     }
+    fn session_store(&self) -> Option<crate::sessions::SessionStore> {
+        self.inner.session_store()
+    }
 }
