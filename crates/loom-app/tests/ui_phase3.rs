@@ -60,7 +60,7 @@ fn a_thread_continues_on_pi_from_its_menu_and_the_switch_is_an_event_in_the_thre
     pump_until(&mut rt, 10.0, "the handoff card", |rt| handoff_key(rt).is_some_and(|k| text_under(rt, &k).contains("Handed off from claude to pi")));
     let key = handoff_key(&rt).unwrap();
     assert!(text_under(&rt, &key).contains("Summary written by pi"), "{}", text_under(&rt, &key));
-    pump_until(&mut rt, 5.0, "the trail", |rt| text_under(rt, "thread-trail") == "claude, then pi");
+    pump_until(&mut rt, 5.0, "the trail", |rt| text_under(rt, "thread-trail") == "Ran on claude, then pi");
     assert!(text_under(&rt, "thread-unattended").contains("pi"));
     // The packet is one click away, as Markdown.
     assert!(!has(&rt, &format!("{key}:packet")));

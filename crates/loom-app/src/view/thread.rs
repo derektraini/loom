@@ -94,12 +94,6 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         _ => "research".to_owned(),
     };
     let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
-    let trail = t.provider_trail();
-    if trail.len() > 1 {
-        // The providers this thread has run on, oldest first.
-        let words = trail.join(", then ");
-        meta = meta.child(theme::faint(k, words.clone()).key("thread-trail").label(format!("Ran on {words}")).nowrap());
-    }
     if t.provider != "claude" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
@@ -120,6 +114,13 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         );
     }
     let mut top = col().w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(head).child(meta);
+    let trail = t.provider_trail();
+    if trail.len() > 1 {
+        // The providers this thread has run on, oldest first. On its own line: the row above is
+        // already full (state, id, model, place, the provider pill, Review).
+        let words = trail.join(", then ");
+        top = top.child(row().w_full().px(14.0).pb(8.0).child(theme::faint(k, format!("Ran on {words}")).key("thread-trail").label(format!("Ran on {words}")).truncate()));
+    }
     // A park has its own, fuller line below; the bare reason would only repeat it.
     if !t.reason.is_empty() && t.limit_park.is_none() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
         top = top.child(row().w_full().px(14.0).pb(8.0).child(text(t.reason.clone()).key("thread-reason").font(k.ty.small).color(if t.state == ThreadState::WaitingOnYou { k.c.warning.icon } else { k.c.text_muted }).wrap()));

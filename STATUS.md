@@ -135,11 +135,11 @@ managed worktree in the place the Mac's conventions give for those.
 
 | Milestone | Implemented by | Review verdict (Fable) |
 |---|---|---|
-| Q1 | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED as delivered, no fixes sent back. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
-| Q2 | Opus worker | pending |
-| Q3 | Opus worker | pending |
-| Q4 | Opus worker | pending |
-| Q5 | Opus worker | pending |
+| **Q1** | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED. One fix made by Fable directly rather than sent back (small, and the lane was waiting): the provider trail shared the header row with the id, model and place and squeezed them to "t…"; it now sits on its own line ("Ran on claude, then pi"), with the test's expected text updated to match. Found when reviewing the scene renders for the visual rubric (`M9.visual`), which Fable also recorded for the five new scenes. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
+| **Q2** | Opus worker | pending |
+| **Q3** | Opus worker | pending |
+| **Q4** | Opus worker (3 commits on `phase3/lane-b`, `5c8c114`..`d115122`; core modules, hub, picker, todo views, 6 scenes, 11 driven tests) | ACCEPTED as delivered, pending integration after Q3. Read: `hub/library2.rs`, the merge guard in `Hub::merge`, the Review page changes, the verify rows; looked at the picker and refused-merge scenes in light and dark. Checked specifically: the guard is in the hub's merge path before anything touches git and names every blocker; todos and prompts are on disk before the UI hears; a suggested todo exists only after Accept. |
+| **Q5** | Opus worker | pending |
 
 ### Phase 3: decisions for Derek
 
