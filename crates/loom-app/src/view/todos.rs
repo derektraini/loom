@@ -81,8 +81,6 @@ fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool) -> El {
                 .press_scale(theme::motion::PRESS_SCALE)
                 .key(format!("{prefix}:{id}:delete")),
         );
-    } else if t.blocks_merge {
-        r = r.child(theme::pill(k, "Blocks merge", k.c.warning.icon));
     }
     r
 }
@@ -108,7 +106,8 @@ pub fn section(s: &UiState, k: &Kit, v: &ProjectView) -> El {
         .role("group")
         .label("Todos")
         .child(row().w_full().center_y().gap(8.0).child(text("Todos").font(k.ty.ui_medium).color(k.c.text_base)).child(theme::faint(k, todos::count_text(&v.todos)).key("todos-count")).child(spacer()))
-        .child(row().w_full().gap(8.0).center_y().child(col().grow(1.0).shrink().child(input)).child(blocks).child(add_btn));
+        .child(input)
+        .child(row().w_full().gap(8.0).center_y().child(blocks).child(spacer()).child(add_btn));
     if v.todos.is_empty() {
         c = c.child(theme::faint(k, "Todos flagged \"blocks merge\" hold the merge until they are checked off. Make one from a diff comment on the Review page too.").wrap().key("todos-empty"));
     } else {

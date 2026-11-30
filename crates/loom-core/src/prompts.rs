@@ -76,7 +76,8 @@ pub fn score_word(word: &str, text: &str) -> Option<i32> {
                 j += 1;
             }
         }
-        if j == needle.len() {
+        // Too spread out to be what was meant ("test" is not in "the user's point").
+        if j == needle.len() && prev.is_some_and(|p| p - start < 3 * needle.len() + 3) {
             // Earlier matches rank a little higher; a match inside a long body counts less.
             score -= (start as i32 / 8).min(10);
             best = Some(best.map_or(score, |b: i32| b.max(score)));
@@ -119,13 +120,15 @@ mod tests {
         assert!(score_word("REV", "review").is_some());
         assert!(score_word("wvr", "Review").is_none(), "order matters");
         assert!(score_word("xyz", "Review").is_none());
+        assert!(score_word("rtt", "review the tests").is_some(), "initials across words");
+        assert!(score_word("test", "from the user's point of view").is_none(), "too spread out");
         assert_eq!(score_word("", "anything"), Some(0));
     }
 
     #[test]
     fn contiguous_and_word_start_matches_score_higher() {
         let run = score_word("test", "Write tests").unwrap();
-        let scattered = score_word("test", "the elegant system").unwrap();
+        let scattered = score_word("test", "the estate").unwrap();
         assert!(run > scattered, "{run} vs {scattered}");
         let start = score_word("t", "the tests").unwrap();
         let middle = score_word("e", "the tests").unwrap();

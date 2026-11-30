@@ -365,8 +365,8 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .w(460.0)
         .max_h(420.0)
         .radius(k.radius.lg)
-        .fill(k.c.surface_float)
-        .border(1.0, k.c.border_base)
+        .fill(k.c.layer_01)
+        .border(1.0, k.alpha(k.c.std_border, 0.5))
         .clip_rounded(k.radius.lg)
         .role("dialog")
         .label("Prompt library")
@@ -375,7 +375,7 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .child(head)
         .child(col().w_full().shrink().min_h(0.0).scroll(ScrollSpec::default()).child(body))
         .child(foot);
-    let panel = k.elevate(panel, &k.elevation.floating);
+    let panel = k.elevate(panel, &k.elevation.md);
     // Keyboard-opened: no entrance at all. Button-opened: the popover token.
     layer.push(if p.instant { panel } else { theme::motion::appear(panel, theme::motion::POPOVER) });
 }
