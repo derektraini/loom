@@ -94,6 +94,61 @@ None of these blocked the ladder; each names what I did in the meantime.
 10. **Found and fixed, worth knowing about: a thread could hang at "queued" forever.** A race between two process spawns (phase 1 code; REPORT.md, "What phase 2 found in phase 1's code", item 1) showed up as a real check that stalled in three full verify runs. It is fixed on this branch only. If you keep using the m10 build from `main` in the meantime, a new thread that sits at "Waiting for a free worker slot" with free slots is this bug: quit and reopen Loom.
 11. **Still not provable here:** a real usage-limit stop (`M7.limit-real`, `P2.limit-real`, BLOCKED by design), and a delivered desktop notification (`M9.notify-delivery`, DEFERRED: the permission prompt is yours).
 
+## Phase 3: Tier 2 (branch `phase3/tier2`)
+
+The five Tier 2 items, as a ladder Q1-Q5 on top of phase 2. Worktree:
+`~/Developer/Worktrees/loom/phase3-tier2`. Evidence is in `evidence/q<N>/`. The design every
+milestone is built to is [docs/design/PHASE3-tier2.md](docs/design/PHASE3-tier2.md). Merging this
+branch into `main` is Derek's call; nothing here touches `main`.
+
+| Milestone | State | Evidence | Notes |
+|---|---|---|---|
+| Q1 Same-thread provider handoff | IN PROGRESS | | |
+| Q2 Fan-out compare | PENDING | | |
+| Q3 Session import | PENDING | | |
+| Q4 Prompt library + merge-blocking todos | IN PROGRESS | | |
+| Q5 Project icons + notification path | PENDING | | |
+
+### Phase 3: who built what (orchestration split)
+
+Derek's instruction, 2026-11-29, mid-run: Fable is orchestrator, architect and reviewer; each
+milestone is implemented by an Opus worker thread (`claude-opus-5-5` on the claudeAgent
+instance), briefed from the design document, at most three at once. Fable keeps the ladder, the
+review of every worker's diff and verify output, integration onto `phase3/tier2`, the tags, the
+verify harness, this file and the report.
+
+Written by Fable directly, before the split and as scaffolding for it (commit "Phase 3
+groundwork"): the design document; the model fields every milestone shares (`ThreadMeta`
+segments / seed packet / fan-out / archived / work time / imported, `Checkpoint.provider`); the
+handoff packet as pure text assembly with its unit tests (`crates/loom-core/src/handoff.rs`);
+the three coordinator proposal actions (parsing, schema and prompt text, with stub executors);
+the phase-3 verify harness (`scripts/verify.sh q<N>`, `scripts/phase3.sh`, the phase-3
+scorecard block); per-worktree build folders (`scripts/env.sh`, `.loom-target`); and the lane
+anchors in shared files.
+
+Two lanes, so two workers can build at once without sharing a checkout or a build folder:
+lane A (Q1, Q2, Q3, in that order) in this worktree; lane B (Q4, Q5) in
+`~/Developer/Worktrees/loom/phase3-lane-b` on branch `phase3/lane-b`, merged here by Fable after
+Q3, one milestone at a time, so the tags read q1 to q5 in order. T3 Code could not prepare the
+second checkout itself (this thread's workspace is not the loom repository), so it is a manually
+managed worktree in the place the Mac's conventions give for those.
+
+| Milestone | Implemented by | Review verdict (Fable) |
+|---|---|---|
+| Q1 | Opus worker | pending |
+| Q2 | Opus worker | pending |
+| Q3 | Opus worker | pending |
+| Q4 | Opus worker | pending |
+| Q5 | Opus worker | pending |
+
+### Phase 3: decisions for Derek
+
+None of these block the ladder; each names what was done in the meantime.
+
+1. **Fan-out ceiling.** While a fan-out group is active the total worker ceiling is 4 instead
+   of 2, and only fan-out members may use the extra two slots (the brief's default). Outside a
+   fan-out it stays 2. Say if you want a different number or no exception.
+
 ## On first launch (things only Derek can do)
 
 - macOS will ask whether Loom may access a removable volume the first time it touches a repository or worktree on `/Volumes/Mini-External`. Allow it; Loom waits on that prompt.

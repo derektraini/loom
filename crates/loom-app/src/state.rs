@@ -18,6 +18,9 @@ pub enum Screen {
     Main,
     Settings,
     Review,
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -151,6 +154,9 @@ pub struct ProjectView {
     pub comments: HashMap<String, Vec<loom_core::comments::DiffComment>>,
     /// The last revert that was stopped: the thread and the explanation, shown until the next try.
     pub revert_blocked: Option<(String, String)>,
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 pub struct UiState {
@@ -244,6 +250,9 @@ pub struct UiState {
     pub strip_said: Vec<String>,
     /// The strip's full text as last drawn, elapsed times included.
     pub strip_shown: String,
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 impl UiState {
@@ -309,6 +318,9 @@ impl UiState {
             badge: 0,
             strip_said: Vec::new(),
             strip_shown: String::new(),
+            // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+            // ----
+            // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         }
     }
 
@@ -704,6 +716,9 @@ impl UiState {
                 self.views.entry(slug).or_default().comments.insert(tid, items);
                 self.sync_annotations();
             }
+            // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+            // ----
+            // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
             UiEvent::Toast(text) => self.toast(text),
             UiEvent::Notify { slug, kind, title, body } => crate::bridge::notify(self, &slug, kind, &title, &body),
             UiEvent::Attention { slug } => {

@@ -3,6 +3,7 @@
 
     scripts/verify.sh m3        # every check of milestones M0..M3
     scripts/verify.sh p2        # everything up to phase-2 milestone P2 (M0..M10, P1, P2)
+    scripts/verify.sh q2        # everything up to phase-3 milestone Q2 (M0..M10, P1..P5, Q1, Q2)
     scripts/verify.sh all
 
 Each check has a feature ID and ends in exactly one of:
@@ -40,6 +41,13 @@ REAL = os.environ.get("LOOM_REAL") == "1"
 
 # Phase-2 milestones continue the ladder after M10.
 P1, P2, P3, P4, P5 = 11, 12, 13, 14, 15
+# Phase-3 milestones follow: Q1..Q5 are 16..20.
+Q1, Q2, Q3, Q4, Q5 = 16, 17, 18, 19, 20
+
+
+def tag_of(ms):
+    """The evidence folder / git tag of a milestone number."""
+    return f"q{ms - 15}" if ms > 15 else f"p{ms - 10}" if ms > 10 else f"m{ms}"
 
 # (id, milestone, feature, title, kind, arg)
 #   kind "cmd":   shell command, PASS on exit 0
@@ -232,6 +240,14 @@ CHECKS = [
     ("P5.windowed", P5, "T5", "Windowed screenshot of diff comments is in evidence/phase2/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase2/windowed/diff-comments.png"),
     ("P5.real.R16", P5, "T5", "REAL: a comment on a diff line, sent to a real claude thread as one batch, is addressed in its worktree; the comment stays, marked sent", "real", "r16"),
     ("P1.real.R11", P1, "T1", "REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends", "real", "r11"),
+
+    # ---- Phase 3 (Tier 2). Milestones Q1..Q5 are numbered 16..20 here. Features U1..U5. ----
+    # Each milestone's checks go directly above its own "end" line (keeps parallel work mergeable).
+    # ---- Q1 same-thread provider handoff (U1): end ----
+    # ---- Q2 fan-out compare (U2): end ----
+    # ---- Q3 session import (U3): end ----
+    # ---- Q4 prompt library + merge-blocking todos (U4): end ----
+    # ---- Q5 project icons + notification path (U5): end ----
 ]
 
 # Keys each scene must contain (flat, stable; see docs/keys.md).
@@ -263,6 +279,12 @@ SCENE_KEYS = {
     "review-comments": ["review-comments-count", "review-send-comments", "comment:1", "comment:1:resolve", "comment:1:delete", "comment:2", "review-adrift", "comment:3", "comment-draft", "comment-draft-input", "comment-draft-save", "comment-draft-cancel"],
     "thread-parked": ["thread-park", "thread-continue", "thread-state", "strip-chip:t-0002"],
     "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
+    # ---- Phase 3: each milestone's scenes go directly above its own "end" line. ----
+    # ---- Q1 scenes: end ----
+    # ---- Q2 scenes: end ----
+    # ---- Q3 scenes: end ----
+    # ---- Q4 scenes: end ----
+    # ---- Q5 scenes: end ----
 }
 
 
@@ -376,8 +398,8 @@ def real_check(cid, log):
 
 def main():
     want = (sys.argv[1] if len(sys.argv) > 1 else "all").lower()
-    upto = 99 if want == "all" else (10 + int(want[1:]) if want.startswith("p") else int(want.lstrip("m")))
-    label = want if want == "all" or want.startswith("p") else f"m{upto}"
+    upto = 99 if want == "all" else (15 + int(want[1:]) if want.startswith("q") else 10 + int(want[1:]) if want.startswith("p") else int(want.lstrip("m")))
+    label = want if want == "all" or want[0] in "pq" else f"m{upto}"
     outdir = ROOT / "evidence" / label
     logs = outdir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -405,7 +427,7 @@ def main():
         elif kind in ("real", "realcmd") and ms < upto and want != "all":
             # Real-CLI checks spend plan usage: a milestone run executes only its own and carries
             # earlier milestones' verdicts forward from their evidence. `all` reruns every one.
-            tag = f"p{ms - 10}" if ms > 10 else f"m{ms}"
+            tag = tag_of(ms)
             prev = ROOT / "evidence" / tag / "verify.json"
             r = json.loads(prev.read_text())["results"].get(cid) if prev.exists() else None
             status, detail = (r["status"], r["detail"] if r["detail"].startswith("carried from") else f"carried from the {tag} run: {r['detail']}") if r else ("DEFERRED", f"no {tag} evidence to carry")

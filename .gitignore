@@ -2,3 +2,4 @@
 .tools/
 *.log
 .DS_Store
+.loom-target

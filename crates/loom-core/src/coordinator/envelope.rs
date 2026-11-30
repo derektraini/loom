@@ -71,6 +71,35 @@ pub enum Action {
         key: String,
         value: Value,
     },
+    /// Propose that a thread continue on the other provider (Q1). Only ever a card the user
+    /// accepts: a handoff never happens unasked.
+    SuggestHandoff {
+        thread: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Propose a fan-out: several attempts at one task, compared side by side (Q2). Only ever a
+    /// card the user starts.
+    SuggestFanout {
+        title: String,
+        prompt: String,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        count: Option<u8>,
+    },
+    /// Propose todos for the project's list (Q4). They exist only once the user accepts them.
+    SuggestTodos {
+        todos: Vec<SuggestedTodo>,
+    },
+}
+
+/// One todo the coordinator proposes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SuggestedTodo {
+    pub text: String,
+    #[serde(default)]
+    pub blocks_merge: bool,
 }
 
 impl Action {
@@ -87,6 +116,9 @@ impl Action {
             Action::ProposeInstructions { .. } => "propose_instructions",
             Action::Schedule { .. } => "schedule",
             Action::SetSetting { .. } => "set_setting",
+            Action::SuggestHandoff { .. } => "suggest_handoff",
+            Action::SuggestFanout { .. } => "suggest_fanout",
+            Action::SuggestTodos { .. } => "suggest_todos",
         }
     }
 }
@@ -111,7 +143,7 @@ pub const SCHEMA: &str = r#"{
       "items": {
         "type": "object",
         "properties": {
-          "type": {"type": "string", "enum": ["start_thread","send_to_thread","suggest_threads","remember","forget","set_thread_state","stop_thread","read_thread","propose_instructions","schedule","set_setting"]},
+          "type": {"type": "string", "enum": ["start_thread","send_to_thread","suggest_threads","remember","forget","set_thread_state","stop_thread","read_thread","propose_instructions","schedule","set_setting","suggest_handoff","suggest_fanout","suggest_todos"]},
           "title": {"type": "string"},
           "prompt": {"type": "string"},
           "repo": {"type": ["string","null"]},
@@ -129,6 +161,8 @@ pub const SCHEMA: &str = r#"{
           "state": {"type": "string"},
           "reason": {"type": ["string","null"]},
           "cron": {"type": "string"},
+          "count": {"type": ["integer","null"]},
+          "todos": {"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}, "blocks_merge": {"type": "boolean"}}, "required": ["text"]}},
           "key": {"type": "string"},
           "value": {}
         },
@@ -244,7 +278,22 @@ mod tests {
     fn the_schema_is_valid_json_and_names_every_action() {
         let v: Value = serde_json::from_str(SCHEMA).unwrap();
         let names = v["properties"]["actions"]["items"]["properties"]["type"]["enum"].as_array().unwrap();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 14);
+    }
+
+    #[test]
+    fn the_phase_3_proposals_parse() {
+        let e = parse(&json!({"say": "", "actions": [
+            {"type": "suggest_handoff", "thread": "t-0002", "reason": "parked on the usage limit"},
+            {"type": "suggest_fanout", "title": "Speed up the parser", "prompt": "Make it faster.", "repo": "demo", "count": 3},
+            {"type": "suggest_todos", "todos": [{"text": "Add a regression test", "blocks_merge": true}, {"text": "Update the changelog"}]}
+        ]})).unwrap();
+        assert!(e.notes.is_empty(), "{:?}", e.notes);
+        assert_eq!(e.actions.iter().map(Action::type_name).collect::<Vec<_>>(), ["suggest_handoff", "suggest_fanout", "suggest_todos"]);
+        match &e.actions[2] {
+            Action::SuggestTodos { todos } => assert_eq!((todos.len(), todos[0].blocks_merge, todos[1].blocks_merge), (2, true, false)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -203,6 +203,12 @@ impl Hub {
             limit_park: None,
             reseed: false,
             checkpoint_tree: None,
+            segments: Vec::new(),
+            seed_packet: None,
+            fanout: None,
+            archived: false,
+            work_secs: 0,
+            imported: None,
         };
         let _ = std::fs::create_dir_all(dir.join("outbox"));
         let _ = std::fs::create_dir_all(dir.join("reports"));

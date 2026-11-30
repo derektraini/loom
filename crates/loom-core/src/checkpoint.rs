@@ -53,6 +53,9 @@ pub struct Checkpoint {
     pub state: ThreadState,
     #[serde(default)]
     pub reason: String,
+    /// The provider that session belongs to (empty in rows written before provider handoff).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
 }
 
 /// What a revert puts back.

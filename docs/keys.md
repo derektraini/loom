@@ -28,3 +28,7 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 | Diff comments (Review) | `review-comments`, `review-comments-count`, `review-send-comments`, `review-adrift`, `comment:<id>`, `comment:<id>:resolve`, `comment:<id>:delete`, `comment-draft`, `comment-draft-input`, `comment-draft-save`, `comment-draft-cancel`; the diff's own "+" is `…/<line>/gutter/plus` |
 | Moments | `launch` (the launch letter-mark), `conv-welcome-name`, `conv-welcome-veil`, `empty-art`, `thread-working` |
 | Dialogs | `confirm-cancel`, `confirm-delete`, `confirm-replace`, `confirm-worktrees`, `toast:<id>` |
+
+<!-- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line -->
+
+<!-- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line -->

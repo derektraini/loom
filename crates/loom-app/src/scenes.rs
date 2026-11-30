@@ -40,6 +40,9 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("thread-checkpoints", thread_checkpoints),
     // The Review page with comments on diff lines: open, resolved, sent, and one being written.
     ("review-comments", review_comments),
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -110,6 +113,12 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
         limit_park: None,
         reseed: false,
         checkpoint_tree: None,
+        segments: Vec::new(),
+        seed_packet: None,
+        fanout: None,
+        archived: false,
+        work_secs: 0,
+        imported: None,
     }
 }
 
@@ -312,6 +321,7 @@ fn thread_checkpoints(s: &mut UiState) {
         cost_checkpoint_usd: 0.0,
         state: ThreadState::ReadyForReview,
         reason: String::new(),
+        provider: String::new(),
     };
     let v = s.view_mut().unwrap();
     v.checkpoints.insert(
@@ -391,9 +401,9 @@ fn suggestions(s: &mut UiState) {
     let mut sug = conv(3, "suggestions", "");
     sug.status = "open".into();
     sug.items = vec![
-        Suggestion { title: "Fix flaky checkout total test".into(), prompt: "cart/total.test.ts fails intermittently. Find the cause, fix it and add a regression test.".into(), repo: Some("storefront".into()), kind: None, started: Some("t-0001".into()) },
-        Suggestion { title: "Add Apple Pay button to cart".into(), prompt: "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.".into(), repo: Some("storefront".into()), kind: None, started: None },
-        Suggestion { title: "Summarize last quarter's checkout incidents".into(), prompt: "Read the incident notes in the library and write a one-page summary of causes.".into(), repo: None, kind: Some("research".into()), started: None },
+        Suggestion { title: "Fix flaky checkout total test".into(), prompt: "cart/total.test.ts fails intermittently. Find the cause, fix it and add a regression test.".into(), repo: Some("storefront".into()), kind: None, started: Some("t-0001".into()), ..Suggestion::default() },
+        Suggestion { title: "Add Apple Pay button to cart".into(), prompt: "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.".into(), repo: Some("storefront".into()), kind: None, started: None, ..Suggestion::default() },
+        Suggestion { title: "Summarize last quarter's checkout incidents".into(), prompt: "Read the incident notes in the library and write a one-page summary of causes.".into(), repo: None, kind: Some("research".into()), started: None, ..Suggestion::default() },
     ];
     let mut prop = conv(4, "proposal", "Use pnpm, not npm.\nEvery change needs a test.\nNever touch the legacy `checkout-v1/` folder.\nKeep status updates to two sentences.");
     prop.status = "open".into();

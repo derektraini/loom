@@ -6,6 +6,10 @@ pub mod checkpoint;
 pub mod comments;
 pub mod coordinator;
 pub mod git;
+pub mod handoff;
+// ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+// ----
+// ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 pub mod hub;
 pub mod library;
 pub mod memory;

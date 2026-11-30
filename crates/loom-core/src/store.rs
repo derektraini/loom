@@ -220,6 +220,9 @@ impl Store {
     pub fn save_schedules(&self, slug: &str, s: &[Schedule]) -> Result<()> {
         write_json(&self.project_dir(slug).join("schedules.json"), &s)
     }
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 #[cfg(test)]

@@ -50,6 +50,9 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Review && s.review.is_some() && s.diff.key(ev, tx) {
         return true;
     }
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     // Escape closes a comment being written before it leaves the page.
     if matches!(ev.key, rune::Key::Escape) && s.screen == Screen::Review && s.comment_draft.is_some() {
         s.cancel_comment();

@@ -267,6 +267,81 @@ pub struct ThreadMeta {
     /// the last revert restored. A different tree means something changed outside the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_tree: Option<String>,
+    /// The providers this thread has run on, oldest first. The provider is a property of a
+    /// segment, not of the thread: `provider` / `native_session_id` above are the current
+    /// segment's. Empty for a thread that has only ever had one (see [`ThreadMeta::provider_trail`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<Segment>,
+    /// A handoff packet (a file name under the thread's `handoffs/`) that the next message
+    /// delivered to the provider must carry, because the session it goes to is new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_packet: Option<String>,
+    /// The fan-out group this thread is a candidate of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fanout: Option<String>,
+    /// A fan-out candidate that was not picked: its worktree is removed, its branch, transcript
+    /// and checkpoints are kept, and it can be reopened as a normal thread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    /// Seconds this thread has spent in turns (summed over ended turns).
+    #[serde(default)]
+    pub work_secs: i64,
+    /// Set for a thread imported from a CLI's own session store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One stretch of a thread on one provider session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub provider: String,
+    pub native_session_id: String,
+    /// Unix seconds the segment began, and the thread's completed turns at that point.
+    pub since: i64,
+    #[serde(default)]
+    pub since_turn: u32,
+    /// The transcript item that opens the segment (the handoff event), 0 for the first segment.
+    #[serde(default)]
+    pub since_n: u64,
+}
+
+/// Where an imported thread came from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Imported {
+    pub provider: String,
+    /// The CLI's own session id and the record it was read from.
+    pub session_id: String,
+    pub source: String,
+    pub at: i64,
+    /// Transcript items copied from the CLI's record (everything after them was run by Loom).
+    #[serde(default)]
+    pub items: u64,
+    /// The CLI session cannot be resumed (the reason is in `note`): the transcript is shown
+    /// read-only and "Continue as new thread" seeds a fresh thread from it.
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The session's record file, when the CLI resumes by file rather than by id (pi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_file: Option<String>,
+}
+
+impl ThreadMeta {
+    /// Every provider this thread has run on, in order, without repeats in a row.
+    pub fn provider_trail(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in self.segments.iter().map(|s| s.provider.clone()).chain([self.provider.clone()]) {
+            if out.last() != Some(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
 }
 
 /// A thread parked on its plan's usage limit. The turn that hit the limit is kept in the
@@ -290,7 +365,8 @@ pub struct LimitPark {
 pub struct ConvEntry {
     pub n: u64,
     pub ts: i64,
-    /// `user`, `coordinator`, `thread_card`, `suggestions`, `proposal`, `system`, `route_choice`.
+    /// `user`, `coordinator`, `thread_card`, `suggestions`, `proposal`, `system`, `route_choice`,
+    /// `handoff_suggestion`, `fanout_suggestion`, `todo_suggestions`, `fanout_card`.
     pub kind: String,
     #[serde(default)]
     pub text: String,
@@ -317,6 +393,12 @@ pub struct Suggestion {
     /// Set once started: the thread id it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<String>,
+    /// For a fan-out proposal: how many attempts (2 to 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    /// For a suggested todo: it would block the merge until checked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blocks_merge: bool,
 }
 
 /// One row of a thread's `transcript.jsonl`: the UI's source of truth for a thread view.
@@ -324,7 +406,7 @@ pub struct Suggestion {
 pub struct TranscriptItem {
     pub n: u64,
     pub ts: i64,
-    /// `user`, `assistant`, `thinking`, `tool`, `permission`, `system`, `report`.
+    /// `user`, `assistant`, `thinking`, `tool`, `permission`, `system`, `report`, `handoff`.
     pub kind: String,
     #[serde(default)]
     pub text: String,
@@ -496,6 +578,9 @@ impl Default for Config {
     }
 }
 
+// ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+// ----
+// ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 /// Short, filesystem-safe slug.
 pub fn slugify(s: &str, max: usize) -> String {
     let mut out = String::new();

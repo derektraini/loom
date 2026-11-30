@@ -97,6 +97,7 @@ impl Hub {
             cost_checkpoint_usd: t.cost_checkpoint_usd,
             state: t.state,
             reason: t.reason.clone(),
+            provider: t.provider.clone(),
         };
         if let Err(e) = store::append_jsonl(&self.checkpoints_path(slug, tid), &cp) {
             self.toast(format!("Could not record the checkpoint of {tid}: {e}"));

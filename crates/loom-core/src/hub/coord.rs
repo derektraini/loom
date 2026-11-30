@@ -444,7 +444,7 @@ impl Hub {
                     None
                 };
                 if let Some(why) = downgrade {
-                    let item = Suggestion { title: title.clone(), prompt: prompt.clone(), repo: repo.clone(), kind: kind.clone(), started: None };
+                    let item = Suggestion { title: title.clone(), prompt: prompt.clone(), repo: repo.clone(), kind: kind.clone(), started: None, ..Suggestion::default() };
                     self.conv_push(slug, "suggestions", why.to_owned(), |e| {
                         e.items = vec![item];
                         e.status = "open".into();
@@ -578,6 +578,19 @@ impl Hub {
                     }
                     None => format!("unsupported setting {key}"),
                 }
+            }
+            // Phase 3 proposals. Each only ever shows a card; nothing here starts work.
+            Action::SuggestHandoff { .. } => {
+                self.note(slug, "The coordinator proposed a provider handoff, which this build cannot show yet.");
+                "not available in this build".into()
+            }
+            Action::SuggestFanout { .. } => {
+                self.note(slug, "The coordinator proposed a fan-out, which this build cannot show yet.");
+                "not available in this build".into()
+            }
+            Action::SuggestTodos { .. } => {
+                self.note(slug, "The coordinator proposed todos, which this build cannot show yet.");
+                "not available in this build".into()
             }
         }
     }

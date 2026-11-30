@@ -14,6 +14,9 @@ mod checkpoints;
 mod comments;
 mod coord;
 mod maint;
+// ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+// ----
+// ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 mod threads;
 
 use crate::coordinator::prompt::Event;
@@ -138,6 +141,9 @@ pub enum Command {
     ToggleSchedule { slug: String, id: String },
     DeleteSchedule { slug: String, id: String },
     RunSchedule { slug: String, id: String },
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     /// Remember window layout and the open project for the next launch.
     SaveUi(UiPrefs),
     Shutdown,
@@ -194,6 +200,9 @@ pub enum UiEvent {
     Comments { slug: String, tid: String, items: Vec<crate::comments::DiffComment> },
     /// A revert was stopped before anything changed; `text` is the plain explanation.
     RevertBlocked { slug: String, tid: String, text: String },
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 pub(crate) enum HubMsg {
@@ -206,6 +215,9 @@ pub(crate) enum HubMsg {
     Prepared { slug: String, tid: String, result: Result<Option<(String, String)>, String> },
     Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
     Curated { slug: String, result: Result<TurnEnd, String> },
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     SessionClosed { pgid: i32 },
     Tick,
 }
@@ -390,6 +402,9 @@ pub(crate) struct Proj {
     pub activity_sent: Vec<crate::activity::ThreadActivity>,
     /// User messages queued behind the coordinator's current turn (`coordinator/held.json`).
     pub held: Vec<HeldMessage>,
+    // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+    // ----
+    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 pub(crate) struct Hub {
@@ -483,6 +498,9 @@ impl Hub {
                 HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
                 HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
+                // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+                // ----
+                // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
                 HubMsg::SessionClosed { pgid } => self.unregister_child(pgid),
                 HubMsg::Tick => self.tick(),
             }
@@ -561,6 +579,9 @@ impl Hub {
             last_curated: 0,
             activity_sent: Vec::new(),
             held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
+            // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+            // ----
+            // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         };
         self.projects.insert(slug.to_owned(), proj);
         self.recover_project(slug);
@@ -659,6 +680,9 @@ impl Hub {
         self.emit_library(slug, Vec::new());
         self.emit_usage(slug);
         self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: self.store.schedules(slug) });
+        // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+        // ----
+        // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         self.emit(UiEvent::ProjectOpened { slug: slug.to_owned() });
     }
 
@@ -858,6 +882,9 @@ impl Hub {
             }),
             Command::DeleteSchedule { slug, id } => self.edit_schedules(&slug, |s| s.retain(|x| x.id != id)),
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
+            // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
+            // ----
+            // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
             Command::SaveUi(prefs) => {
                 let _ = store::write_json(&self.store.home.join("state.json"), &prefs);
             }
