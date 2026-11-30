@@ -8,6 +8,7 @@ use rune::TextEdit;
 use rune_kit::diff::DiffState;
 
 mod lane_c;
+mod phase4;
 
 pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("empty", empty),
@@ -84,6 +85,13 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("sidebar-icons", lane_b::sidebar_icons),
     ("settings-notify", lane_b::settings_notify),
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
+    // R1: two requests, one live card (the open thread's) and two mirror lines.
+    ("permission-two", phase4::permission_two),
+    // R1: compare with every kind of refused pick (blocking todos, still working, uncommitted).
+    ("compare-todos", phase4::compare_todos),
+    // R1: the strip with seven segments at once (rendered at 1280 and at 900 x 600).
+    ("strip-crowded", phase4::strip_crowded),
+    // ---- phase 4: add above this line ----
 ];
 
 pub const NOW: i64 = 1_796_000_000;
@@ -706,6 +714,7 @@ fn fan_candidate(t: &ThreadMeta, i: usize, adds: usize, dels: usize, files: &[&s
         winner: false,
         pick_block: None,
         merge_note: None,
+        file_lines: vec![],
     }
 }
 
@@ -723,6 +732,10 @@ fn fan_base(s: &mut UiState) {
         fan_candidate(&members[1], 2, 61, 12, &["src/cart/total.ts", "src/cart/round.ts"], Some(0.3307)),
         fan_candidate(&members[2], 3, 92, 41, &["package.json", "pnpm-lock.yaml", "src/cart/total.ts", "src/cart/total.test.ts", "src/cart/tax.ts", "src/cart/discounts.ts", "src/cart/format.ts", "src/cart/types.ts"], Some(0.5288)),
     ];
+    // Per-file numbers, as the hub reads them from each attempt's diff.
+    c[0].file_lines = vec![("src/cart/cents.ts".into(), 64, 0), ("src/cart/total.ts".into(), 31, 29), ("src/cart/total.test.ts".into(), 48, 2), ("src/cart/format.ts".into(), 5, 6)];
+    c[1].file_lines = vec![("src/cart/total.ts".into(), 22, 12), ("src/cart/round.ts".into(), 39, 0)];
+    c[2].file_lines = vec![("package.json".into(), 1, 0), ("pnpm-lock.yaml".into(), 38, 0), ("src/cart/total.ts".into(), 24, 21), ("src/cart/total.test.ts".into(), 19, 4), ("src/cart/tax.ts".into(), 4, 6), ("src/cart/discounts.ts".into(), 3, 5), ("src/cart/format.ts".into(), 2, 3), ("src/cart/types.ts".into(), 1, 2)];
     c[1].pick_block = Some("Still working.".into());
     c[2].merge_note = Some("It has uncommitted changes, so the merge will refuse until it commits them.".into());
     let v = s.view_mut().unwrap();

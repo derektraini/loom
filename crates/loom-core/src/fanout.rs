@@ -56,6 +56,84 @@ pub struct Candidate {
     /// checkout not clean or not on the base branch). Picking is still offered: the merge itself
     /// refuses, says why, and nothing is archived.
     pub merge_note: Option<String>,
+    /// Lines added and removed per file (diff order), for the card's one-line diff summary.
+    /// Empty when the numbers are not known.
+    #[serde(default)]
+    pub file_lines: Vec<(String, usize, usize)>,
+}
+
+/// The hub's `pick_block` for an attempt whose turn is still running when the candidate is
+/// computed. The live thread state supersedes it (see [`pick_refusal`]).
+pub const STILL_WORKING: &str = "Still working.";
+
+/// Why picking this candidate would be refused right now, as the cause in a few words; `None`
+/// when a pick would go through. This one prediction drives both the line above "Pick as
+/// winner" and whether the button is enabled, so the card never offers a pick it says will
+/// fail. `state` is the thread's live state (fresher than the candidate's own), and
+/// `blocking_todos` the project's unchecked todos that block a merge.
+pub fn pick_refusal(c: &Candidate, state: ThreadState, blocking_todos: usize) -> Option<String> {
+    if matches!(state, ThreadState::Working | ThreadState::Queued) {
+        return Some("Still working".to_owned());
+    }
+    if state == ThreadState::Landing {
+        return Some("Merging…".to_owned());
+    }
+    // A "still working" block from the candidate's snapshot is stale once the live state says
+    // the turn ended; the hub recomputes the candidate when the pick arrives.
+    if let Some(block) = c.pick_block.as_ref().filter(|b| b.as_str() != STILL_WORKING) {
+        return Some(block.strip_suffix('.').unwrap_or(block).to_owned());
+    }
+    if c.dirty {
+        return Some("Uncommitted changes: the merge would refuse".to_owned());
+    }
+    if blocking_todos > 0 {
+        return Some(format!("{blocking_todos} blocking todo{} unchecked", if blocking_todos == 1 { "" } else { "s" }));
+    }
+    // Anything else the guarded merge refuses that the hub could see (the main checkout not
+    // clean, or not on the base branch), in its own words.
+    c.merge_note.clone()
+}
+
+/// Lines added and removed per file of a unified diff, in the diff's order.
+pub fn diff_file_lines(diff: &str) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(i) = rest.find(" b/") {
+                out.push((rest[i + 3..].to_owned(), 0, 0));
+            }
+        } else if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        } else if let Some(f) = out.last_mut() {
+            if line.starts_with('+') {
+                f.1 += 1;
+            } else if line.starts_with('-') {
+                f.2 += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A compare card's one-line diff summary: "4 files changed · mostly src/cart/total.ts +90 −20".
+/// The top file is the one with the most lines changed; without per-file numbers the line says
+/// only the count.
+pub fn diff_summary(files: usize, file_lines: &[(String, usize, usize)]) -> String {
+    let count = match files {
+        0 => return "No files changed yet".to_owned(),
+        1 => "1 file changed".to_owned(),
+        n => format!("{n} files changed"),
+    };
+    // The first of equals wins, so the line is stable.
+    let top = file_lines.iter().filter(|f| f.1 + f.2 > 0).fold(None::<&(String, usize, usize)>, |best, f| match best {
+        Some(b) if b.1 + b.2 >= f.1 + f.2 => Some(b),
+        _ => Some(f),
+    });
+    match top {
+        Some((path, a, d)) if files == 1 => format!("{count} · {path} +{a} −{d}"),
+        Some((path, a, d)) => format!("{count} · mostly {path} +{a} −{d}"),
+        None => count,
+    }
 }
 
 /// Count a unified diff: lines added, lines removed, and the files it touches (sorted, unique).
@@ -128,6 +206,46 @@ mod tests {
         assert!(!may_start(4, 0, 2, true), "four elsewhere (two projects) cannot stack past four");
         // A non-member while three fan-out members run waits until fewer than two run.
         assert!(!may_start(3, 3, 2, false) && !may_start(2, 2, 2, false) && may_start(1, 1, 2, false));
+    }
+
+    fn cand() -> Candidate {
+        Candidate { tid: "t-0001".into(), title: "x".into(), index: 1, state: ThreadState::ReadyForReview, reason: String::new(), additions: 0, deletions: 0, files: vec![], summary: String::new(), elapsed_secs: 0, cost_usd: None, branch: String::new(), ahead: 1, dirty: false, archived: false, from_checkpoint: false, note: String::new(), winner: false, pick_block: None, merge_note: None, file_lines: vec![] }
+    }
+
+    #[test]
+    fn one_prediction_names_the_cause_a_pick_would_be_refused() {
+        let c = cand();
+        assert_eq!(pick_refusal(&c, ThreadState::ReadyForReview, 0), None, "a clean, finished attempt can be picked");
+        assert_eq!(pick_refusal(&c, ThreadState::Working, 0).as_deref(), Some("Still working"));
+        assert_eq!(pick_refusal(&c, ThreadState::Queued, 0).as_deref(), Some("Still working"));
+        assert_eq!(pick_refusal(&c, ThreadState::Landing, 0).as_deref(), Some("Merging…"));
+        let dirty = Candidate { dirty: true, merge_note: Some("It has uncommitted changes, so the merge will refuse until it commits them.".into()), ..cand() };
+        assert_eq!(pick_refusal(&dirty, ThreadState::ReadyForReview, 0).as_deref(), Some("Uncommitted changes: the merge would refuse"));
+        assert_eq!(pick_refusal(&c, ThreadState::ReadyForReview, 2).as_deref(), Some("2 blocking todos unchecked"));
+        assert_eq!(pick_refusal(&c, ThreadState::ReadyForReview, 1).as_deref(), Some("1 blocking todo unchecked"));
+        let none = Candidate { pick_block: Some("It has no commits to merge.".into()), ..cand() };
+        assert_eq!(pick_refusal(&none, ThreadState::ReadyForReview, 0).as_deref(), Some("It has no commits to merge"));
+        let checkout = Candidate { merge_note: Some("The repository is on `dev`, not `main`. The merge will refuse until that changes.".into()), ..cand() };
+        assert!(pick_refusal(&checkout, ThreadState::ReadyForReview, 0).unwrap().contains("not `main`"));
+        // A stale snapshot: the candidate was computed mid-turn, the live thread has finished.
+        let stale = Candidate { pick_block: Some(STILL_WORKING.into()), ..cand() };
+        assert_eq!(pick_refusal(&stale, ThreadState::ReadyForReview, 0), None);
+        assert_eq!(pick_refusal(&stale, ThreadState::Working, 0).as_deref(), Some("Still working"));
+        // The live state wins over a stale candidate: still working beats everything else.
+        assert_eq!(pick_refusal(&dirty, ThreadState::Working, 3).as_deref(), Some("Still working"));
+    }
+
+    #[test]
+    fn the_diff_summary_names_the_count_and_the_file_that_changed_most() {
+        let d = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-old\n+new\n+more\ndiff --git a/src/big.rs b/src/big.rs\n--- a/src/big.rs\n+++ b/src/big.rs\n@@ -1 +1,4 @@\n+1\n+2\n+3\n-x\n-y\n";
+        let per = diff_file_lines(d);
+        assert_eq!(per, vec![("a.txt".to_owned(), 2, 1), ("src/big.rs".to_owned(), 3, 2)]);
+        assert_eq!(diff_summary(2, &per), "2 files changed · mostly src/big.rs +3 −2");
+        assert_eq!(diff_summary(1, &per[..1]), "1 file changed · a.txt +2 −1");
+        assert_eq!(diff_summary(3, &[]), "3 files changed", "no per-file numbers: the count alone");
+        assert_eq!(diff_summary(0, &[]), "No files changed yet");
+        // Ties keep the first file.
+        assert_eq!(diff_summary(2, &[("a".into(), 1, 1), ("b".into(), 2, 0)]), "2 files changed · mostly a +1 −1");
     }
 
     #[test]

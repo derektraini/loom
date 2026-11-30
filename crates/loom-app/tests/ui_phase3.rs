@@ -223,7 +223,8 @@ fn fan_out_from_the_dialog_compare_comment_on_a_candidate_pick_a_winner_and_reop
     assert!(c1.contains("Attempt 1") && c1.contains("+2") && c1.contains("a.txt") && c1.contains("Attempt one wrote a.txt") && c1.contains("in turns") && c1.contains("$0."), "{c1}");
     let c3 = text_under(&rt, "compare-card:t-0003");
     assert!(c3.contains("c.txt") && c3.contains("u.txt") && c3.contains("some uncommitted"), "{c3}");
-    assert!(text_under(&rt, "compare-card:t-0003:merge-note").contains("uncommitted"));
+    // R1: the reason is the one refusal prediction, and the pick it predicts is disabled.
+    assert!(text_under(&rt, "compare-card:t-0003:merge-note").to_lowercase().contains("uncommitted"), "{:?}", text_under(&rt, "compare-card:t-0003"));
 
     // A candidate's full diff, a comment on one of its lines, and back to the comparison.
     click(&mut rt, "compare-card:t-0001:diff");

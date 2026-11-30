@@ -4,7 +4,7 @@
 
 use crate::state::{FanoutDialog, Screen, UiState};
 use crate::theme;
-use loom_core::fanout::{Candidate, cost_words, elapsed_words};
+use loom_core::fanout::{Candidate, cost_words, diff_summary, elapsed_words, pick_refusal};
 use loom_core::hub::Command;
 use loom_core::model::*;
 use rune::{Cx, El, ScrollSpec, Tx, col, row, spacer, text};
@@ -184,7 +184,8 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let mut body = col().key("compare").w_full().h_full().min_h(0.0).child(summary);
     body = body.child(col().w_full().px(20.0).pb(10.0).child(text(g.prompt.clone()).key("compare-prompt").font(k.ty.small).color(k.c.text_base).wrap().selectable(true).selection_color(k.selection())));
     let cands: Vec<Candidate> = v.candidates.get(&gid).cloned().unwrap_or_default();
-    let mut cards = row().key("compare-cards").w_full().px(20.0).pb(20.0).gap(12.0);
+    // Cards size to their content and align to the top: no full-height stretch.
+    let mut cards = row().key("compare-cards").w_full().px(20.0).pb(20.0).gap(12.0).items_start();
     if cands.is_empty() {
         cards = cards.child(row().gap(10.0).center_y().child(crate::dither::field(super::thread::live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, "Comparing the attempts…")));
     }
@@ -229,6 +230,8 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         .child(text(format!("+{}", c.additions)).font(k.ty.mono).color(k.c.success.icon).nowrap())
         .child(text(format!("−{}", c.deletions)).font(k.ty.mono).color(k.c.danger.icon).nowrap())
         .child(theme::faint(k, format!("· {files} file{}{}", if files == 1 { "" } else { "s" }, if c.from_checkpoint { " · from its last checkpoint" } else if c.dirty { " · some uncommitted" } else { "" })).truncate().shrink());
+    // One line of what changed, so Open diff deepens rather than gates.
+    let gist = text(diff_summary(files, &c.file_lines)).key(format!("{key}:diff-summary")).font(k.ty.text_xsmall).color(k.c.text_muted).truncate();
     let mut list = col().key(format!("{key}:files")).w_full().gap(2.0).role("list").label("Files changed");
     for f in c.files.iter().take(6) {
         list = list.child(text(f.clone()).font(k.ty.mono).color(k.c.text_muted).truncate_head().role("listitem"));
@@ -264,18 +267,18 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         .child(head)
         .child(theme::faint(k, c.branch.clone()).truncate_head())
         .child(stat)
+        .child(gist)
         .child(list)
         .child(col().key(format!("{key}:summary")).w_full().pt(2.0).child(said))
         .child(metrics);
-    if let Some(note) = c.merge_note.as_ref().filter(|_| !archived) {
-        card = card.child(text(note.clone()).key(format!("{key}:merge-note")).font(k.ty.text_xsmall).color(k.c.warning.icon).wrap());
-    }
     if !c.note.is_empty() {
         card = card.child(text(c.note.clone()).key(format!("{key}:note")).font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
     }
     let tid = c.tid.clone();
-    let mut buttons = row().w_full().gap(8.0).pt(2.0).center_y().child(Button::new("Open diff").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| open_diff(s, &tid)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("{key}:diff")));
+    let mut buttons = row().w_full().gap(8.0).center_y().child(Button::new("Open diff").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| open_diff(s, &tid)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("{key}:diff")));
     buttons = buttons.child(spacer());
+    // The one prediction of a refused pick: it words the line above the button and disables it.
+    let mut refusal = None;
     if archived {
         let (sl, tid) = (slug.to_owned(), c.tid.clone());
         buttons = buttons.child(
@@ -290,22 +293,27 @@ fn candidate(s: &UiState, k: &Kit, slug: &str, gid: &str, c: &Candidate, live: O
         );
     } else if !c.winner {
         let (sl, gi, tid) = (slug.to_owned(), gid.to_owned(), c.tid.clone());
+        let blocking = s.view().map_or(0, |v| loom_core::todos::blockers(&v.todos).len());
+        refusal = pick_refusal(c, state, blocking);
         let landing = state == ThreadState::Landing;
-        let block = if landing { Some("Merging…".to_owned()) } else { c.pick_block.clone() };
         buttons = buttons.child(
             Button::new(if landing { "Merging…" } else { "Pick as winner" })
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .disabled(block.is_some())
-                .help(block.unwrap_or_else(|| "Merge this attempt into the base branch with the guarded merge; the others are archived once it has merged".to_owned()))
+                .disabled(refusal.is_some())
+                .help(refusal.clone().unwrap_or_else(|| "Merge this attempt into the base branch with the guarded merge; the others are archived once it has merged".to_owned()))
                 .on_press(move |s: &mut UiState| s.send(Command::PickWinner { slug: sl.clone(), group: gi.clone(), tid: tid.clone() }))
                 .build(k)
                 .press_scale(theme::motion::PRESS_SCALE)
                 .key(format!("{key}:pick")),
         );
     }
-    // Equal-height cards: the buttons sit on one line across all of them.
-    card.child(spacer()).child(buttons)
+    // The reason sits directly above the button it disables, in the same group.
+    let mut actions = col().key(format!("{key}:actions")).w_full().gap(6.0).pt(2.0).role("group").label("Actions");
+    if let Some(why) = refusal.filter(|_| !matches!(state, ThreadState::Landing)) {
+        actions = actions.child(row().w_full().justify_end().child(text(why).key(format!("{key}:merge-note")).font(k.ty.text_xsmall).color(k.c.warning.icon).wrap().align(rune::Align::End)));
+    }
+    card.child(actions.child(buttons))
 }
 
 // ---- the Overview entry and the conversation cards ---------------------------------------------

@@ -211,6 +211,7 @@ impl Hub {
                 (diff, snap.is_some(), t.git.clone())
             };
             let (additions, deletions, files) = crate::fanout::diff_stat(&diff);
+            let file_lines = crate::fanout::diff_file_lines(&diff);
             let costs: Vec<f64> = usage.iter().filter(|r| r.thread.as_deref() == Some(tid.as_str())).filter_map(|r| r.cost_usd).collect();
             let winner = g.winner.as_deref() == Some(tid.as_str());
             let pick_block = if !g.is_active() {
@@ -218,7 +219,7 @@ impl Hub {
             } else if t.archived {
                 Some("Archived.".to_owned())
             } else if matches!(t.state, ThreadState::Working | ThreadState::Landing | ThreadState::Queued) {
-                Some("Still working.".to_owned())
+                Some(crate::fanout::STILL_WORKING.to_owned())
             } else if facts.ahead == 0 {
                 Some("It has no commits to merge.".to_owned())
             } else {
@@ -248,6 +249,7 @@ impl Hub {
                 winner,
                 pick_block,
                 merge_note: if g.is_active() { merge_note } else { None },
+                file_lines,
             });
         }
         out
