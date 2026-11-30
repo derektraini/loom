@@ -160,6 +160,20 @@ fn group_words(g: &FanoutGroup, threads: &[ThreadMeta]) -> String {
     }
 }
 
+/// The conversation card's record of a fan-out: how many attempts from where, and (once it has
+/// ended) how. What each attempt is doing now is the rail's to say.
+fn record_words(g: &FanoutGroup) -> String {
+    let short = &g.base_oid[..g.base_oid.len().min(7)];
+    match g.status.as_str() {
+        "picked" => {
+            let at = g.winner.as_ref().and_then(|w| g.members.iter().position(|m| m == w)).map_or(0, |i| i + 1);
+            format!("{} from {} at {short}. Attempt {at} was picked and merged.", loom_core::words::plural(g.members.len(), "attempt"), g.base)
+        }
+        "closed" => format!("{} from {} at {short}. Closed without a winner.", loom_core::words::plural(g.members.len(), "attempt"), g.base),
+        _ => format!("{} from {} at {short}", loom_core::words::plural(g.members.len(), "attempt"), g.base),
+    }
+}
+
 pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let (Some(gid), Some(v)) = (s.compare.clone(), s.view()) else { return col() };
     let Some(g) = v.fanouts.iter().find(|g| g.id == gid).cloned() else { return col() };
@@ -361,14 +375,9 @@ pub fn overview_groups(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> O
 pub fn card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
     let gid = e.thread.clone().unwrap_or_default();
     let g = s.view().and_then(|v| v.fanouts.iter().find(|g| g.id == gid));
-    let threads = s.view().map(|v| v.threads.as_slice()).unwrap_or(&[]);
-    let mut dots = row().gap(6.0).center_y();
-    for item in &e.items {
-        let t = item.started.as_ref().and_then(|tid| threads.iter().find(|t| t.id == *tid));
-        let ink = t.map_or(k.c.text_faint, |t| if t.archived { k.c.text_faint } else { theme::state_color(k, t.state) });
-        dots = dots.child(theme::dot(ink));
-    }
-    let words = g.map(|g| group_words(g, threads)).unwrap_or_else(|| loom_core::words::plural(e.items.len(), "attempt"));
+    // A record of what was started, not a second live view: each attempt's state is in the rail
+    // (and on the compare page), so the card carries no per-attempt dots or counts (R3.10).
+    let words = g.map(record_words).unwrap_or_else(|| loom_core::words::plural(e.items.len(), "attempt"));
     let open = gid.clone();
     let compare = Button::new("Compare").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| open_compare(s, &open)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("fanout-card:{gid}:compare"));
     col().key(key).w_full().child(
@@ -380,7 +389,7 @@ pub fn card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
                 .gap(10.0)
                 .center_y()
                 .child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted))
-                .child(col().grow(1.0).shrink().gap(3.0).child(trunc::end(text(format!("Fan-out · {}", e.text)).font(k.ty.ui_medium).color(k.c.text_base), format!("Fan-out · {}", e.text))).child(row().gap(8.0).center_y().child(dots).child(trunc::end(theme::faint(k, words.clone()), words).shrink())))
+                .child(col().grow(1.0).shrink().gap(3.0).child(trunc::end(text(format!("Fan-out · {}", e.text)).font(k.ty.ui_medium).color(k.c.text_base), format!("Fan-out · {}", e.text))).child(trunc::end(theme::faint(k, words.clone()).key(format!("fanout-card:{gid}:record")), words)))
                 .child(compare),
         ),
     )

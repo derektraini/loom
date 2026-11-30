@@ -364,7 +364,9 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
     let inner = match it.status.as_str() {
         "preparing" => row().key(format!("handoff:{}", it.n)).gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, if it.detail == "new thread" { format!("Preparing a new thread on {to}…") } else { format!("Preparing the handoff to {to}…") })),
         "done" => {
-            let heading = if it.detail.starts_with("Continued as a new thread") { format!("Continued as a new thread on {to}") } else { format!("Handed off from {from} to {to}") };
+            // Two lines (R3.11): what this is, then where it went and who wrote the summary, from
+            // the event's own fields. The thread's name is in the panel header already.
+            let (heading, subline) = loom_core::handoff::card_lines(from, to, &it.detail);
             let open_key = format!("{tid}:{}", it.n);
             let open = s.packets_open.contains(&open_key);
             let toggle = Button::new(if open { "Hide packet" } else { "Show packet" })
@@ -383,9 +385,9 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
             let mut c = theme::card(k)
                 .key(format!("handoff:{}", it.n))
                 .role("group")
-                .label(heading.clone())
-                .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
-                .child(row().w_full().px(12.0).pt(4.0).pb(10.0).child(theme::faint(k, it.detail.clone()).wrap()));
+                .label(format!("{heading}. {subline}"))
+                .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(heading).key(format!("handoff:{}:title", it.n)).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
+                .child(row().w_full().px(12.0).pl(12.0 + 14.0 + 8.0).pt(2.0).pb(10.0).child(theme::faint(k, subline).key(format!("handoff:{}:subline", it.n)).wrap().grow(1.0).shrink().min_w(0.0)));
             if open {
                 c = c.child(theme::motion::appear(col().key(format!("handoff:{}:packet", it.n)).w_full().px(12.0).pb(12.0).child(col().w_full().max_h(360.0).min_h(0.0).px(10.0).py(8.0).radius(k.radius.md).fill(k.c.layer_02).scroll(ScrollSpec::default()).child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k))), theme::motion::CARD));
             }

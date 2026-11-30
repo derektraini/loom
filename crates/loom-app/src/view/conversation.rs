@@ -27,14 +27,11 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
             _ => entry(s, k, &slug, e),
         });
     }
-    if v.busy {
-        // The coordinator's reply as it streams (`say` is first in the envelope so it renders live).
-        let live = if v.stream.trim().is_empty() {
-            row().gap(10.0).center_y().child(crate::dither::field(super::thread::live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, "Coordinator is thinking…"))
-        } else {
-            Markdown::new(v.stream.clone()).streaming(true).selectable(true).build(k)
-        };
-        list = list.child(col().key("conv-stream").w_full().child(live));
+    // The coordinator's reply as it streams (`say` is first in the envelope so it renders live).
+    // Before any text arrives the conversation shows nothing new: the strip is the one place
+    // that says the coordinator is thinking (R3.9), and the composer shows Stop.
+    if v.busy && !v.stream.trim().is_empty() {
+        list = list.child(col().key("conv-stream").w_full().child(Markdown::new(v.stream.clone()).streaming(true).selectable(true).build(k)));
     }
 
     let mut banners = col().w_full().max_w(COLUMN).gap(8.0);
@@ -168,14 +165,16 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
     }
 }
 
-/// A started thread, shown inline: its live state and a click through to the thread itself.
+/// A started thread, shown inline as a dispatch record (R3.10): what was started and what it
+/// was asked, one press from the thread itself. Its live state is in the rail, never here.
 fn thread_card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
     let tid = e.thread.clone().unwrap_or_default();
-    let t = s.thread(&tid);
-    let state = t.map(|t| t.state).unwrap_or(ThreadState::Queued);
-    let ink = theme::state_color(k, state);
-    let place = t.and_then(|t| t.branch.clone()).unwrap_or_else(|| "research".into());
+    let asked = asked(s, &tid, e);
     let open = tid.clone();
+    let mut lines = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(row().w_full().gap(8.0).center_y().child(trunc::end(text(e.text.clone()).font(k.ty.ui_medium).color(k.c.text_base), e.text.clone()).grow(1.0).shrink()).child(theme::faint(k, tid.clone()).key(format!("thread-card:{tid}:id"))));
+    if let Some(a) = asked {
+        lines = lines.child(trunc::end(theme::faint(k, a.split_whitespace().collect::<Vec<_>>().join(" ")).key(format!("thread-card:{tid}:asked")), a));
+    }
     let card = k.interactive(
         theme::card(k)
             .key(format!("thread-card:{tid}"))
@@ -188,22 +187,18 @@ fn thread_card(s: &UiState, k: &Kit, key: String, e: &ConvEntry) -> El {
                 tx.instant();
                 s.open_thread(&open);
             })
-            .child(
-                row()
-                    .w_full()
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted))
-                    .child(col().grow(1.0).shrink().gap(2.0).child(trunc::end(text(e.text.clone()).font(k.ty.ui_medium).color(k.c.text_base), e.text.clone())).child(trunc::middle(theme::faint(k, format!("{tid} · {place}")), format!("{tid} · {place}"))))
-                    .child(match t {
-                        Some(t) if t.limit_park.is_some() => theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1),
-                        _ => theme::pill(k, if state == ThreadState::Queued { "Queued" } else { state.label() }, ink),
-                    }),
-            ),
+            .child(row().w_full().px(14.0).py(10.0).gap(10.0).center_y().child(rune::icon(&theme::THREAD, 16.0).color(k.c.icon_muted)).child(lines)),
     );
     col().key(key).w_full().child(card)
+}
+
+/// What a thread was asked: the request recorded on its card, or (for a card written before
+/// cards carried it) the first message in its transcript when that is loaded.
+fn asked(s: &UiState, tid: &str, e: &ConvEntry) -> Option<String> {
+    if !e.asked.trim().is_empty() {
+        return Some(e.asked.trim().to_owned());
+    }
+    s.view().and_then(|v| v.transcripts.get(tid)).and_then(|items| items.iter().find(|i| i.kind == "user")).map(|i| i.text.trim().to_owned()).filter(|t| !t.is_empty())
 }
 
 fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {

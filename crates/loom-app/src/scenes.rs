@@ -95,6 +95,12 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("long-values", phase4::long_values),
     // R2: the New project dialog with long context chips.
     ("long-values-dialog", phase4::long_values_dialog),
+    // R3: the thinking state said once (the strip), the sidebar's goals beside it.
+    ("say-once", phase4::say_once),
+    // R3: conversation cards as dispatch records beside the rail's live state.
+    ("dispatch-records", phase4::dispatch_records),
+    // R3: the handoff card's "Continued as a new thread" variant.
+    ("handoff-continued", phase4::handoff_continued),
     // ---- phase 4: add above this line ----
 ];
 
@@ -179,7 +185,7 @@ fn thread(id: &str, title: &str, state: ThreadState, reason: &str, report: &str,
 }
 
 fn conv(n: u64, kind: &str, text: &str) -> ConvEntry {
-    ConvEntry { n, ts: NOW - 3600 + n as i64 * 60, kind: kind.into(), text: text.into(), thread: None, items: vec![], turn: None, status: String::new() }
+    ConvEntry { n, ts: NOW - 3600 + n as i64 * 60, kind: kind.into(), text: text.into(), thread: None, items: vec![], turn: None, status: String::new(), asked: String::new() }
 }
 
 fn item(n: u64, kind: &str, text: &str) -> TranscriptItem {
@@ -212,8 +218,10 @@ fn base(s: &mut UiState) {
     let mut v = ProjectView::default();
     let mut card1 = conv(3, "thread_card", "Fix flaky checkout total test");
     card1.thread = Some("t-0001".into());
+    card1.asked = "The checkout total test fails about one run in five. Find out why and fix it; run it 50 times before you report.".into();
     let mut card2 = conv(4, "thread_card", "Add Apple Pay button to cart");
     card2.thread = Some("t-0002".into());
+    card2.asked = "Add the Apple Pay button to the cart page, following library/files/cart-spec.md.".into();
     v.conv = vec![
         conv(1, "user", "The checkout total test fails about one run in five, and we still need the Apple Pay button in the cart. Can you get both going?"),
         conv(2, "coordinator", "I've split this into two threads:\n\n- **Fix flaky checkout total test** is looking at the rounding path in `cart/total.ts`.\n- **Add Apple Pay button to cart** is starting from the design in `library/files/cart-spec.md`.\n\nI'll tell you when either needs you."),

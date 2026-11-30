@@ -1,6 +1,8 @@
 //! Phase 4 scenes (the design critique fixes). R1: one live permission card with its mirror
 //! lines, compare with every kind of refused pick, and a crowded strip. R2: long values on
-//! every surface that cuts text, and long context chips in the New project dialog.
+//! every surface that cuts text, and long context chips in the New project dialog. R3: the
+//! thinking state said once (the strip), conversation cards as dispatch records beside the
+//! rail, and the handoff card's two lines.
 
 use super::*;
 
@@ -98,4 +100,63 @@ pub(super) fn long_values_dialog(s: &mut UiState) {
         format!("{repo}/docs/architecture/decisions/0042-checkout-payment-provider-abstraction-and-fallbacks.md").into(),
         "/Users/you/Library/Mobile Documents/com~apple~CloudDocs/Planning/2026/Q4/checkout-redesign-research-interview-notes-final-v3.md".into(),
     ];
+}
+
+// ---- R3: say it once ----
+
+/// The coordinator thinks with nothing streamed yet while a thread works in its open panel. The
+/// strip is the one place that says so; the conversation shows nothing new; the sidebar's rows
+/// show their goals (a busy one, a paused one with its status word, one wrapped to two lines
+/// with the unread dot, one without a goal), never activity and never a wordless mark.
+pub(super) fn say_once(s: &mut UiState) {
+    base(s);
+    let mut extra = |slug: &str, name: &str, goal: &str, status: ProjectStatus| {
+        let mut p = project();
+        p.slug = slug.into();
+        p.name = name.into();
+        p.goal = goal.into();
+        p.status = status;
+        p.repos.clear();
+        s.projects.push(p);
+    };
+    extra("design-system", "Design system", "Tokens, type scale and the button family.", ProjectStatus::Paused);
+    extra("search-ranking", "Search ranking", LONG_GOAL, ProjectStatus::Active);
+    let one = |id: &str, title: &str, state: ThreadState, reason: &str| {
+        let mut v = ProjectView::default();
+        v.threads = vec![thread(id, title, state, reason, "", 120, 0)];
+        v
+    };
+    s.views.insert("billing-audit".into(), one("t-0001", "Reconcile the March invoices", ThreadState::Idle, ""));
+    let mut unread = one("t-0001", "Synonym table", ThreadState::ReadyForReview, "");
+    unread.attention = true;
+    s.views.insert("search-ranking".into(), unread);
+    let v = s.view_mut().unwrap();
+    v.conv.push(conv(8, "user", "Can you also check why the cart badge count lags behind?"));
+    v.busy = true;
+    v.threads[2].state = ThreadState::Idle;
+    v.threads[2].reason.clear();
+    v.activity = vec![act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4)];
+    s.open_thread = Some("t-0002".into());
+    settle_field(s);
+}
+
+/// Thread cards and a fan-out card in the conversation as dispatch records, beside the rail
+/// that carries each thread's live state.
+pub(super) fn dispatch_records(s: &mut UiState) {
+    fan_base(s);
+    s.inspector.set_open(true);
+}
+
+/// A read-only import continued as a new thread: the handoff card's other variant, in the
+/// same two-line shape, its packet closed.
+pub(super) fn handoff_continued(s: &mut UiState) {
+    handoff_packet(s);
+    let v = s.view_mut().unwrap();
+    let tr = v.transcripts.get_mut("t-0001").unwrap();
+    let h = tr.iter_mut().find(|i| i.kind == "handoff").unwrap();
+    h.detail = "Continued as a new thread, t-0007. Summary written by pi (haiku), in one call with no tools.".into();
+    tr.retain(|i| i.n != 9);
+    // The packet closed, so the whole card (both lines and the toggle) is in view.
+    s.packets_open.clear();
+    settle_field(s);
 }

@@ -222,7 +222,8 @@ impl Field {
     }
 }
 
-/// The strip's field as an element: `ink` at rest, leaning to `accent` as the frame asks.
+/// The field as an element (an inline indicator beside its words): `ink` at rest, leaning to
+/// `accent` as the frame asks.
 pub fn field(frame: Frame, ink: Color, accent: Color) -> El {
     rune::canvas_with(move |size, _| {
         let (cw, ch) = (size[0] / COLS as f32, size[1] / ROWS as f32);
@@ -240,6 +241,8 @@ pub fn field(frame: Frame, ink: Color, accent: Color) -> El {
         shape
     })
     .size(W, H)
+    // Keyed so a scene can count the fields on screen (R3.9: one outside a thread panel).
+    .key("dither-field")
 }
 
 /// The strip draws the field coarser than the dot pitch: at 48 x 14 pt a 2 pt ordered dither
