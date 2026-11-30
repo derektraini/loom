@@ -192,7 +192,7 @@ None of these block the ladder; each names what was done in the meantime.
     and four dither tiles (weave, twill, dusk, halo). Colors are the same in light and dark.
     A name in a script the dot matrix does not cover gets Loom's woven L rather than a wrong
     letter. Choosing an icon saves at once.
-14. **What posts a real notification** (unchanged policy, now written down): under the
+14. **What posts a real notification** DECIDED 2026-11-29 (Derek): keep current behavior; coordinator-replied notifications stay in the Default policy. (Unchanged policy, now written down): under the
     project's Default setting, when Loom is not frontmost: the coordinator replied; a thread
     errored; a thread needs input (a question, a permission request, a merge conflict); a
     thread parked on a usage limit (new wording: "Parked on a usage limit. Loom resumes it
