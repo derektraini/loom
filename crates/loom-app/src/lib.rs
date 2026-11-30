@@ -6,6 +6,8 @@
 pub mod bridge;
 pub mod compose;
 pub mod dither;
+pub mod icons;
+pub mod notify;
 pub mod scenes;
 pub mod state;
 pub mod strip;

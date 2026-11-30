@@ -40,7 +40,9 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
                 n => format!("{n} open threads"),
             },
         };
-        let mut row = SidebarRow::new(p.name.clone()).height(44.0).subtitle(subtitle).selected(s.current.as_deref() == Some(p.slug.as_str())).on_select(move |s: &mut UiState, tx| {
+        // The project's icon sits in the row's 16 point leading slot: the row keeps its height and
+        // every project's text starts at the same place (the New project row's icon lines up too).
+        let mut row = SidebarRow::new(p.name.clone()).avatar(crate::icons::avatar(p)).height(44.0).subtitle(subtitle).selected(s.current.as_deref() == Some(p.slug.as_str())).on_select(move |s: &mut UiState, tx| {
             // Switching projects (and with it threads) never animates.
             tx.instant();
             s.select_project(&slug)
@@ -58,7 +60,7 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
     if !s.archived.is_empty() {
         let rows = s.archived.iter().map(|p| {
             let slug = p.slug.clone();
-            SidebarRow::new(p.name.clone()).height(30.0).detail("Unarchive").on_select(move |s: &mut UiState, _| s.send(Command::Unarchive { slug: slug.clone() })).build(k).key(format!("archived:{}", p.slug))
+            SidebarRow::new(p.name.clone()).avatar(crate::icons::avatar(p)).height(30.0).detail("Unarchive").on_select(move |s: &mut UiState, _| s.send(Command::Unarchive { slug: slug.clone() })).build(k).key(format!("archived:{}", p.slug))
         });
         sb = sb.section(SidebarSection::new("Archived").key("sidebar-archived").count(s.archived.len()).collapsed(!s.show_archived).on_toggle(|s: &mut UiState, _| s.show_archived = !s.show_archived).rows(rows));
     }

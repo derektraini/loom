@@ -47,11 +47,18 @@ impl Hub {
         t.updated = now;
         t.resolved_at = (state == ThreadState::Resolved).then_some(now);
         let (title, reason) = (t.title.clone(), t.reason.clone());
+        let park = t.limit_park.clone();
         self.save_thread(slug, tid);
         self.emit_threads(slug);
         if state != before && state == ThreadState::WaitingOnYou {
-            let kind = if matches!(ev, Ev::TurnError(_)) { "thread_error" } else { "thread_needs_input" };
-            self.emit(UiEvent::Notify { slug: slug.to_owned(), kind, title, body: reason });
+            // A usage-limit park is not a question for the user: it says "parked" and when (or
+            // whether) Loom resumes it.
+            let (kind, body) = match (ev, park) {
+                (Ev::TurnError(_), _) => ("thread_error", reason),
+                (Ev::UsageLimit { .. }, Some(park)) => ("thread_parked", park_notice(&park)),
+                _ => ("thread_needs_input", reason),
+            };
+            self.emit(UiEvent::Notify { slug: slug.to_owned(), kind, title, body });
             self.emit(UiEvent::Attention { slug: slug.to_owned() });
         } else if state != before && state == ThreadState::ReadyForReview {
             self.emit(UiEvent::Attention { slug: slug.to_owned() });
@@ -1138,6 +1145,16 @@ impl Hub {
             return GitFacts::default();
         }
         crate::git::facts(std::path::Path::new(&t.cwd), oid, std::path::Path::new(&r.path), base)
+    }
+}
+
+/// The desktop notification's body when a usage limit parks a thread: "parked", then when Loom
+/// resumes it, or that only a manual resume will.
+pub fn park_notice(park: &LimitPark) -> String {
+    match (park.resets_at, park.auto) {
+        (Some(t), true) => format!("Parked on a usage limit. Loom resumes it after the reset, {}.", crate::schedule::format_local(t)),
+        (Some(t), false) => format!("Parked on a usage limit (it resets {}). Manual resume only: press Resume when you are ready.", crate::schedule::format_local(t)),
+        (None, _) => "Parked on a usage limit with no reset time reported. Manual resume only: press Resume when you are ready.".to_owned(),
     }
 }
 

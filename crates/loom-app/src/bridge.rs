@@ -93,6 +93,11 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let events: Vec<UiEvent> = s.inbox.lock().unwrap().drain(..).collect();
     let mut changed = false;
+    // A fixture scene that shows something below the fold scrolls to it once.
+    if let Some(key) = s.reveal.take() {
+        tx.scroll_into_view(key);
+        changed = true;
+    }
     for ev in events {
         changed |= s.apply(ev);
     }
@@ -213,18 +218,18 @@ fn strip_tick(s: &mut UiState, clock: f64, dt: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Desktop notifications: Claude posted, a thread errored, a thread needs input (plus every turn
-/// when the project asks for it). Only a bundled `.app` can post; otherwise the dot and a toast
+/// Desktop notifications: Claude posted, a thread errored, a thread needs input, a thread parked
+/// on a usage limit (plus every turn when the project asks for it). Only a bundled `.app` can post; otherwise the dot and a toast
 /// carry the same news.
 pub fn notify(s: &mut UiState, slug: &str, kind: &str, title: &str, body: &str) {
     let mode = s.projects.iter().find(|p| p.slug == slug).map(|p| p.notifications).unwrap_or_default();
     if !wants_notification(mode, kind) || s.fixture {
         return;
     }
-    if rune_notify::available() {
-        if !rune_notify::app_focused() {
+    if s.poster.available() {
+        if !s.poster.app_focused() {
             let id = format!("{slug}:{kind}:{title}");
-            rune_notify::post(&rune_notify::Notification::new(id, title).body(body).info("project", slug));
+            s.poster.post(&crate::notify::Note { id, title: title.to_owned(), body: body.to_owned(), project: slug.to_owned() });
         }
     } else if kind != "coordinator" && kind != "thread_turn" {
         // Unbundled (cargo run): fall back to an in-app toast for the things that need the user.

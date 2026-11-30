@@ -306,6 +306,12 @@ pub struct UiState {
     /// The Context tab's new-todo field and its "blocks merge" box.
     pub todo_edit: TextEdit,
     pub todo_blocks: bool,
+    /// Where desktop notifications go (the system; a recorder in tests).
+    pub poster: Arc<dyn crate::notify::Poster>,
+    /// What the last "Send test notification" did, said in Settings.
+    pub notify_test: Option<crate::notify::TestResult>,
+    /// A fixture scene's request to scroll an element into view on its first frame.
+    pub reveal: Option<&'static str>,
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
@@ -386,6 +392,9 @@ impl UiState {
             prompt_form: crate::view::prompts::PromptForm::default(),
             todo_edit: TextEdit::new(""),
             todo_blocks: false,
+            poster: Arc::new(crate::notify::System),
+            notify_test: None,
+            reveal: None,
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
         }
     }

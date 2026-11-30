@@ -239,3 +239,98 @@ fn suggested_todos_are_only_a_card_until_accepted_one_by_one_or_all() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(todos(&h).len(), 3, "a dismissed suggestion never becomes a todo");
 }
+
+// ---- Q5: project icons ---------------------------------------------------------------------
+
+fn set_icon(h: &H, icon: &str) {
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: loom_core::hub::ProjectPatch { icon: Some(icon.into()), ..Default::default() } });
+}
+
+fn icon_on_disk(h: &H) -> String {
+    let v: serde_json::Value = loom_core::store::read_json(&h.store.project_dir("demo").join("project.json")).unwrap();
+    v["icon"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_project_icon_is_stored_validated_and_restored_after_a_restart() {
+    let mut h = H::new("q5-icon", json!([]));
+    // A project that never chose one has none stored: the app draws the default letter-mark.
+    assert_eq!(h.project().icon, "");
+    assert_eq!(loom_core::icons::resolve(&h.project().icon).id, loom_core::icons::DEFAULT);
+
+    set_icon(&h, "tile-weave");
+    h.wait("the dither tile on disk", 5.0, |h| icon_on_disk(h) == "tile-weave");
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Project(p) if p.icon == "tile-weave")), "the UI is told");
+
+    // Unknown ids (a typo, a path, a URL) are never stored: they fall back to the default.
+    set_icon(&h, "https://example.com/logo.png");
+    h.wait("the default again", 5.0, |h| icon_on_disk(h).is_empty());
+    set_icon(&h, " letter-teal ");
+    h.wait("a colored letter-mark", 5.0, |h| icon_on_disk(h) == "letter-teal");
+
+    // Other edits leave the icon alone.
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: loom_core::hub::ProjectPatch { goal: Some("New goal".into()), ..Default::default() } });
+    h.wait("the goal", 5.0, |h| h.project().goal == "New goal");
+    assert_eq!(icon_on_disk(&h), "letter-teal");
+
+    h.restart();
+    h.cmd(Command::OpenProject { slug: "demo".into() });
+    // The restarted hub reports the icon it read back from disk.
+    h.wait("the icon after a restart", 10.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Projects { active, .. } if active.iter().any(|p| p.slug == "demo" && p.icon == "letter-teal"))));
+    assert!(h.calls().is_empty(), "icons never reach the CLI");
+}
+
+// ---- Q5: the park notification -------------------------------------------------------------
+
+fn notices(h: &H) -> Vec<(&'static str, String, String)> {
+    h.events.iter().filter_map(|e| if let UiEvent::Notify { kind, title, body, .. } = e { Some((*kind, title.clone(), body.clone())) } else { None }).collect()
+}
+
+#[test]
+fn a_thread_parked_on_a_usage_limit_notifies_parked_not_needs_input() {
+    // Auto-resume on (the default) with a reported reset: says when Loom resumes it.
+    let rules = json!([
+        coord("limited", "Started.", json!([start("Limited", "hit it")])),
+        quiet_reports(),
+        thread_rule("hit it", json!([{"rate_limit": {"status": "rejected", "resets_in_secs": 3600}}])),
+    ]);
+    let mut h = H::new("q5-park-auto", rules.clone());
+    h.wall_clock();
+    h.send("this will be limited");
+    h.wait("parked", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.limit_park.is_some()));
+    h.wait("the notice", 5.0, |h| notices(h).iter().any(|n| n.0 == "thread_parked"));
+    let n = notices(&h).into_iter().find(|n| n.0 == "thread_parked").unwrap();
+    assert_eq!(n.1, "Limited");
+    assert!(n.2.starts_with("Parked on a usage limit. Loom resumes it after the reset, "), "{}", n.2);
+    let reset = h.thread("t-0001").unwrap().limit_park.unwrap().resets_at.unwrap();
+    assert!(n.2.contains(&loom_core::schedule::format_local(reset)), "it says when: {}", n.2);
+    assert!(!notices(&h).iter().any(|n| n.0 == "thread_needs_input"), "a park is not a question: {:?}", notices(&h));
+    assert!(!n.2.contains('?'));
+
+    // No reset reported: manual resume only, and it says so.
+    let rules = json!([
+        coord("limited", "Started.", json!([start("No reset", "hit it")])),
+        quiet_reports(),
+        thread_rule("hit it", json!([{"rate_limit": {"status": "rejected", "no_reset": true}}])),
+    ]);
+    let mut h = H::new("q5-park-manual", rules);
+    h.wall_clock();
+    h.send("this will be limited");
+    h.wait("the notice", 20.0, |h| notices(h).iter().any(|n| n.0 == "thread_parked"));
+    let n = notices(&h).into_iter().find(|n| n.0 == "thread_parked").unwrap();
+    assert_eq!(n.2, "Parked on a usage limit with no reset time reported. Manual resume only: press Resume when you are ready.");
+
+    // Auto-resume off, reset reported: names the reset, still manual only.
+    let rules = json!([
+        coord("limited", "Started.", json!([start("Off", "hit it")])),
+        quiet_reports(),
+        thread_rule("hit it", json!([{"rate_limit": {"status": "rejected", "resets_in_secs": 60}}])),
+    ]);
+    let mut h = H::new("q5-park-off", rules);
+    h.wall_clock();
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: loom_core::hub::ProjectPatch { auto_continue_on_limit: Some(false), ..Default::default() } });
+    h.send("this will be limited");
+    h.wait("the notice", 20.0, |h| notices(h).iter().any(|n| n.0 == "thread_parked"));
+    let n = notices(&h).into_iter().find(|n| n.0 == "thread_parked").unwrap();
+    assert!(n.2.starts_with("Parked on a usage limit (it resets ") && n.2.ends_with("Manual resume only: press Resume when you are ready."), "{}", n.2);
+}

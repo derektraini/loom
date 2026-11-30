@@ -78,6 +78,11 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("context-todos", lane_b::context_todos),
     ("settings-prompts", lane_b::settings_prompts),
     ("todo-suggestions", lane_b::todo_suggestions),
+    // Q5: the icon picker in Settings, the sidebar with project icons beside every row state,
+    // and the test-notification button.
+    ("settings-icon", lane_b::settings_icon),
+    ("sidebar-icons", lane_b::sidebar_icons),
+    ("settings-notify", lane_b::settings_notify),
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 ];
 
