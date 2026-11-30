@@ -110,6 +110,9 @@ pub struct StripNote {
     pub tone: crate::strip::Tone,
     /// A completion: the dither field sweeps to its solid band once.
     pub finished: bool,
+    /// `text` is the rest of a sentence that starts with the thread's title ("Fix tests handed
+    /// off from claude to pi"), not a "title: text" statement.
+    pub whole: bool,
     pub at: f64,
     pub until: f64,
 }
@@ -250,6 +253,8 @@ pub struct UiState {
     pub strip_said: Vec<String>,
     /// The strip's full text as last drawn, elapsed times included.
     pub strip_shown: String,
+    /// Handoff packets shown open in the thread view (`<tid>:<n>`).
+    pub packets_open: std::collections::HashSet<String>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -318,6 +323,7 @@ impl UiState {
             badge: 0,
             strip_said: Vec::new(),
             strip_shown: String::new(),
+            packets_open: std::collections::HashSet::new(),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -387,6 +393,35 @@ impl UiState {
     pub fn note(&mut self, n: StripNote) {
         self.notes.retain(|x| !(x.slug == n.slug && x.tid == n.tid));
         self.notes.push(n);
+    }
+
+    /// Why a thread cannot continue on the other provider right now, in words (`None` = it can).
+    /// The hub checks again when asked; this is what the control says beside itself.
+    pub fn handoff_block(&self, t: &ThreadMeta) -> Option<String> {
+        let to = loom_core::handoff::other_provider(&t.provider);
+        if !self.probed {
+            return Some(format!("Checking whether {to} is available…"));
+        }
+        let probe = match self.probes.iter().find(|p| p.provider == to) {
+            Some(p) if p.usable() => None,
+            Some(p) => Some(if p.problems.is_empty() { "not found".to_owned() } else { p.problems.join("; ") }),
+            None => Some("not found".to_owned()),
+        };
+        if let Some(why) = probe {
+            return Some(format!("{to} is not available here ({why}), so this thread cannot continue there."));
+        }
+        if self.handoff_preparing(&t.id) {
+            return Some(format!("The handoff to {to} is being prepared."));
+        }
+        if matches!(t.state, ThreadState::Working | ThreadState::Landing) {
+            return Some("Stop the thread or wait for its turn to end first.".into());
+        }
+        None
+    }
+
+    /// Is a handoff of this thread being prepared (its newest handoff item says so)?
+    pub fn handoff_preparing(&self, tid: &str) -> bool {
+        self.view().and_then(|v| v.transcripts.get(tid)).and_then(|items| items.iter().rev().find(|i| i.kind == "handoff")).is_some_and(|i| i.status == "preparing")
     }
 
     /// The comments on the thread under review.
@@ -623,7 +658,7 @@ impl UiState {
                         _ => continue,
                     };
                     if was_working {
-                        done.push(StripNote { slug: slug.clone(), tid: t.id.clone(), text: text.to_owned(), tone: crate::strip::Tone::Good, finished: true, at: clock, until: clock + crate::strip::FINISHED_SECS });
+                        done.push(StripNote { slug: slug.clone(), tid: t.id.clone(), text: text.to_owned(), tone: crate::strip::Tone::Good, finished: true, whole: false, at: clock, until: clock + crate::strip::FINISHED_SECS });
                     }
                 }
                 v.threads = threads;
@@ -642,7 +677,9 @@ impl UiState {
             UiEvent::CoordQueue { slug, items } => self.views.entry(slug).or_default().held = items,
             UiEvent::ThreadNote { slug, tid, text } => {
                 let clock = self.clock;
-                self.note(StripNote { slug, tid, text, tone: crate::strip::Tone::Normal, finished: false, at: clock, until: clock + crate::strip::NOTE_SECS });
+                // A handoff reads as one sentence: "Fix tests handed off from claude to pi".
+                let whole = text.starts_with("handed off ");
+                self.note(StripNote { slug, tid, text, tone: crate::strip::Tone::Normal, finished: false, whole, at: clock, until: clock + crate::strip::NOTE_SECS });
             }
             UiEvent::CoordOutcome { slug, text } => {
                 let until = self.clock + crate::strip::OUTCOME_SECS;

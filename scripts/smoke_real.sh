@@ -1,6 +1,6 @@
 #!/bin/bash
 # Real-CLI checks, one per invocation: scripts/smoke_real.sh r3
-# (R1-R10 are the plan's; R11 onward belong to phase 2.)
+# (R1-R10 are the plan's; R11-R16 belong to phase 2; R17 onward to phase 3.)
 # Driven through loomctl (no window). Spends plan usage: haiku, low effort, --max-budget-usd 0.25
 # per call, throwaway home and repository under $LOOM_BUILD_ROOT/scratch/smoke-real.
 # The last line is the verdict: PASS / FAIL / BLOCKED <detail>.
@@ -35,7 +35,7 @@ PY
     sleep 1
     "$LOOMCTL" smoke r8b
     ;;
-  r10|r14)
+  r10|r14|r17|r18)
     # pi is not on PATH on this Mac; the build installs it repo-local (plan R2). A pi on PATH wins.
     if ! command -v pi >/dev/null 2>&1 && [ -x .tools/pi/node_modules/.bin/pi ]; then
       export LOOM_PI_BIN="$PWD/.tools/pi/node_modules/.bin/pi"
@@ -46,5 +46,5 @@ PY
     "$LOOMCTL" smoke "$1"
     ;;
   *)
-    echo "usage: scripts/smoke_real.sh r1..r16"; exit 2 ;;
+    echo "usage: scripts/smoke_real.sh r1..r18"; exit 2 ;;
 esac

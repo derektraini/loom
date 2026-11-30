@@ -243,6 +243,29 @@ CHECKS = [
 
     # ---- Phase 3 (Tier 2). Milestones Q1..Q5 are numbered 16..20 here. Features U1..U5. ----
     # Each milestone's checks go directly above its own "end" line (keeps parallel work mergeable).
+    ("Q1.both-ways", Q1, "U1", "A claude thread continues on pi and a pi thread continues on claude, in place: same id, worktree, branch and checkpoints, a new provider session recorded as a segment, the trail claude then pi", "test", "-p loom-core --test hub_phase3 a_claude_thread_continues_on_pi a_pi_thread_continues_on_claude"),
+    ("Q1.packet", Q1, "U1", "What the new provider is actually sent: the packet with the project instructions, the four summary parts and the last 10 turns verbatim (not the 11th-oldest), on its first message; a handoff alone spends nothing", "test", "-p loom-core --test hub_phase3 a_claude_thread_continues_on_pi"),
+    ("Q1.summary-oneshot", Q1, "U1", "The summary is written by exactly one stripped one-shot on the receiving provider (no tools, no session; schema output on claude), never by a conversational session", "test", "-p loom-core --test hub_phase3 a_claude_thread_continues_on_pi a_pi_thread_continues_on_claude"),
+    ("Q1.fallback", Q1, "U1", "A summary call that fails or answers with no usable summary does not stop the handoff: the packet is assembled from the thread record and says so, in the packet and in the event", "test", "-p loom-core --test hub_phase3 a_summary_that_fails"),
+    ("Q1.parked", Q1, "U1", "A parked thread's handoff clears the park and runs the pending turn on the new provider in one app-written message, with zero further writes to the parked provider's session (counted)", "test", "-p loom-core --test hub_phase3 a_parked_thread_hands"),
+    ("Q1.refusals", Q1, "U1", "A handoff is refused in words while a turn runs, while one is being prepared, and onto the provider it is already on; messages written during preparation go to the new provider", "test", "-p loom-core --test hub_phase3 a_handoff_is_refused"),
+    ("Q1.quit", Q1, "U1", "A handoff cut off by a quit (or a crash) leaves the thread on its old provider, says so, and never sends what was written meanwhile", "test", "-p loom-core --test hub_phase3 a_handoff_cut_off_by_a_quit"),
+    ("Q1.git-level", Q1, "U1", "Checkpoints, the diff and diff comments work across a handoff: a pre-handoff checkpoint reverts files after it, and comments reach the new provider", "test", "-p loom-core --test hub_phase3 checkpoints_diff_comments"),
+    ("Q1.chat-revert", Q1, "U1", "A chat revert across a handoff goes back to the earlier provider's session when it is that point in time, otherwise a fresh session on the current provider; no packet either way", "test", "-p loom-core --test hub_phase3 a_chat_revert_across_a_handoff"),
+    ("Q1.usage", Q1, "U1", "Usage rows are attributed to the right provider (the summary call to the receiving one) and the cost checkpoint restarts with the new session", "test", "-p loom-core --test hub_phase3 a_claude_thread_continues_on_pi a_pi_thread_continues_on_claude"),
+    ("Q1.suggest", Q1, "U1", "The coordinator's suggest_handoff only produces a card (dismissable; accepting it is the ordinary handoff), and its thread table shows each thread's provider", "test", "-p loom-core --test hub_phase3 the_coordinator_can_only_suggest"),
+    ("Q1.ui-menu", Q1, "U1", "UI: Continue on pi from the thread menu; the event card with its Show packet disclosure; the strip says 'Fix tests handed off from claude to pi'; the header shows 'claude, then pi'", "test", "-p loom-app --test ui_phase3 a_thread_continues_on_pi_from_its_menu"),
+    ("Q1.ui-parked", Q1, "U1", "UI: a parked thread offers Continue on pi beside Resume now, and pressing it runs the pending turn on pi", "test", "-p loom-app --test ui_phase3 a_parked_thread_offers"),
+    ("Q1.ui-unavailable", Q1, "U1", "UI: with pi missing the control is disabled and the reason is written beside it (and in the menu)", "test", "-p loom-app --test ui_phase3 without_pi_the_handoff_control"),
+    ("Q1.ui-suggestion", Q1, "U1", "UI: the coordinator's suggestion card with Continue and Dismiss", "test", "-p loom-app --test ui_phase3 the_coordinators_handoff_suggestion"),
+    ("Q1.packet-unit", Q1, "U1", "Packet assembly: last 10 turns verbatim, messages never sent left out, long messages cut with a pointer, summary parsed from schema / fence / bare object, models and efforts translated", "test", "-p loom-core --lib handoff"),
+    ("Q1.scene.handoff-packet", Q1, "U1", "Scene: a thread handed off from claude to pi with its packet open and the trail in the header", "scene", "handoff-packet"),
+    ("Q1.scene.handoff-preparing", Q1, "U1", "Scene: a handoff being prepared (dither field and words)", "scene", "handoff-preparing"),
+    ("Q1.scene.parked-handoff", Q1, "U1", "Scene: a parked thread offering Continue on pi beside Resume now", "scene", "parked-handoff"),
+    ("Q1.scene.handoff-unavailable", Q1, "U1", "Scene: the handoff control disabled with its reason when pi is missing", "scene", "handoff-unavailable"),
+    ("Q1.scene.handoff-suggestion", Q1, "U1", "Scene: the coordinator's handoff suggestion card", "scene", "handoff-suggestion"),
+    ("Q1.real.R17", Q1, "U1", "REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone", "real", "r17"),
+    ("Q1.real.R18", Q1, "U1", "REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone", "real", "r18"),
     # ---- Q1 same-thread provider handoff (U1): end ----
     # ---- Q2 fan-out compare (U2): end ----
     # ---- Q3 session import (U3): end ----
@@ -280,6 +303,11 @@ SCENE_KEYS = {
     "thread-parked": ["thread-park", "thread-continue", "thread-state", "strip-chip:t-0002"],
     "strip-finished": ["strip", "strip-field", "strip-chip:t-0001"],
     # ---- Phase 3: each milestone's scenes go directly above its own "end" line. ----
+    "handoff-packet": ["thread-trail", "handoff:8", "handoff:8:toggle", "handoff:8:packet", "thread-menu", "strip-chip:t-0001"],
+    "handoff-preparing": ["handoff:8", "strip-chip:t-0001"],
+    "parked-handoff": ["thread-park", "thread-continue", "thread-handoff", "thread-handoff-reason"],
+    "handoff-unavailable": ["thread-handoff", "thread-handoff-reason", "thread-continue"],
+    "handoff-suggestion": ["hsuggest:10", "hsuggest:10:continue", "hsuggest:10:dismiss"],
     # ---- Q1 scenes: end ----
     # ---- Q2 scenes: end ----
     # ---- Q3 scenes: end ----

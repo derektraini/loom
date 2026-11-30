@@ -29,6 +29,8 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 | Moments | `launch` (the launch letter-mark), `conv-welcome-name`, `conv-welcome-veil`, `empty-art`, `thread-working` |
 | Dialogs | `confirm-cancel`, `confirm-delete`, `confirm-replace`, `confirm-worktrees`, `toast:<id>` |
 
+| Handoff (Q1) | `thread-menu-handoff` (Continue on the other provider), `thread-handoff` (on a parked thread, beside Resume now), `thread-handoff-reason`, `thread-trail` (provider trail in the header), `handoff:<n>` (the event in the transcript), `handoff:<n>:toggle` (Show packet), `handoff:<n>:packet`, `hsuggest:<n>`, `hsuggest:<n>:continue`, `hsuggest:<n>:dismiss`, `hsuggest:<n>:reason` |
+
 <!-- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line -->
 
 <!-- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line -->

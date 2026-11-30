@@ -561,6 +561,66 @@ fn r16(s: &mut S) -> Check {
     Ok(format!("one batched message (\"1. greeting.txt:1 …\") reached the thread; it changed the line from {:?} to {:?}; the comment is marked sent and stays open until checked off", before.trim(), after.trim()))
 }
 
+/// Q1: a real thread told a code word on `from` continues on the other provider, which must
+/// answer the code word from the handoff packet alone (its session is new).
+fn handoff_check(s: &mut S, from: &str) -> Check {
+    let to = loom_core::handoff::other_provider(from);
+    let pi = loom_engine::pi::Pi::resolve().probe();
+    if pi.path.is_none() {
+        return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
+    }
+    if !pi.usable() {
+        return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
+    }
+    if from == "pi" {
+        let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
+        s.hub.send(Command::UpdateProject { slug: "smoke".into(), patch: ProjectPatch { threads: Some(choice), ..ProjectPatch::default() } });
+        s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.provider == "pi"))?;
+    }
+    // A word no model could guess: only the earlier conversation holds it.
+    let word = format!("ORCHID-{}", loom_core::now() % 100_000);
+    s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Code word".into(), prompt: format!("Do not use any tools. The code word for this thread is {word}. Remember it. Reply with just the word NOTED."), repo: None });
+    s.wait(&format!("the first turn on {from}"), 240, |s| s.settled("t-0001"))?;
+    let first = s.thread("t-0001").ok_or("no thread")?;
+    if first.provider != from || matches!(first.state, ThreadState::WaitingOnYou) {
+        return Err(format!("BLOCKED the first turn did not complete on {from}: provider {}, state {:?} ({})", first.provider, first.state, first.reason));
+    }
+    s.hub.send(Command::Handoff { slug: "smoke".into(), tid: "t-0001".into(), to: None });
+    let done = |s: &S| s.store.transcript("smoke", "t-0001").iter().rev().find(|i| i.kind == "handoff").is_some_and(|i| i.status != "preparing");
+    s.wait("the handoff", 240, done)?;
+    let item = s.store.transcript("smoke", "t-0001").into_iter().rev().find(|i| i.kind == "handoff").unwrap();
+    let t = s.thread("t-0001").ok_or("no thread")?;
+    if item.status != "done" || t.provider != to {
+        return Err(format!("the handoff did not complete: item {} ({}), provider {}", item.status, item.detail, t.provider));
+    }
+    if t.native_session_id == first.native_session_id || t.started {
+        return Err("the receiving side did not get a fresh session".into());
+    }
+    let turns = t.turns;
+    s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not use any tools. What is this thread's code word? Reply with just the code word.".into() });
+    s.wait(&format!("the turn on {to}"), 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
+    let after = s.thread("t-0001").unwrap();
+    if after.provider != to || matches!(after.state, ThreadState::WaitingOnYou) && after.limit_park.is_none() && after.last_report.is_empty() {
+        return Err(format!("the turn on {to} failed: provider {}, state {:?} ({})", after.provider, after.state, after.reason));
+    }
+    let tr = s.store.transcript("smoke", "t-0001");
+    let said: String = tr.iter().filter(|i| i.n > item.n && (i.kind == "assistant" || i.kind == "report")).map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
+    if !said.to_uppercase().contains(&word) {
+        return Err(format!("{to} did not know the code word {word}: it said {:?}", clip(&said, 200)));
+    }
+    let summary_by = if item.detail.starts_with("Summary written by") { "a summary written by the receiving provider's one-shot" } else { "a summary assembled from the record (the one-shot gave none)" };
+    let rows: Vec<UsageRow> = s.store.usage("smoke").into_iter().filter(|r| r.thread.as_deref() == Some("t-0001")).collect();
+    Ok(format!("a thread told {word} on {from} was handed off to {to} ({summary_by}); the fresh {to} session answered {:?}; usage rows by provider: {from} {}, {to} {}", clip(&said.replace('\n', " "), 60), rows.iter().filter(|r| r.provider == from).count(), rows.iter().filter(|r| r.provider == to).count()))
+}
+
+fn r17(s: &mut S) -> Check {
+    handoff_check(s, "claude")
+}
+
+fn r18(s: &mut S) -> Check {
+    handoff_check(s, "pi")
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -597,7 +657,9 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r14" => r14(&mut s),
         "r15" => r15(&mut s),
         "r16" => r16(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16)"),
+        "r17" => r17(&mut s),
+        "r18" => r18(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16 r17 r18)"),
     };
     s.hub.shutdown();
     match result {

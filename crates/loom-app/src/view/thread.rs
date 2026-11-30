@@ -49,6 +49,17 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             s.send(Command::LoadReview { slug: sl.clone(), tid: th.clone() });
         }));
     }
+    // Continue on the other provider, in place. Disabled with the reason when it cannot.
+    let other = loom_core::handoff::other_provider(&t.provider);
+    let block = s.handoff_block(t);
+    {
+        let (sl, th) = (slug.clone(), tid.to_owned());
+        let why = block.clone().unwrap_or_else(|| format!("Same thread, worktree and checkpoints; a fresh {other} session is briefed with a handoff packet."));
+        menu = menu.item(MenuItem::new(format!("Continue on {other}")).key("thread-menu-handoff").disabled(block.is_some() || t.state == ThreadState::Resolved).description(why).on_select(move |s: &mut UiState| {
+            s.open_menu = None;
+            s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: None });
+        }));
+    }
     // Per-thread model: applies the next time the thread's process starts.
     if t.provider == "claude" {
         menu = menu.separator().group_label("Model for this thread");
@@ -83,6 +94,12 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         _ => "research".to_owned(),
     };
     let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(theme::faint(k, format!("{} · {} · {}", t.id, t.model, place)).truncate().grow(1.0).shrink());
+    let trail = t.provider_trail();
+    if trail.len() > 1 {
+        // The providers this thread has run on, oldest first.
+        let words = trail.join(", then ");
+        meta = meta.child(theme::faint(k, words.clone()).key("thread-trail").label(format!("Ran on {words}")).nowrap());
+    }
     if t.provider != "claude" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
@@ -123,6 +140,24 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         top = top.child(
             row().w_full().px(14.0).pb(8.0).gap(10.0).center_y().child(text(words).key("thread-park").font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).shrink()).child(Button::new("Resume now").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ContinueAfterLimit { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-continue")),
         );
+        // Or hand the pending turn to the other provider instead of waiting for the reset.
+        let (sl, th) = (slug.clone(), tid.to_owned());
+        let mut alt = row().w_full().px(14.0).pb(8.0).gap(10.0).center_y().child(
+            Button::new(format!("Continue on {other}"))
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(block.is_some())
+                .help(format!("Hand this thread and its interrupted turn to {other}. Nothing more is sent to {}.", t.provider))
+                .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: None }))
+                .build(k)
+                .press_scale(crate::theme::motion::PRESS_SCALE)
+                .key("thread-handoff"),
+        );
+        alt = alt.child(match &block {
+            Some(why) => text(why.clone()).key("thread-handoff-reason").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap().grow(1.0).shrink(),
+            None => theme::faint(k, format!("instead of waiting: {other} takes the interrupted turn over, with a handoff packet.")).key("thread-handoff-reason").wrap().grow(1.0).shrink(),
+        });
+        top = top.child(alt);
     }
 
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
@@ -133,6 +168,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
             "permission" => item(k, &slug, tid, it),
+            "handoff" => handoff(s, k, tid, it),
             _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, k.dark), || item(k, &slug, tid, it)),
         });
     }
@@ -278,6 +314,48 @@ fn queue(k: &Kit, slug: &str, tid: &str, items: &[TranscriptItem], working: bool
 /// picture under Reduce Motion.
 pub fn live_frame(s: &UiState) -> crate::dither::Frame {
     if s.reduced_motion.get() { s.field.still_frame() } else { s.field.frame() }
+}
+
+/// A handoff in the thread: being prepared (the dither field and words), done (who wrote the
+/// summary, and the packet one click away), or why it did not happen.
+fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
+    let key = format!("item:{}", it.n);
+    let (from, to) = (it.id.as_str(), it.tool.as_str());
+    let inner = match it.status.as_str() {
+        "preparing" => row().key(format!("handoff:{}", it.n)).gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, format!("Preparing the handoff to {to}…"))),
+        "done" => {
+            let open_key = format!("{tid}:{}", it.n);
+            let open = s.packets_open.contains(&open_key);
+            let toggle = Button::new(if open { "Hide packet" } else { "Show packet" })
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .expanded(open)
+                .help("What the new session was told: the project instructions, the summary and the last turns")
+                .on_press(move |s: &mut UiState| {
+                    if !s.packets_open.remove(&open_key) {
+                        s.packets_open.insert(open_key.clone());
+                    }
+                })
+                .build(k)
+                .press_scale(theme::motion::PRESS_SCALE)
+                .key(format!("handoff:{}:toggle", it.n));
+            let mut c = theme::card(k)
+                .key(format!("handoff:{}", it.n))
+                .role("group")
+                .label(format!("Handed off from {from} to {to}"))
+                .child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(rune::icon(&theme::THREAD, 14.0).color(k.c.icon_muted)).child(text(format!("Handed off from {from} to {to}")).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink()).child(toggle))
+                .child(row().w_full().px(12.0).pt(4.0).pb(10.0).child(theme::faint(k, it.detail.clone()).wrap()));
+            if open {
+                c = c.child(theme::motion::appear(col().key(format!("handoff:{}:packet", it.n)).w_full().px(12.0).pb(12.0).child(col().w_full().max_h(360.0).min_h(0.0).px(10.0).py(8.0).radius(k.radius.md).fill(k.c.layer_02).scroll(ScrollSpec::default()).child(Markdown::new(it.text.clone()).selectable(true).wrap_anywhere(true).build(k))), theme::motion::CARD));
+            }
+            c
+        }
+        status => {
+            let words = if it.detail.is_empty() { format!("The handoff to {to} did not happen ({status}). The thread is still on {from}.") } else { it.detail.clone() };
+            row().key(format!("handoff:{}", it.n)).w_full().child(text(words).font(k.ty.small).color(k.c.warning.icon).wrap())
+        }
+    };
+    col().key(key).w_full().child(inner)
 }
 
 fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {

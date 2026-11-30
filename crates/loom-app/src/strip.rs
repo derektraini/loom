@@ -200,7 +200,8 @@ pub fn model(s: &UiState) -> Model {
             let fresh = |until: f64| until > clock;
             if let Some(n) = s.notes.iter().find(|n| n.slug == *slug && n.tid == t.id && fresh(n.until)) {
                 // A named event (finished, resumed) is this thread's one truth while it is fresh.
-                chips.push(chip(t, n.text.clone(), false, None, n.tone));
+                let text = if n.whole { format!("{} {}", clip(&t.title, 36), n.text) } else { n.text.clone() };
+                chips.push(chip(t, text, n.whole, None, n.tone));
                 continue;
             }
             match t.state {
@@ -436,7 +437,7 @@ mod tests {
         // A live window, not a fixture: fixtures hold the band so a capture can show it.
         s.fixture = false;
         s.clock = 100.0;
-        s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "finished: ready for review".into(), tone: Tone::Good, finished: true, at: 100.0, until: 100.0 + FINISHED_SECS });
+        s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "finished: ready for review".into(), tone: Tone::Good, finished: true, whole: false, at: 100.0, until: 100.0 + FINISHED_SECS });
         let m = model(&s);
         assert_eq!(m.mode, Mode::Finished);
         assert_eq!(m.chips[0].sentence(), "Fix flaky checkout total test: finished: ready for review");

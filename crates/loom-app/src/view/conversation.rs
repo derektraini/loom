@@ -130,6 +130,7 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
         "suggestions" => suggestions(k, slug, key, e),
         "proposal" => proposal(k, slug, key, e),
         "route_choice" => route_choice(s, k, slug, key, e),
+        "handoff_suggestion" => handoff_suggestion(s, k, slug, key, e),
         _ => row().key(key).w_full().child(text(e.text.clone()).font(k.ty.small).color(k.c.text_faint).wrap()),
     }
 }
@@ -233,6 +234,50 @@ fn proposal(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
                 .child(Button::new("Apply").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ApplyProposal { slug: a.clone(), entry: n, apply: true })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("proposal:{n}:apply")))
         }
         other => row().w_full().px(14.0).pb(12.0).child(theme::faint(k, if other == "applied" { "Applied" } else { "Dismissed" })),
+    };
+    card = card.child(footer);
+    card
+}
+
+/// The coordinator may only *suggest* that a thread continue on the other provider; the user
+/// continues it or dismisses the card.
+fn handoff_suggestion(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
+    let n = e.n;
+    let tid = e.thread.clone().unwrap_or_default();
+    let t = s.thread(&tid);
+    let title = t.map(|t| t.title.clone()).unwrap_or_else(|| tid.clone());
+    // `now` is the provider the thread is on as the card is drawn.
+    let (now, to) = match t {
+        Some(t) => (t.provider.clone(), loom_core::handoff::other_provider(&t.provider).to_owned()),
+        None => (String::new(), String::new()),
+    };
+    let heading = if to.is_empty() || e.status != "open" { format!("Suggested handoff: {title}") } else { format!("Suggested: continue {title} on {to}") };
+    let mut card = theme::card(k)
+        .key(key)
+        .child(col().key(format!("hsuggest:{n}")).role("group").label(heading.clone()).w_full().px(14.0).pt(12.0).pb(6.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base).wrap()).child(theme::faint(k, e.text.clone()).wrap()));
+    let footer = match e.status.as_str() {
+        "open" => {
+            let block = t.and_then(|t| s.handoff_block(t)).or_else(|| t.is_none().then(|| "That thread no longer exists.".to_owned()));
+            let (c, d, th) = (slug.to_owned(), slug.to_owned(), tid.clone());
+            let mut r = row().w_full().px(14.0).pb(12.0).gap(8.0).center_y();
+            r = r.child(match &block {
+                Some(why) => text(why.clone()).key(format!("hsuggest:{n}:reason")).font(k.ty.text_xsmall).color(k.c.warning.icon).wrap().grow(1.0).shrink(),
+                None => theme::faint(k, format!("Nothing happens until you choose. The thread keeps its worktree and checkpoints and continues on {to} with a handoff packet.")).wrap().grow(1.0).shrink(),
+            });
+            r.child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::DismissCard { slug: d.clone(), entry: n })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("hsuggest:{n}:dismiss")))
+                .child(
+                    Button::new(if to.is_empty() { "Continue".to_owned() } else { format!("Continue on {to}") })
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Small)
+                        .disabled(block.is_some())
+                        .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: c.clone(), tid: th.clone(), to: None }))
+                        .build(k)
+                        .press_scale(crate::theme::motion::PRESS_SCALE)
+                        .key(format!("hsuggest:{n}:continue")),
+                )
+        }
+        "done" => row().w_full().px(14.0).pb(12.0).child(theme::faint(k, format!("Handed off{}", if now.is_empty() { String::new() } else { format!("; {title} is on {now} now") }))),
+        _ => row().w_full().px(14.0).pb(12.0).child(theme::faint(k, "Dismissed")),
     };
     card = card.child(footer);
     card

@@ -40,6 +40,16 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("thread-checkpoints", thread_checkpoints),
     // The Review page with comments on diff lines: open, resolved, sent, and one being written.
     ("review-comments", review_comments),
+    // Q1: a thread handed off from claude to pi, with its packet open and the trail in the header.
+    ("handoff-packet", handoff_packet),
+    // Q1: a handoff being prepared (the dither field and words).
+    ("handoff-preparing", handoff_preparing),
+    // Q1: a parked thread offering "Continue on pi" beside Resume now.
+    ("parked-handoff", parked_handoff),
+    // Q1: the same, with pi missing: the control is disabled and says why.
+    ("handoff-unavailable", handoff_unavailable),
+    // Q1: the coordinator's handoff suggestion card.
+    ("handoff-suggestion", handoff_suggestion),
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -301,6 +311,91 @@ fn thread_parked(s: &mut UiState) {
     s.open_thread = Some("t-0002".into());
 }
 
+// ---- Q1 handoff scenes -----------------------------------------------------------------------
+
+fn probe_pi() -> Probe {
+    Probe { provider: "pi".into(), path: Some("/Users/you/.local/node/bin/pi".into()), source: "path".into(), version: Some("1.7.0".into()), signed_in: Some(true), problems: vec![] }
+}
+
+/// Fix flaky checkout total test (t-0001), two turns on claude so far.
+fn handoff_turns() -> Vec<TranscriptItem> {
+    vec![
+        TranscriptItem { status: "sent".into(), ..item(1, "user", "The checkout total test fails about one run in five. Find out why and fix it.") },
+        tool(2, "Bash", "pnpm vitest run src/cart --repeat 20", "ok"),
+        item(3, "assistant", "It fails when the run crosses midnight UTC: `cartTotal` reads the date for the tax table. Pinning the clock and fixing a half-cent rounding bug."),
+        TranscriptItem { status: "done".into(), ..item(4, "report", "Pinned the test clock and fixed a half-cent rounding bug in cart/total.ts. 3 files changed, tests pass 50/50 runs.") },
+        TranscriptItem { status: "sent".into(), ..item(5, "user", "Good. Keep the rounding change behind the roundingV2 flag for now.") },
+        tool(6, "Edit", "/src/cart/total.ts", "ok"),
+        TranscriptItem { status: "done".into(), ..item(7, "report", "The rounding change is behind roundingV2 (default off). Tests pass with the flag on and off.") },
+    ]
+}
+
+fn handoff_packet(s: &mut UiState) {
+    base(s);
+    s.probes = vec![probe_ok(), probe_pi()];
+    s.open_thread = Some("t-0001".into());
+    let items = handoff_turns();
+    let summary = loom_core::handoff::Summary {
+        goal: "Make the checkout total test pass reliably.".into(),
+        decisions: vec!["Pin the test clock: the failure comes from runs that cross midnight UTC.".into(), "Keep the rounding change behind the roundingV2 flag, default off (the user asked).".into()],
+        state: "Fixed and committed on loom/checkout-redesign/t-0001-fix-flaky-checkout-total-test: the pinned clock, the rounding fix behind roundingV2, and a regression test. Tests pass 50/50 with the flag on and off.".into(),
+        open_questions: vec!["When should roundingV2 be turned on by default?".into()],
+    };
+    let packet = loom_core::handoff::packet(&loom_core::handoff::PacketParts { from: "claude", to: "pi", title: "Fix flaky checkout total test", instructions: "Run `pnpm test` before every report. Never push.", summary: &summary, generated: true, items: &items });
+    let mut tr = items;
+    tr.push(TranscriptItem { id: "claude".into(), tool: "pi".into(), status: "done".into(), detail: "Summary written by pi (haiku), in one call with no tools.".into(), ..item(8, "handoff", &packet) });
+    tr.push(TranscriptItem { status: "sent".into(), ..item(9, "user", "Add a changelog entry for the fix.") });
+    let v = s.view_mut().unwrap();
+    let t = &mut v.threads[0];
+    t.segments = vec![
+        Segment { provider: "claude".into(), native_session_id: "00000000-0000-4000-8000-000000000000".into(), since: NOW - 840, since_turn: 0, since_n: 0 },
+        Segment { provider: "pi".into(), native_session_id: "11111111-0000-4000-8000-000000000000".into(), since: NOW - 120, since_turn: 2, since_n: 8 },
+    ];
+    t.provider = "pi".into();
+    t.model = "haiku".into();
+    t.native_session_id = "11111111-0000-4000-8000-000000000000".into();
+    t.state = ThreadState::Working;
+    v.transcripts.insert("t-0001".into(), tr);
+    v.activity.retain(|a| a.tid != "t-0001");
+    s.packets_open.insert("t-0001:8".into());
+    s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "handed off from claude to pi".into(), tone: crate::strip::Tone::Normal, finished: false, whole: true, at: 0.0, until: 1.0e9 });
+    settle_field(s);
+}
+
+fn handoff_preparing(s: &mut UiState) {
+    base(s);
+    s.probes = vec![probe_ok(), probe_pi()];
+    s.open_thread = Some("t-0001".into());
+    let mut tr = handoff_turns();
+    tr.push(TranscriptItem { id: "claude".into(), tool: "pi".into(), status: "preparing".into(), ..item(8, "handoff", "") });
+    let v = s.view_mut().unwrap();
+    v.transcripts.insert("t-0001".into(), tr);
+    s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "preparing the handoff to pi".into(), tone: crate::strip::Tone::Normal, finished: false, whole: false, at: 0.0, until: 1.0e9 });
+    settle_field(s);
+}
+
+fn parked_handoff(s: &mut UiState) {
+    thread_parked(s);
+    s.probes = vec![probe_ok(), probe_pi()];
+}
+
+fn handoff_unavailable(s: &mut UiState) {
+    // The base fixture's pi probe says "not installed".
+    thread_parked(s);
+}
+
+fn handoff_suggestion(s: &mut UiState) {
+    strip_parked(s);
+    s.probes = vec![probe_ok(), probe_pi()];
+    let v = s.view_mut().unwrap();
+    v.conv.push(conv(8, "user", "Is the Apple Pay thread stuck?"));
+    v.conv.push(conv(9, "coordinator", "It is parked on your claude usage limit until 3:40 PM. pi could pick it up now if you want."));
+    let mut card = conv(10, "handoff_suggestion", "Parked on the usage limit for another 45 minutes; pi could continue it now.");
+    card.thread = Some("t-0002".into());
+    card.status = "open".into();
+    v.conv.push(card);
+}
+
 fn thread_checkpoints(s: &mut UiState) {
     base(s);
     s.open_thread = Some("t-0001".into());
@@ -367,7 +462,7 @@ fn composer_queue(s: &mut UiState) {
 
 fn strip_finished(s: &mut UiState) {
     strip_base(s);
-    s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "finished: ready for review".into(), tone: crate::strip::Tone::Good, finished: true, at: 0.0, until: 1.0e9 });
+    s.notes.push(StripNote { slug: "checkout-redesign".into(), tid: "t-0001".into(), text: "finished: ready for review".into(), tone: crate::strip::Tone::Good, finished: true, whole: false, at: 0.0, until: 1.0e9 });
     settle_field(s);
 }
 
