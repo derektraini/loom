@@ -257,7 +257,8 @@ fn fan_out_from_the_dialog_compare_comment_on_a_candidate_pick_a_winner_and_reop
     click(&mut rt, "thread-archived-reopen");
     pump_until(&mut rt, 10.0, "reopened", |rt| rt.state.thread("t-0003").is_some_and(|t| !t.archived) && !has(rt, "thread-archived"));
     assert_eq!(std::fs::read_to_string(wt3.join("u.txt")).unwrap(), "untracked\n");
-    assert!(screen_text(&rt).contains("uncommitted and untracked ones included"));
+    // The thread's own line about the reopen arrives just after its state does.
+    pump_until(&mut rt, 5.0, "the reopen line in the thread", |rt| screen_text(rt).contains("uncommitted and untracked ones included"));
     loom_app::bridge::shutdown(&mut rt.state);
 }
 
