@@ -362,5 +362,21 @@
  "R4.ui-tooltip-timing",
  "R4.windowed.checkpoints",
  "R4.windowed.composers",
- "R4.windowed.tooltip"
+ "R4.windowed.tooltip",
+ "R5.banner",
+ "R5.display-unit",
+ "R5.letter-colours",
+ "R5.light-theme",
+ "R5.lint",
+ "R5.no-text-glyph-visuals",
+ "R5.overview-states",
+ "R5.prompt-states",
+ "R5.scene.overview-states",
+ "R5.scene.sidebar-icons-all",
+ "R5.settings-general",
+ "R5.sidebar-icons",
+ "R5.state-names-lint",
+ "R5.tiles-pairwise",
+ "R5.ui-overview-groups",
+ "R5.ui-settings"
 ]
