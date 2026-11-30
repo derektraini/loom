@@ -13,9 +13,15 @@ impl Hub {
     fn running_in(&self, slug: &str) -> usize {
         self.projects.get(slug).map(|p| p.live.values().filter(|l| l.holds_slot()).count()).unwrap_or(0)
     }
-    fn has_slot(&self, slug: &str) -> bool {
+    /// May this thread take a worker slot now? The hard ceiling of 2, except for a member of an
+    /// active fan-out group, which may start while fewer than 4 run (`crate::fanout::may_start`).
+    pub(crate) fn has_slot_for(&self, slug: &str, tid: &str) -> bool {
         let cap = self.projects.get(slug).map(|p| p.meta.parallel_cap()).unwrap_or(1);
-        self.running_total() < HARD_MAX_PARALLEL && self.running_in(slug) < cap
+        crate::fanout::may_start(self.running_total(), self.running_in(slug), cap, self.fanout_member_active(slug, tid))
+    }
+    /// Workers holding a slot right now, across every project (tests and the fan-out dialog).
+    pub(crate) fn workers_running(&self) -> usize {
+        self.running_total()
     }
 
     pub(crate) fn save_thread(&self, slug: &str, tid: &str) {
@@ -117,6 +123,29 @@ impl Hub {
         effort: Option<&str>,
         origin: &str,
     ) -> Option<String> {
+        let tid = self.create_thread(slug, title, prompt, repo, base, kind, provider, model, effort, origin, true)?;
+        self.start_queued();
+        Some(tid)
+    }
+
+    /// [`Hub::start_thread`] without giving out worker slots: the caller finishes setting the
+    /// thread up (a fan-out pins its base) and then calls `start_queued`. `card`: show a thread
+    /// card in the conversation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_thread(
+        &mut self,
+        slug: &str,
+        title: &str,
+        prompt: &str,
+        repo: Option<&str>,
+        base: Option<&str>,
+        kind: Option<&str>,
+        provider: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        origin: &str,
+        card: bool,
+    ) -> Option<String> {
         let now = self.now();
         let worktree_root = self.store.worktree_root(&self.cfg);
         let p = self.projects.get_mut(slug)?;
@@ -216,14 +245,15 @@ impl Hub {
         p.threads.insert(tid.clone(), meta);
         self.save_project(slug);
         self.save_thread(slug, &tid);
-        self.conv_push(slug, "thread_card", title, |e| e.thread = Some(tid.clone()));
+        if card {
+            self.conv_push(slug, "thread_card", title, |e| e.thread = Some(tid.clone()));
+        }
         // The first prompt is persisted as a pending message, then delivered when a slot is free.
         let n = self.tr_push(slug, &tid, "user", prompt.trim(), |i| i.status = "pending".into());
         if let Some(rt) = self.rt(slug, &tid) {
             rt.outbox.push_back((n, prompt.trim().to_owned()));
         }
         self.set_state(slug, &tid, &Ev::Enqueued);
-        self.start_queued();
         Some(tid)
     }
 
@@ -232,10 +262,11 @@ impl Hub {
         loop {
             let mut next: Option<(String, String, i64)> = None;
             for (slug, p) in &self.projects {
-                if p.meta.status != ProjectStatus::Active || !self.has_slot(slug) {
+                if p.meta.status != ProjectStatus::Active {
                     continue;
                 }
-                for t in p.threads.values().filter(|t| t.state == ThreadState::Queued) {
+                // Per thread: a fan-out member may fit where another thread does not.
+                for t in p.threads.values().filter(|t| t.state == ThreadState::Queued && self.has_slot_for(slug, &t.id)) {
                     // A thread whose handoff is being prepared waits: it must start on its new provider.
                     let waiting = p.rt.get(&t.id).is_some_and(|rt| !rt.outbox.is_empty()) && !p.handoffs.contains_key(&t.id);
                     let busy = p.live.get(&t.id).is_some_and(|l| l.holds_slot());
@@ -341,6 +372,10 @@ impl Hub {
         if text.is_empty() {
             return;
         }
+        if t.archived || self.fanout_pending_archive(slug, tid) {
+            self.toast(ARCHIVED_REFUSAL);
+            return;
+        }
         if t.state == ThreadState::Resolved {
             self.set_state(slug, tid, &Ev::Woken);
         }
@@ -360,7 +395,7 @@ impl Hub {
             return;
         }
         let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
-        if in_turn || self.has_slot(slug) {
+        if in_turn || self.has_slot_for(slug, tid) {
             // Mid-turn messages steer the running process; they take no extra slot.
             if in_turn { self.flush_outbox(slug, tid) } else { self.begin(slug, tid) }
         } else {
@@ -377,6 +412,10 @@ impl Hub {
             return;
         };
         if text.is_empty() {
+            return;
+        }
+        if t.archived || self.fanout_pending_archive(slug, tid) {
+            self.toast(ARCHIVED_REFUSAL);
             return;
         }
         let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
@@ -883,6 +922,13 @@ impl Hub {
                 }
             }
             AgentEvent::TurnEnded { reason, final_text, .. } => {
+                // Time in turns, for the compare view's "elapsed" (saved with the turn's end).
+                if live.turn_started > 0 {
+                    let secs = (now - live.turn_started).max(0);
+                    if let Some(t) = p.threads.get_mut(tid) {
+                        t.work_secs += secs;
+                    }
+                }
                 live.in_turn = false;
                 // An interrupt cancels what was queued behind it; otherwise one owed turn is paid.
                 live.pending_turns = if matches!(reason, EndReason::Interrupted) { 0 } else { live.pending_turns.saturating_sub(1) };
@@ -1075,6 +1121,7 @@ impl Hub {
         self.after_turn(slug, tid, completed);
         self.save_thread(slug, tid);
         self.emit_threads(slug);
+        self.fanout_member_changed(slug, tid);
         self.start_queued();
     }
 
@@ -1110,6 +1157,9 @@ fn new_live(run: u64) -> Live {
     Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: String::new(), stream_dirty: false, last_emit: Instant::now(), rules: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None, steering: VecDeque::new(), action: String::new(), action_since: 0, turn_started: 0, last_event: 0 }
 }
 
+/// What an archived fan-out candidate says when it is sent a message.
+pub(crate) const ARCHIVED_REFUSAL: &str = "This candidate was archived when another attempt was picked. Reopen it to send it messages.";
+
 /// claude runs a message that arrives mid-turn as a separate turn afterwards (one more
 /// `TurnEnded`); pi folds a steer into the run in flight (one `agent_settled` for both).
 fn steer_runs_as_its_own_turn(provider: &str) -> bool {
@@ -1127,10 +1177,12 @@ fn prepare(t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> any
             // A preparation interrupted after the worktree was created (a quit during setup)
             // picks the same worktree up again rather than failing on "already exists".
             let resumed = cwd.join(".git").exists() && crate::git::current_branch(&cwd).is_ok_and(|b| &b == branch);
-            let oid = match (&t.base_oid, resumed) {
-                (Some(oid), true) => oid.clone(),
+            let oid = match &t.base_oid {
+                // Pinned already: by an earlier preparation of this worktree, or by a fan-out,
+                // whose attempts all start from the one commit it pinned at creation.
+                Some(oid) => oid.clone(),
                 // Pin the base to a commit once. No fetch.
-                _ => crate::git::resolve_oid(&repo_path, &base)?,
+                None => crate::git::resolve_oid(&repo_path, &base)?,
             };
             if !resumed {
                 if let Err(e) = crate::git::worktree_add(&repo_path, branch, &cwd, &oid) {

@@ -1,5 +1,10 @@
-//! Local git only. Loom never fetches, pushes, forces, resets, prunes or deletes a branch.
+//! Local git only. Loom never fetches, pushes, resets, prunes or deletes a branch.
 //! Worktree creation disables hooks, pins the base to a commit OID once, and is serialized.
+//!
+//! The one forced operation is [`worktree_remove_archived`] (`git worktree remove --force`), used
+//! only to archive a fan-out candidate that was not picked, and only after a checkpoint of the
+//! worktree was taken and verified to equal it file for file: the checkpoint holds everything the
+//! removal discards, the branch stays, and reopening restores the files from it.
 
 use crate::model::GitFacts;
 use anyhow::{Context, Result, bail};
@@ -73,6 +78,50 @@ pub fn worktree_add(repo: &Path, branch: &str, path: &Path, base_oid: &str) -> R
     let p = path.to_string_lossy();
     git_ok(repo, &["worktree", "add", "-b", branch, &p, base_oid]).with_context(|| format!("create worktree {p}"))?;
     Ok(())
+}
+
+/// `git worktree add <path> <branch>` for a branch that already exists (reopening an archived
+/// fan-out candidate). Hooks off, serialized, never forced.
+pub fn worktree_add_existing(repo: &Path, branch: &str, path: &Path) -> Result<()> {
+    let _guard = WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if path.exists() {
+        bail!("worktree path already exists: {}", path.display());
+    }
+    if !branch_exists(repo, branch) {
+        bail!("branch {branch} no longer exists");
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let p = path.to_string_lossy();
+    git_ok(repo, &["worktree", "add", &p, branch]).with_context(|| format!("create worktree {p}"))?;
+    Ok(())
+}
+
+/// Remove an archived candidate's worktree: `git worktree remove --force`. The caller must first
+/// have checkpointed the worktree and verified the checkpoint equals it (see the module header).
+/// The branch is kept. Serialized like every worktree mutation.
+pub fn worktree_remove_archived(repo: &Path, path: &Path) -> Result<()> {
+    let _guard = WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = path.to_string_lossy();
+    git_ok(repo, &["worktree", "remove", "--force", &p]).with_context(|| format!("remove worktree {p}"))?;
+    Ok(())
+}
+
+/// Is `commit` reachable from `branch` (merged into it)?
+pub fn is_ancestor(repo: &Path, commit: &str, branch: &str) -> bool {
+    git(repo, &["merge-base", "--is-ancestor", commit, branch]).map(|o| o.ok).unwrap_or(false)
+}
+
+/// The unified diff between two commits, run in the main repository (an archived candidate has
+/// no worktree; its last checkpoint is a commit there).
+pub fn diff_commits(repo: &Path, from: &str, to: &str) -> Result<String> {
+    Ok(git(repo, &["diff", "--no-color", "--no-ext-diff", from, to])?.stdout)
+}
+
+/// Ignored files in a worktree (what a checkpoint does not keep), as git lists them.
+pub fn ignored_files(worktree: &Path) -> Vec<String> {
+    git_ok(worktree, &["status", "--porcelain", "--ignored=matching", "--untracked-files=all"]).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("!! ")).map(str::to_owned).collect()
 }
 
 /// Commits ahead of the pinned base, uncommitted changes, and whether the work has landed on

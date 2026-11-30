@@ -28,7 +28,7 @@ impl Hub {
     }
 
     /// Where this thread's file snapshots live, or, in plain words, why it has none.
-    fn snapshots(&self, slug: &str, t: &ThreadMeta) -> Result<Snapshots, String> {
+    pub(crate) fn snapshots(&self, slug: &str, t: &ThreadMeta) -> Result<Snapshots, String> {
         let cwd = std::path::Path::new(&t.cwd);
         match (&t.repo, &t.branch) {
             (Some(_), Some(_)) => {
@@ -53,7 +53,8 @@ impl Hub {
         self.emit(UiEvent::Checkpoints { slug: slug.to_owned(), tid: tid.to_owned(), items: self.checkpoints(slug, tid), files_note: note });
     }
 
-    /// Record a checkpoint of the thread as it is now. `kind` is `start`, `turn` or `before_revert`.
+    /// Record a checkpoint of the thread as it is now. `kind` is `start`, `turn`, `before_revert`
+    /// or `archive` (the last one of a fan-out candidate before its worktree is removed).
     pub(crate) fn checkpoint(&mut self, slug: &str, tid: &str, kind: &str, summary: &str) -> Option<Checkpoint> {
         let now = self.now();
         let t = self.projects.get(slug)?.threads.get(tid)?.clone();
@@ -62,7 +63,8 @@ impl Hub {
         let items = self.rt(slug, tid).map(|rt| rt.items.clone()).unwrap_or_default();
         // The starting point is before the first message, whatever is already waiting to be sent.
         let transcript_n = if kind == "start" { 0 } else { items.last().map_or(0, |i| i.n) };
-        let refname = checkpoint::refname(slug, tid, t.turns, (kind == "before_revert").then_some(id));
+        // An archive checkpoint gets a ref of its own: it must never replace the turn's.
+        let refname = if kind == "archive" { format!("{}{:04}-archive-{id}", checkpoint::ref_prefix(slug, tid), t.turns) } else { checkpoint::refname(slug, tid, t.turns, (kind == "before_revert").then_some(id)) };
         let (oid, refname, files_changed) = match self.snapshots(slug, &t) {
             Ok(s) => match s.snapshot(&refname, &format!("Loom checkpoint: {slug}/{tid} {kind} (turn {})", t.turns)) {
                 Ok(oid) => {
@@ -124,6 +126,9 @@ impl Hub {
         }
         if self.handoff_preparing(slug, tid) {
             return self.revert_blocked(slug, tid, "Nothing was reverted. A handoff of this thread is being prepared; revert once it has finished.".into());
+        }
+        if t.archived {
+            return self.revert_blocked(slug, tid, "Nothing was reverted. This candidate is archived and has no worktree; reopen it first.".into());
         }
         let rows = self.checkpoints(slug, tid);
         let Some(cp) = rows.iter().find(|c| c.id == id).cloned() else {

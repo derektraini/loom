@@ -581,10 +581,7 @@ impl Hub {
             }
             // Phase 3 proposals. Each only ever shows a card; nothing here starts work.
             Action::SuggestHandoff { thread, reason } => self.suggest_handoff(slug, thread, reason.as_deref()),
-            Action::SuggestFanout { .. } => {
-                self.note(slug, "The coordinator proposed a fan-out, which this build cannot show yet.");
-                "not available in this build".into()
-            }
+            Action::SuggestFanout { title, prompt, repo, count } => self.suggest_fanout(slug, title, prompt, repo.as_deref(), *count),
             Action::SuggestTodos { .. } => {
                 self.note(slug, "The coordinator proposed todos, which this build cannot show yet.");
                 "not available in this build".into()

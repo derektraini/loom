@@ -578,6 +578,55 @@ impl Default for Config {
     }
 }
 
+/// Q2: while a fan-out group is active, its members may start while fewer than this many workers
+/// run in total (app-wide). Every other thread still needs fewer than [`HARD_MAX_PARALLEL`].
+pub const FANOUT_MAX_PARALLEL: usize = 4;
+/// A fan-out runs this many attempts at most, and at least [`FANOUT_MIN`]; 3 is the default.
+pub const FANOUT_MIN: u8 = 2;
+pub const FANOUT_MAX: u8 = 4;
+pub const FANOUT_DEFAULT: u8 = 3;
+
+/// One fan-out: several attempts at one prompt, each a code thread in its own worktree, all forked
+/// from one pinned commit. A row of `projects/<slug>/fanouts.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FanoutGroup {
+    /// `f-001`.
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    /// The project repository the attempts run in.
+    pub repo: String,
+    /// The base branch, and the one commit of it every attempt starts from (pinned at creation).
+    pub base: String,
+    pub base_oid: String,
+    pub count: u8,
+    /// Member thread ids, attempt 1 first.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// `active` (attempts may run, the ceiling exception holds), `picked` (a winner was merged and
+    /// the others archived) or `closed` (ended without a winner; the attempts stay ordinary threads).
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<String>,
+    pub created: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    /// What archiving did to each loser, in words (kept worktrees say why).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, String>,
+    /// Losers that were reopened as ordinary threads (never archived again by recovery).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reopened: Vec<String>,
+}
+
+impl FanoutGroup {
+    pub fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

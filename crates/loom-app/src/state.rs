@@ -18,6 +18,8 @@ pub enum Screen {
     Main,
     Settings,
     Review,
+    /// Q2: a fan-out's candidates side by side.
+    Compare,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -74,6 +76,21 @@ pub struct CommentDraft {
     pub line: u32,
     pub end_line: u32,
     pub line_text: String,
+}
+
+/// The Fan out dialog's fields.
+pub struct FanoutDialog {
+    pub open: bool,
+    pub prompt: TextEdit,
+    pub count: u8,
+    /// The repository, when the project has several.
+    pub repo: Option<String>,
+}
+
+impl Default for FanoutDialog {
+    fn default() -> FanoutDialog {
+        FanoutDialog { open: false, prompt: TextEdit::new(""), count: FANOUT_DEFAULT, repo: None }
+    }
 }
 
 /// The New project dialog's fields.
@@ -157,6 +174,12 @@ pub struct ProjectView {
     pub comments: HashMap<String, Vec<loom_core::comments::DiffComment>>,
     /// The last revert that was stopped: the thread and the explanation, shown until the next try.
     pub revert_blocked: Option<(String, String)>,
+    /// Q2: fan-out groups, repositories whose main checkout is dirty, workers running app-wide.
+    pub fanouts: Vec<FanoutGroup>,
+    pub dirty_repos: Vec<String>,
+    pub running: usize,
+    /// Compare data per group.
+    pub candidates: HashMap<String, Vec<loom_core::fanout::Candidate>>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -255,6 +278,10 @@ pub struct UiState {
     pub strip_shown: String,
     /// Handoff packets shown open in the thread view (`<tid>:<n>`).
     pub packets_open: std::collections::HashSet<String>,
+    /// Q2: the Fan out dialog, the group the compare page shows, and where Review's Back goes.
+    pub fanout_dialog: FanoutDialog,
+    pub compare: Option<String>,
+    pub review_return: Option<Screen>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -324,6 +351,9 @@ impl UiState {
             strip_said: Vec::new(),
             strip_shown: String::new(),
             packets_open: std::collections::HashSet::new(),
+            fanout_dialog: FanoutDialog::default(),
+            compare: None,
+            review_return: None,
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -752,6 +782,15 @@ impl UiState {
             UiEvent::Comments { slug, tid, items } => {
                 self.views.entry(slug).or_default().comments.insert(tid, items);
                 self.sync_annotations();
+            }
+            UiEvent::Fanouts { slug, groups, dirty, running } => {
+                let v = self.views.entry(slug).or_default();
+                v.fanouts = groups;
+                v.dirty_repos = dirty;
+                v.running = running;
+            }
+            UiEvent::Compare { slug, group, candidates } => {
+                self.views.entry(slug).or_default().candidates.insert(group, candidates);
             }
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----

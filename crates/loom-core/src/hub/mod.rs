@@ -15,6 +15,7 @@ mod comments;
 mod coord;
 mod maint;
 mod handoff;
+mod fanout;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -147,6 +148,18 @@ pub enum Command {
     Handoff { slug: String, tid: String, to: Option<String> },
     /// Dismiss an open conversation card (a handoff suggestion, or another card with a lifecycle).
     DismissCard { slug: String, entry: u64 },
+    /// Start `count` (2 to 4) attempts at one prompt, each its own code thread and worktree, all
+    /// from one pinned commit. `title` may be empty (taken from the prompt); `entry` is the
+    /// suggestion card it came from.
+    FanOut { slug: String, title: String, prompt: String, count: u8, repo: Option<String>, entry: Option<u64> },
+    /// Re-emit the project's fan-out groups (and which main checkouts are dirty).
+    LoadFanouts { slug: String },
+    /// Compute and emit a group's compare data.
+    LoadCompare { slug: String, group: String },
+    /// Merge this attempt through the guarded merge; the others are archived once it has merged.
+    PickWinner { slug: String, group: String, tid: String },
+    /// End a fan-out without a winner (its attempts stay ordinary threads).
+    CloseFanout { slug: String, group: String },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -206,6 +219,11 @@ pub enum UiEvent {
     Comments { slug: String, tid: String, items: Vec<crate::comments::DiffComment> },
     /// A revert was stopped before anything changed; `text` is the plain explanation.
     RevertBlocked { slug: String, tid: String, text: String },
+    /// The project's fan-out groups (replaces the list), the repositories whose main checkout has
+    /// uncommitted changes, and how many workers run app-wide right now.
+    Fanouts { slug: String, groups: Vec<FanoutGroup>, dirty: Vec<String>, running: usize },
+    /// One group's candidates as the compare view shows them (replaces that group's list).
+    Compare { slug: String, group: String, candidates: Vec<crate::fanout::Candidate> },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -412,6 +430,8 @@ pub(crate) struct Proj {
     pub held: Vec<HeldMessage>,
     /// Handoffs whose summary is being written, by thread.
     pub handoffs: HashMap<String, handoff::HandoffRun>,
+    /// Fan-out groups (`fanouts.json`), oldest first.
+    pub fanouts: Vec<FanoutGroup>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -591,6 +611,7 @@ impl Hub {
             activity_sent: Vec::new(),
             held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
             handoffs: HashMap::new(),
+            fanouts: self.store.fanouts(slug),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -692,6 +713,7 @@ impl Hub {
         self.emit_library(slug, Vec::new());
         self.emit_usage(slug);
         self.emit(UiEvent::Schedules { slug: slug.to_owned(), items: self.store.schedules(slug) });
+        self.emit_fanouts(slug);
         // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
         // ----
         // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -824,7 +846,7 @@ impl Hub {
             Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
             Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),
             Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked resolved".into())),
-            Command::ReopenThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Reopen),
+            Command::ReopenThread { slug, tid } => self.reopen_thread(&slug, &tid),
             Command::SetThreadModel { slug, tid, model, effort } => self.set_thread_model(&slug, &tid, model, effort),
             Command::StartSuggestion { slug, entry, index } => self.start_suggestion(&slug, entry, index),
             Command::ApplyProposal { slug, entry, apply } => self.apply_proposal(&slug, entry, apply),
@@ -896,6 +918,11 @@ impl Hub {
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
             Command::Handoff { slug, tid, to } => self.start_handoff(&slug, &tid, to),
             Command::DismissCard { slug, entry } => self.dismiss_card(&slug, entry),
+            Command::FanOut { slug, title, prompt, count, repo, entry } => self.fan_out(&slug, &title, &prompt, count, repo.as_deref(), entry),
+            Command::LoadFanouts { slug } => self.emit_fanouts(&slug),
+            Command::LoadCompare { slug, group } => self.emit_compare(&slug, &group),
+            Command::PickWinner { slug, group, tid } => self.pick_winner(&slug, &group, &tid),
+            Command::CloseFanout { slug, group } => self.close_fanout(&slug, &group),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

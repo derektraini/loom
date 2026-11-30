@@ -220,6 +220,12 @@ impl Store {
     pub fn save_schedules(&self, slug: &str, s: &[Schedule]) -> Result<()> {
         write_json(&self.project_dir(slug).join("schedules.json"), &s)
     }
+    pub fn fanouts(&self, slug: &str) -> Vec<FanoutGroup> {
+        read_json(&self.project_dir(slug).join("fanouts.json")).unwrap_or_default()
+    }
+    pub fn save_fanouts(&self, slug: &str, groups: &[FanoutGroup]) -> Result<()> {
+        write_json(&self.project_dir(slug).join("fanouts.json"), &groups)
+    }
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

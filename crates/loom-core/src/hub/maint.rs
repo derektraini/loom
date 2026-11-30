@@ -241,6 +241,8 @@ impl Hub {
             }
             self.note(slug, text);
         }
+        // A fan-out cut short between its merge and its archive is finished here.
+        self.recover_fanouts(slug);
     }
 
     // ---- child process bookkeeping ----------------------------------------------------------
@@ -471,6 +473,10 @@ impl Hub {
 
     pub(crate) fn load_review(&mut self, slug: &str, tid: &str) {
         let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() else { return };
+        // An archived fan-out candidate has no worktree: its diff comes from its last checkpoint.
+        if t.archived {
+            return self.load_archived_review(slug, &t);
+        }
         let facts = self.git_facts(slug, &t);
         if let Some(tm) = self.thread_mut(slug, tid) {
             tm.git = facts.clone();
@@ -496,6 +502,10 @@ impl Hub {
 
     /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.
     pub(crate) fn merge(&mut self, slug: &str, tid: &str) {
+        if let Some(why) = self.fanout_merge_refusal(slug, tid) {
+            self.toast(why);
+            return;
+        }
         let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() else { return };
         let Some(repo) = t.repo.as_deref().and_then(|r| self.projects.get(slug).and_then(|p| p.meta.repo(r))).cloned() else { return };
         let (Some(branch), Some(base)) = (t.branch.clone(), t.base.clone()) else { return };
@@ -517,6 +527,7 @@ impl Hub {
     }
 
     pub(crate) fn on_merged(&mut self, slug: &str, tid: &str, result: Result<MergeOutcome, String>) {
+        let merged = matches!(result, Ok(MergeOutcome::Merged));
         match result {
             Ok(MergeOutcome::Merged) => {
                 self.tr_push(slug, tid, "system", "Merged into the base branch locally. Nothing was pushed.", |_| {});
@@ -534,6 +545,8 @@ impl Hub {
             }
         }
         self.load_review(slug, tid);
+        // A fan-out's winner: the others are archived now; anything but a merge archives nothing.
+        self.fanout_after_merge(slug, tid, merged);
     }
 
     // ---- schedules --------------------------------------------------------------------------
