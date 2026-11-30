@@ -141,7 +141,7 @@ managed worktree in the place the Mac's conventions give for those.
 | Milestone | Implemented by | Review verdict (Fable) |
 |---|---|---|
 | **Q1** | Opus worker (2 commits, `cd0674f`, `4d4cd4c`; hub, UI, scenes, 13 driven tests, 2 real checks) | ACCEPTED. One fix made by Fable directly rather than sent back (small, and the lane was waiting): the provider trail shared the header row with the id, model and place and squeezed them to "t…"; it now sits on its own line ("Ran on claude, then pi"), with the test's expected text updated to match. Found when reviewing the scene renders for the visual rubric (`M9.visual`), which Fable also recorded for the five new scenes. Read in full: `hub/handoff.rs` and every hub diff, the thread view, the verify rows. Checked specifically: persist-first (the event is on disk before the summary call), the summary is one tool-less one-shot on the receiving provider and its answer is fenced by the event's number, a failed summary still hands off and says so, the parked path writes nothing more to the parked session (the test counts writes on both sides), pause / quit / crash leave the thread on its old provider, cost checkpoint restarts with the new session. Re-ran by Fable: the whole q1 ladder with both real checks (this row's evidence). |
-| **Q2** | Opus worker | pending |
+| **Q2** | Opus worker (3 commits, `35f1d6f`, `b3fafc6`, `1cd709a`; pure ceiling rule, hub, compare page, dialog, 5 scenes, 10 driven tests, 1 real check) | ACCEPTED as delivered, no fixes sent back. Read: the ceiling rule (`fanout::may_start`, `has_slot_for`, `start_queued`) and the archive / reopen path in `hub/fanout.rs`; looked at all five scenes. Checked specifically: `HARD_MAX_PARALLEL` is still 2 and the existing ceiling tests pass unchanged; only members of an active group may use slots 3 and 4, app-wide; picking goes through `Hub::merge` and archives only after `on_merged` reports a merge; a worktree is removed only after a final checkpoint that is verified equal to it, otherwise it is kept and the card says so; no branch or checkpoint ref is ever deleted. |
 | **Q3** | Opus worker | pending |
 | **Q4** | Opus worker (3 commits on `phase3/lane-b`, `5c8c114`..`d115122`; core modules, hub, picker, todo views, 6 scenes, 11 driven tests) | ACCEPTED as delivered, pending integration after Q3. Read: `hub/library2.rs`, the merge guard in `Hub::merge`, the Review page changes, the verify rows; looked at the picker and refused-merge scenes in light and dark. Checked specifically: the guard is in the hub's merge path before anything touches git and names every blocker; todos and prompts are on disk before the UI hears; a suggested todo exists only after Accept. |
 | **Q5** | Opus worker (2 commits on `phase3/lane-b`, `9184b15`, `0e7b475`; icon set and drawing, picker, notification seam, 3 scenes, tests) | ACCEPTED as delivered, pending integration after Q4. Read: the hub and bridge diffs, `deferred.json`; looked at the picker and sidebar scenes in light and dark (icons sit in the kit's own leading slot, row heights unchanged, every row state still reads). Checked specifically: the hub validates the icon id, nothing raises the macOS prompt from a test or a headless run, the notification policy test is untouched, a park is its own kind with "parked" wording. |
@@ -203,6 +203,30 @@ None of these block the ladder; each names what was done in the meantime.
 15. **macOS permission state is not shown** beside "Send test notification": the notification
     library cannot read it without raising the prompt. The button says in place when this
     build cannot post (an unbundled debug run) and what happened otherwise.
+16. **Fan-out starts from the base branch's last commit**, pinned once for the whole group.
+    Uncommitted changes in your checkout are not part of the attempts (the dialog says so when
+    there are any). A snapshot of uncommitted work as the starting point could never go
+    through the guarded merge, which needs a clean checkout.
+17. **When the ceiling exception applies.** While a group's status is active (from Start until
+    a winner is picked or the group is closed), every turn of its members may use slots 3 and
+    4; no other thread may. Two projects cannot stack it past 4 in total.
+18. **Merging any member of an active group counts as picking it**, whether from "Pick as
+    winner" or from that thread's own Review page; the others are then archived.
+19. **A losing attempt that is still working when you pick** is stopped and archived when its
+    turn ends (so its final checkpoint is never taken of a moving worktree).
+20. **Archiving does not keep gitignored files** (`node_modules`, build output): checkpoints
+    never held them (phase 2). The archive note lists them by name. Everything else,
+    committed, uncommitted or untracked, is verified against the final checkpoint before the
+    worktree is removed, and comes back on Reopen. The stricter alternative (keep the worktree
+    whenever ignored files exist) would leave almost every real loser's worktree in place.
+21. **"Close without a winner"** ends a group: the attempts stay as ordinary threads with
+    their worktrees and the ceiling returns to 2.
+22. **Elapsed time on a card is time spent in turns**, not wall time since the fan-out
+    started; cost is the sum of that thread's usage rows ("cost not reported" for a provider
+    that reports none).
+23. **The removal of an archived attempt's worktree is forced** (`git worktree remove
+    --force`), the only forced git operation in Loom, and only after the verified checkpoint
+    above. `git.rs` says so at the top.
 
 ## On first launch (things only Derek can do)
 
