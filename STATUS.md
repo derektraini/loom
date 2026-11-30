@@ -129,7 +129,12 @@ anchors in shared files.
 Two lanes, so two workers can build at once without sharing a checkout or a build folder:
 lane A (Q1, Q2, Q3, in that order) in this worktree; lane B (Q4, Q5) in
 `~/Developer/Worktrees/loom/phase3-lane-b` on branch `phase3/lane-b`, merged here by Fable after
-Q3, one milestone at a time, so the tags read q1 to q5 in order. T3 Code could not prepare the
+Q3, one milestone at a time, so the tags read q1 to q5 in order. Once Q1 was tagged, Q3 was
+started in a third worktree (lane C, `~/Developer/Worktrees/loom/phase3-lane-c`, branch
+`phase3/lane-c`, from the q1 commit) so it builds beside Q2 rather than behind it; Fable merges
+it after q2. Milestone verify runs happen in a fourth checkout
+(`~/Developer/Worktrees/loom/phase3-verify`) on exactly the reviewed commit, so a lane is not
+blocked while its milestone is verified. T3 Code could not prepare the
 second checkout itself (this thread's workspace is not the loom repository), so it is a manually
 managed worktree in the place the Mac's conventions give for those.
 
