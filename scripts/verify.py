@@ -160,7 +160,7 @@ CHECKS = [
     # Things the plan describes that this build does not prove or does not have. Their status and
     # cause live in scripts/deferred.json so the scorecard says so instead of staying silent.
     ("M7.limit-real", 7, "F8", "REAL: the shape of a genuine usage-limit stop", "note", ""),
-    ("M7.project-icon", 7, "F9", "Per-project icon setting", "note", ""),
+    ("M7.project-icon", 7, "F9", "Per-project icon setting", "test", "-p loom-app --test ui_phase3b the_icon_picker_sets_a_project_icon"),
     ("M9.notify-delivery", 9, "F10", "A desktop notification actually delivered from the bundle", "note", ""),
     ("M10.import-session", 10, "F1", "Import a local CLI session into a project (the plan's stretch item)", "note", ""),
     ("M8.pi-parser", 8, "F7", "pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume", "test", "-p loom-engine --lib pi"),
@@ -267,6 +267,17 @@ CHECKS = [
     ("Q4.scene.settings-prompts", Q4, "U4", "Scene: Settings > Prompts with both libraries and a prompt being edited", "scene", "settings-prompts"),
     ("Q4.scene.todo-suggestions", Q4, "U4", "Scene: the coordinator's suggested-todos card, one accepted", "scene", "todo-suggestions"),
     # ---- Q4 prompt library + merge-blocking todos (U4): end ----
+    ("Q5.icon-set", Q5, "U5", "Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark)", "test", "-p loom-core --lib icons"),
+    ("Q5.icon-drawing", Q5, "U5", "Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps", "test", "-p loom-app --lib icons::"),
+    ("Q5.icon-hub", Q5, "U5", "Hub: UpdateProject stores a chosen icon in project.json, refuses an unknown id (falls back to the default), leaves it alone on other edits, and the restarted hub reports it; nothing reaches the CLI", "test", "-p loom-core --test hub_phase3b a_project_icon_is_stored"),
+    ("Q5.ui-icons", Q5, "U5", "UI: a new project shows the default letter-mark in its sidebar row and the Overview; the Settings picker offers every icon as a named radio; choosing a teal letter-mark, then a dither tile, shows in the sidebar and the Overview without changing the row height, and survives a relaunch", "test", "-p loom-app --test ui_phase3b the_icon_picker_sets_a_project_icon"),
+    ("Q5.ui-test-notification", Q5, "U5", "UI: Send test notification posts one labelled test through the poster seam even with Loom in front; unbundled (the real path in this test binary) and unavailable it says so in words and posts nothing; a real park posts only when Loom is not in front, an ordinary turn does not", "test", "-p loom-app --test ui_phase3b send_test_notification_posts"),
+    ("Q5.park-notice", Q5, "U5", "Hub: a thread parked on a usage limit notifies as thread_parked saying 'Parked on a usage limit' with when Loom resumes it, or that it is manual-resume only (no reset reported; auto-resume off), never as needs-input", "test", "-p loom-core --test hub_phase3b a_thread_parked_on_a_usage_limit"),
+    ("Q5.notify-policy", Q5, "U5", "The per-project notification policy test still passes unchanged (default / every turn / off)", "test", "-p loom-app --lib notification_policy"),
+    ("Q5.no-text-glyph-visuals", Q5, "U5", "Hard rule holds with the icons and the picker: no text glyphs as visuals (the letter-mark is a dot matrix drawn as geometry)", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("Q5.scene.settings-icon", Q5, "U5", "Scene: the icon picker in Settings > General with every built-in icon and one chosen", "scene", "settings-icon"),
+    ("Q5.scene.sidebar-icons", Q5, "U5", "Scene: the sidebar with projects carrying different icons (the default included) beside the selected, working, waiting and unread row states", "scene", "sidebar-icons"),
+    ("Q5.scene.settings-notify", Q5, "U5", "Scene: Settings with the Send test notification button and what it says when notifications are unavailable", "scene", "settings-notify"),
     # ---- Q5 project icons + notification path (U5): end ----
 ]
 
@@ -310,6 +321,9 @@ SCENE_KEYS = {
     "settings-prompts": ["settings-tabs", "settings-prompts", "settings-prompt-new", "prompt-form", "prompt-form-name", "prompt-form-desc", "prompt-form-body", "prompt-form-scope", "prompt-form-save", "prompt-form-cancel", "settings-prompt:pr-001", "settings-prompt-edit:pr-001", "settings-prompt-delete:pr-001"],
     "todo-suggestions": ["todosug:10:accept:1", "todosug:10:accept:2", "todosug:10:accept-all", "todosug:10:dismiss", "todosug:10:item:0", "composer-library"],
     # ---- Q4 scenes: end ----
+    "settings-icon": ["settings-tabs", "settings-icon", "settings-icon-current", "settings-icon:letter-indigo", "settings-icon:letter-teal", "settings-icon:letter-green", "settings-icon:letter-amber", "settings-icon:letter-rose", "settings-icon:letter-slate", "settings-icon:tile-weave", "settings-icon:tile-twill", "settings-icon:tile-dusk", "settings-icon:tile-halo"],
+    "sidebar-icons": ["project:checkout-redesign", "project-icon:checkout-redesign", "project-icon:billing-audit", "project-icon:design-system", "project-icon:onboarding-emails", "project-icon:roadmap-2026", "project-icon:search-ranking", "project-icon:docs-site", "project-icon:kanji-notes", "overview-icon"],
+    "settings-notify": ["settings-notify", "settings-notify-test", "settings-notify-result", "settings-notifications"],
     # ---- Q5 scenes: end ----
 }
 

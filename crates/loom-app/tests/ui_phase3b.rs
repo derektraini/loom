@@ -348,3 +348,124 @@ fn the_coordinators_suggested_todos_are_a_card_and_become_todos_only_when_accept
     assert_eq!(rt.state.view().unwrap().todos.len(), 1, "only the accepted item became a todo");
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+// ---- Q5: project icons and the notification path -------------------------------------------
+
+/// The drawn icon under `ancestor`, by its name (the canvas is labelled, hidden from AT).
+fn icon_under(rt: &Runtime<UiState>, ancestor: &str) -> Option<String> {
+    let els = rt.elements();
+    let a = els.iter().find(|e| e.key.as_deref() == Some(ancestor))?;
+    let prefix = a.path.clone();
+    els.iter().filter(|e| e.path.starts_with(&prefix)).filter_map(|e| e.label.clone()).find(|l| l.starts_with("Letter-mark, ") || l.starts_with("Dither tile, "))
+}
+
+fn open_settings(rt: &mut Runtime<UiState>) {
+    click(rt, "settings-open");
+    pump_until(rt, 5.0, "settings", |rt| rt.state.screen == Screen::Settings && has(rt, "settings-icon"));
+}
+
+#[test]
+fn the_icon_picker_sets_a_project_icon_shown_in_the_sidebar_and_overview_and_kept_across_a_relaunch() {
+    let f = Fake::new("q5-icons", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    // Never chosen: the default letter-mark for its own name, in the sidebar row and the Overview.
+    assert_eq!(rt.state.project().unwrap().icon, "");
+    assert_eq!(icon_under(&rt, "project-icon:demo").as_deref(), Some("Letter-mark, indigo"));
+    assert!(inside(&rt, "project:demo", "project-icon:demo"), "the icon sits in the project's own row");
+    assert_eq!(icon_under(&rt, "overview-icon").as_deref(), Some("Letter-mark, indigo"));
+    let row_h = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("project:demo")).unwrap().rect[3];
+
+    open_settings(&mut rt);
+    // Every built-in icon is offered, with a spoken name, the current one checked.
+    for i in loom_core::icons::ICONS {
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("settings-icon:{}", i.id))).unwrap_or_else(|| panic!("no choice for {}", i.id));
+        assert_eq!(e.label.as_deref(), Some(i.name));
+        assert_eq!(e.role, "radio");
+    }
+    assert!(text_under(&rt, "settings-icon-current").contains("Letter-mark, indigo"));
+
+    // A colored letter-mark.
+    click(&mut rt, "settings-icon:letter-teal");
+    pump_until(&mut rt, 5.0, "teal stored", |rt| rt.state.project().is_some_and(|p| p.icon == "letter-teal") && f.home.join("projects/demo/project.json").exists() && std::fs::read_to_string(f.home.join("projects/demo/project.json")).unwrap().contains("\"letter-teal\""));
+    assert!(text_under(&rt, "settings-icon-current").contains("Letter-mark, teal"));
+    // Settings is a full-window page: go back to see the sidebar and the Overview, then return.
+    click(&mut rt, "settings-back");
+    pump_until(&mut rt, 5.0, "main screen", |rt| rt.state.screen == Screen::Main && has(rt, "overview-icon"));
+    assert_eq!(icon_under(&rt, "project-icon:demo").as_deref(), Some("Letter-mark, teal"));
+    assert_eq!(icon_under(&rt, "overview-icon").as_deref(), Some("Letter-mark, teal"));
+    open_settings(&mut rt);
+
+    // A dither tile.
+    click(&mut rt, "settings-icon:tile-twill");
+    pump_until(&mut rt, 5.0, "twill stored", |rt| rt.state.project().is_some_and(|p| p.icon == "tile-twill") && std::fs::read_to_string(f.home.join("projects/demo/project.json")).unwrap().contains("\"tile-twill\""));
+    assert!(text_under(&rt, "settings-icon-current").contains("Dither tile, twill"));
+    click(&mut rt, "settings-back");
+    pump_until(&mut rt, 5.0, "main screen", |rt| rt.state.screen == Screen::Main && has(rt, "overview-icon"));
+    assert_eq!(icon_under(&rt, "project-icon:demo").as_deref(), Some("Dither tile, twill"));
+    assert_eq!(icon_under(&rt, "overview-icon").as_deref(), Some("Dither tile, twill"));
+    let ov = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("overview-icon")).unwrap();
+    assert_eq!(ov.label.as_deref(), Some("Demo icon: Dither tile, twill"));
+    let row_after = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("project:demo")).unwrap().rect[3];
+    assert_eq!(row_h, row_after, "the icon never changes the row's height");
+    loom_app::bridge::shutdown(&mut rt.state);
+    drop(rt);
+
+    // Relaunch: the choice is still there, read back from project.json.
+    let mut rt = f.boot();
+    pump_until(&mut rt, 10.0, "the project after relaunch", |rt| has(rt, "project-icon:demo"));
+    assert_eq!(rt.state.projects.iter().find(|p| p.slug == "demo").unwrap().icon, "tile-twill");
+    assert_eq!(icon_under(&rt, "project-icon:demo").as_deref(), Some("Dither tile, twill"));
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn send_test_notification_posts_one_labelled_test_whatever_the_focus_or_says_it_cannot() {
+    use loom_app::notify::{Recorder, TEST_TITLE};
+    use std::sync::Arc;
+    let f = Fake::new("q5-notify", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    open_settings(&mut rt);
+
+    // This test binary is not the bundled app: the real path says so in place and posts nothing.
+    reveal(&mut rt, "settings-notify-test");
+    assert!(!has(&rt, "settings-notify-result"));
+    click(&mut rt, "settings-notify-test");
+    pump_until(&mut rt, 2.0, "the result", |rt| has(rt, "settings-notify-result"));
+    assert!(text_under(&rt, "settings-notify-result").starts_with("Notifications are not available in this build."), "{}", text_under(&rt, "settings-notify-result"));
+
+    // Unavailable through the seam: the same words, nothing recorded.
+    let off = Arc::new(Recorder::new(false));
+    rt.state.poster = off.clone();
+    rt.state.notify_test = None;
+    click(&mut rt, "settings-notify-test");
+    pump_until(&mut rt, 2.0, "the result", |rt| has(rt, "settings-notify-result"));
+    assert!(text_under(&rt, "settings-notify-result").contains("Only the bundled Loom.app can post them"));
+    assert!(off.posted().is_empty());
+
+    // Available, with Loom in front: the test still posts, exactly once, clearly labelled.
+    let on = Arc::new(Recorder::new(true));
+    assert!(on.focused);
+    rt.state.poster = on.clone();
+    click(&mut rt, "settings-notify-test");
+    pump_until(&mut rt, 2.0, "sent", |rt| text_under(rt, "settings-notify-result").starts_with("Sent."));
+    let posted = on.posted();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].title, TEST_TITLE);
+    assert!(posted[0].body.starts_with("This is only a test."));
+    assert!(text_under(&rt, "settings-notify-result").contains("choose Allow"));
+
+    // A real notification keeps today's rule: skipped while Loom is in front, posted when not.
+    let slug = rt.state.current.clone().unwrap();
+    loom_app::bridge::notify(&mut rt.state, &slug, "thread_parked", "Fix tests", "Parked on a usage limit.");
+    assert_eq!(on.posted().len(), 1, "nothing while focused");
+    let away = Arc::new(Recorder { focused: false, ..Recorder::new(true) });
+    rt.state.poster = away.clone();
+    loom_app::bridge::notify(&mut rt.state, &slug, "thread_parked", "Fix tests", "Parked on a usage limit.");
+    loom_app::bridge::notify(&mut rt.state, &slug, "thread_turn", "Fix tests", "Did a turn.");
+    let p = away.posted();
+    assert_eq!(p.len(), 1, "a park posts; an ordinary turn does not by default");
+    assert_eq!((p[0].title.as_str(), p[0].body.as_str()), ("Fix tests", "Parked on a usage limit."));
+    loom_app::bridge::shutdown(&mut rt.state);
+}

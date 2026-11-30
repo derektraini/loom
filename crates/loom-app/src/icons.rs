@@ -214,12 +214,14 @@ pub fn icon(id: &str, name: &str, size: f32) -> El {
         }
     })
     .size(size, size)
+    // Named for tools and tests; hidden from screen readers, which hear the surrounding element.
+    .label(set::resolve(id).name)
     .a11y_hidden()
 }
 
 /// A project's icon as the sidebar's 16 point avatar.
 pub fn avatar(p: &Project) -> El {
-    icon(&p.icon, &p.name, 16.0)
+    icon(&p.icon, &p.name, 16.0).key(format!("project-icon:{}", p.slug))
 }
 
 /// The icon picker in Settings > General: every built-in icon, the current one ringed.
@@ -331,8 +333,8 @@ mod tests {
             assert!(!seen.contains(&pic), "{p:?} looks like another tile");
             seen.push(pic);
         }
-        // Dusk is a ramp: the bottom row is denser than the top.
-        let row_lit = |r: usize| (0..8).filter(|c| dither::dot(density(Pattern::Dusk, *c, r, 8), *c, r) > 0.5).count();
-        assert!(row_lit(7) > row_lit(0) + 4);
+        // Dusk is a ramp: the bottom half is much denser than the top half.
+        let lit_in = |rows: std::ops::Range<usize>| rows.flat_map(|r| (0..8).map(move |c| (c, r))).filter(|(c, r)| dither::dot(density(Pattern::Dusk, *c, *r, 8), *c, *r) > 0.5).count();
+        assert!(lit_in(4..8) > lit_in(0..4) * 2, "{} {}", lit_in(0..4), lit_in(4..8));
     }
 }

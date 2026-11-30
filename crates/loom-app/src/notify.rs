@@ -7,8 +7,23 @@
 //! permission any other way, and a headless run or a fixture scene never posts.
 
 use crate::state::UiState;
-use rune_notify::Notification;
 use std::sync::Mutex;
+
+/// One notification, as Loom builds it (the system's own type keeps its fields private).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// The project it is about (a click opens it), or "test".
+    pub project: String,
+}
+
+impl Note {
+    fn system(&self) -> rune_notify::Notification {
+        rune_notify::Notification::new(self.id.clone(), self.title.clone()).body(self.body.clone()).info("project", self.project.clone())
+    }
+}
 
 /// Where notifications go.
 pub trait Poster: Send + Sync {
@@ -17,7 +32,7 @@ pub trait Poster: Send + Sync {
     /// Whether a Loom window is frontmost (real notifications are skipped then; the test is not).
     fn app_focused(&self) -> bool;
     /// Post now. False when the system would not take it.
-    fn post(&self, n: &Notification) -> bool;
+    fn post(&self, n: &Note) -> bool;
 }
 
 /// The real system notifications. Never posts from a headless capture.
@@ -30,8 +45,8 @@ impl Poster for System {
     fn app_focused(&self) -> bool {
         rune_notify::app_focused()
     }
-    fn post(&self, n: &Notification) -> bool {
-        self.available() && rune_notify::post(n)
+    fn post(&self, n: &Note) -> bool {
+        self.available() && rune_notify::post(&n.system())
     }
 }
 
@@ -39,14 +54,14 @@ impl Poster for System {
 pub struct Recorder {
     pub available: bool,
     pub focused: bool,
-    pub posted: Mutex<Vec<Notification>>,
+    pub posted: Mutex<Vec<Note>>,
 }
 
 impl Recorder {
     pub fn new(available: bool) -> Recorder {
         Recorder { available, focused: true, posted: Mutex::new(Vec::new()) }
     }
-    pub fn posted(&self) -> Vec<Notification> {
+    pub fn posted(&self) -> Vec<Note> {
         self.posted.lock().unwrap().clone()
     }
 }
@@ -58,7 +73,7 @@ impl Poster for Recorder {
     fn app_focused(&self) -> bool {
         self.focused
     }
-    fn post(&self, n: &Notification) -> bool {
+    fn post(&self, n: &Note) -> bool {
         if self.available {
             self.posted.lock().unwrap().push(n.clone());
         }
@@ -99,7 +114,7 @@ pub fn send_test(s: &mut UiState) -> TestResult {
         TestResult::Unavailable
     } else if !s.poster.available() {
         TestResult::Unavailable
-    } else if s.poster.post(&Notification::new(TEST_ID, TEST_TITLE).body(TEST_BODY).info("kind", "test")) {
+    } else if s.poster.post(&Note { id: TEST_ID.into(), title: TEST_TITLE.into(), body: TEST_BODY.into(), project: "test".into() }) {
         TestResult::Sent
     } else {
         TestResult::Refused

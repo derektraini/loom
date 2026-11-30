@@ -229,7 +229,7 @@ pub fn notify(s: &mut UiState, slug: &str, kind: &str, title: &str, body: &str) 
     if s.poster.available() {
         if !s.poster.app_focused() {
             let id = format!("{slug}:{kind}:{title}");
-            s.poster.post(&rune_notify::Notification::new(id, title).body(body).info("project", slug));
+            s.poster.post(&crate::notify::Note { id, title: title.to_owned(), body: body.to_owned(), project: slug.to_owned() });
         }
     } else if kind != "coordinator" && kind != "thread_turn" {
         // Unbundled (cargo run): fall back to an in-app toast for the things that need the user.
