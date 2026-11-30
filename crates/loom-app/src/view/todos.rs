@@ -138,7 +138,8 @@ pub fn section(s: &UiState, k: &Kit, v: &ProjectView) -> El {
 /// checkboxes. Checking the last one enables the same Merge button.
 pub fn review_blockers(s: &UiState, k: &Kit) -> Option<El> {
     let v = s.view()?;
-    let refusal = todos::refusal(&v.todos)?;
+    // The rows below name each blocker, so the sentence says only how many and what to do.
+    let refusal = todos::refusal_headline(&v.todos)?;
     let mut c = col()
         .key("review-todo-blockers")
         .w_full()

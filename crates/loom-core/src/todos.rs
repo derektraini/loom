@@ -90,8 +90,16 @@ pub fn blockers(todos: &[Todo]) -> Vec<&Todo> {
     todos.iter().filter(|t| t.blocks_merge && !t.done).collect()
 }
 
-/// The refusal the guarded merge gives while blockers remain, naming each one; `None` when the
-/// merge may go ahead.
+/// The refusal as a headline over a list that names the blockers itself (the Review page's
+/// banner): the count and what to do, without repeating each todo's text. `None` when the merge
+/// may go ahead.
+pub fn refusal_headline(todos: &[Todo]) -> Option<String> {
+    let n = blockers(todos).len();
+    (n > 0).then(|| format!("Merge refused: {n} blocking todo{} {} unchecked. Check {} off to merge.", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" }, if n == 1 { "it" } else { "them" }))
+}
+
+/// The refusal the guarded merge gives while blockers remain, naming each one (the hub's own
+/// words, shown where there is no list beside it); `None` when the merge may go ahead.
 pub fn refusal(todos: &[Todo]) -> Option<String> {
     let b = blockers(todos);
     if b.is_empty() {
@@ -131,6 +139,7 @@ mod tests {
         let mut list = vec![t(1, "Update the changelog", false, false), t(2, "Add a regression test", false, true), t(3, "Run the migration", true, true)];
         assert_eq!(blockers(&list).iter().map(|t| t.id).collect::<Vec<_>>(), [2]);
         assert_eq!(refusal(&list).unwrap(), "Merge refused: 1 blocking todo is unchecked: \"Add a regression test\". Check it off to merge.");
+        assert_eq!(refusal_headline(&list).unwrap(), "Merge refused: 1 blocking todo is unchecked. Check it off to merge.");
         list.push(t(4, "Ask legal", false, true));
         let r = refusal(&list).unwrap();
         assert!(r.starts_with("Merge refused: 2 blocking todos are unchecked: \"Add a regression test\", \"Ask legal\"."), "{r}");

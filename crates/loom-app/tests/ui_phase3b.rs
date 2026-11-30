@@ -261,7 +261,9 @@ fn the_context_tab_lists_todos_and_the_review_page_refuses_the_merge_until_the_b
     click(&mut rt, "thread-review");
     pump_until(&mut rt, 10.0, "the review page", |rt| has(rt, "review-merge") && has(rt, "review-diff"));
     assert!(has(&rt, "review-todo-blockers"));
-    assert_eq!(text_under(&rt, "review-todo-refusal"), "Merge refused: 1 blocking todo is unchecked: \"Add a regression test\". Check it off to merge.");
+    // The banner's sentence gives the count; the blocker is named once, by its row below.
+    assert_eq!(text_under(&rt, "review-todo-refusal"), "Merge refused: 1 blocking todo is unchecked. Check it off to merge.");
+    assert_eq!(text_under(&rt, "review-todo-blockers").matches("Add a regression test").count(), 1, "{}", text_under(&rt, "review-todo-blockers"));
     assert!(has(&rt, "review-todo:1:done") && !has(&rt, "review-todo:2"), "only the blocker is listed");
     let merge_disabled = |rt: &Runtime<UiState>| rt.elements().iter().any(|e| e.key.as_deref() == Some("review-merge") && !e.focusable);
     assert!(merge_disabled(&rt), "the Merge button is held");
