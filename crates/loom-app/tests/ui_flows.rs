@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use loom_app::state::{Screen, SettingsTab};
 use loom_core::model::{INSTRUCTIONS_LIMIT, ThreadState};
+use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
 
 #[test]
@@ -107,7 +108,8 @@ fn suggestions_start_from_their_card() {
     click(&mut rt, "suggest:3:start-all");
     pump_until(&mut rt, 20.0, "both started and finished", |rt| rt.state.view().unwrap().threads.len() == 2 && rt.state.view().unwrap().threads.iter().all(|t| t.state == ThreadState::Idle));
     assert!(!has(&rt, "suggest:3:start-all"), "nothing left to start");
-    assert!(inside(&rt, "group:idle", "thread:t-0001") && inside(&rt, "group:idle", "thread:t-0002"));
+    // Both finished without changes: shown as Done (phase 4, R5.17).
+    assert!(inside(&rt, "group:done", "thread:t-0001") && inside(&rt, "group:done", "thread:t-0002"));
     loom_app::bridge::shutdown(&mut rt.state);
 }
 
@@ -119,27 +121,34 @@ fn instructions_past_the_limit_cannot_be_saved() {
     click(&mut rt, "settings-open");
     pump_until(&mut rt, 5.0, "settings", |rt| rt.state.screen == Screen::Settings && has(rt, "settings-instructions-input"));
 
-    reveal(&mut rt, "settings-instructions-save");
+    // Phase 4 (R5.18): no Save button; the field saves on Cmd+Enter and on blur.
+    assert!(!has(&rt, "settings-instructions-save") && !has(&rt, "settings-instructions-discard"));
+    reveal(&mut rt, "settings-instructions-input");
     click(&mut rt, "settings-instructions-input");
     type_text(&mut rt, "Use pnpm.");
     pump_until(&mut rt, 2.0, "counter", |rt| text_under(rt, "settings-instructions-count").contains("9 / 16000"));
-    click(&mut rt, "settings-instructions-save");
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Mods::default() } });
     pump_until(&mut rt, 5.0, "saved", |rt| rt.state.view().unwrap().instructions == "Use pnpm.");
+    pump_until(&mut rt, 2.0, "the Saved mark", |rt| has(rt, "settings-saved:settings-instructions-input"));
     assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/instructions.md")).unwrap(), "Use pnpm.");
 
-    // Past 16,000 characters the counter turns into an error and Save does nothing.
+    // Past 16,000 characters the counter turns into an error and nothing is saved, on Cmd+Enter
+    // or on leaving the field.
     rt.paste("x".repeat(INSTRUCTIONS_LIMIT));
     pump_until(&mut rt, 5.0, "over the limit", |rt| has(rt, "settings-instructions-over"));
     assert!(text_under(&rt, "settings-instructions-count").contains(&format!("{} / 16000", INSTRUCTIONS_LIMIT + 9)));
-    click(&mut rt, "settings-instructions-save");
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Mods::default() } });
+    rt.update(|_, tx| tx.blur());
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/instructions.md")).unwrap(), "Use pnpm.", "the over-limit text was not saved");
-    // Discard restores the saved text.
-    click(&mut rt, "settings-instructions-discard");
-    pump_until(&mut rt, 2.0, "discarded", |rt| rt.state.instr_edit.text == "Use pnpm.");
+    // Escape in the field restores the saved text (and stays on the page).
+    click(&mut rt, "settings-instructions-input");
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    pump_until(&mut rt, 2.0, "restored", |rt| rt.state.instr_edit.text == "Use pnpm.");
+    assert_eq!(rt.state.screen, Screen::Settings);
 
     // The other tabs render with their controls.
     for (tab, key) in [(SettingsTab::Memory, "settings-memory-enabled"), (SettingsTab::Environment, "settings-repo-add"), (SettingsTab::Usage, "settings-usage-row:total"), (SettingsTab::Advanced, "settings-pause")] {
@@ -194,8 +203,11 @@ fn every_control_on_the_live_main_screen_has_an_accessible_name() {
     create_project(&mut rt, "Demo");
     send_message(&mut rt, "hello");
     pump_until(&mut rt, 10.0, "reply", |rt| has(rt, "entry:2"));
+    // The send control says Send once the turn has ended (Queue while it runs).
+    pump_until(&mut rt, 10.0, "the turn ends", |rt| !rt.state.view().unwrap().busy);
     click(&mut rt, "composer-input");
     type_text(&mut rt, "draft");
+    pump_until(&mut rt, 5.0, "the send control", |rt| rt.accessibility_json().to_string().contains("Send"));
     let tree = rt.accessibility_json().to_string();
     for name in ["New project", "Message", "Send", "Project settings", "Overview"] {
         assert!(tree.contains(name), "accessibility tree lacks {name:?}");

@@ -4,7 +4,9 @@
 //! thinking state said once (the strip), conversation cards as dispatch records beside the
 //! rail, and the handoff card's two lines. R4: both composers idle and mid-turn (the send
 //! control carries the Enter rule), the checkpoints tab with a Revert menu open, a stopped
-//! revert's details, and the prompt picker attached to each composer.
+//! revert's details, and the prompt picker attached to each composer. R5: the Overview rail
+//! with every one of the seven display states, Settings General with no Save button, the
+//! sidebar's project icons at sidebar size, and the merge-refused banner.
 
 use super::*;
 
@@ -231,4 +233,46 @@ pub(super) fn picker_composer(s: &mut UiState) {
 pub(super) fn picker_thread_composer(s: &mut UiState) {
     super::lane_b::prompt_picker_thread(s);
     s.picker = Some(crate::view::prompts::Picker { target: crate::view::prompts::Target::Thread, sel: 1, instant: false });
+}
+
+// ---- R5: language, settings, icons, light ----
+
+/// The Overview rail with all seven display states: waiting on you, ready for review, a limit
+/// park that needs a manual resume, working, queued, merging, and two threads that are done
+/// (one idle, one resolved: both read "Done").
+pub(super) fn overview_states(s: &mut UiState) {
+    base(s);
+    let v = s.view_mut().unwrap();
+    v.threads.push(thread("t-0007", "Roll out price API flag", ThreadState::Landing, "", "Flag default flipped in staging config.", 60, 1));
+    let mut parked = thread("t-0008", "Translate checkout errors", ThreadState::WaitingOnYou, "Usage limit reached", "", 1_500, 0);
+    parked.limit_park = Some(LimitPark { since: NOW - 1_500, resets_at: None, auto: false });
+    v.threads.push(parked);
+    s.inspector.set_open(true);
+    settle_field(s);
+}
+
+/// Every built-in icon in the sidebar at its own 16 points: the six letter-marks (muted toward
+/// the accent family) and the four tiles (a coarse check, a sparse diagonal, a dense gradient
+/// and a ring), one project each.
+pub(super) fn sidebar_icons_all(s: &mut UiState) {
+    base(s);
+    let first = s.projects[0].clone();
+    let names = ["Checkout redesign", "Telemetry", "Growth experiments", "Annual report", "Release notes", "Support macros", "Weave", "Twill", "Dusk", "Halo"];
+    s.projects = loom_core::icons::ICONS
+        .iter()
+        .zip(names)
+        .enumerate()
+        .map(|(i, (icon, name))| {
+            let mut p = first.clone();
+            if i > 0 {
+                p.slug = loom_core::model::slugify(name, 30);
+                p.repos.clear();
+            }
+            p.name = if icon.id.starts_with("tile-") { format!("{name} tile") } else { name.to_owned() };
+            p.goal = String::new();
+            p.icon = icon.id.to_owned();
+            p
+        })
+        .collect();
+    settle_field(s);
 }

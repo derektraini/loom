@@ -5,7 +5,9 @@
 //! while the rail carries live state; the sidebar's goal wraps to two lines in rows of one height.
 //! R4: the send control carries the Enter rule in both composers; one Revert control opens its
 //! menu from its trigger; the prompt picker is attached to the composer that summoned it; an
-//! icon-only control shows its label after a short delay, then at once along a row.
+//! icon-only control shows its label after a short delay, then at once along a row. R5:
+//! Settings has one save model (blur, Enter, leaving the page; Escape restores; "Saved" beside
+//! the field), and the Overview rail groups by the seven display states.
 
 mod common;
 use common::*;
@@ -402,7 +404,7 @@ fn the_thinking_sentence_is_said_once_and_the_card_is_a_dispatch_record() {
     let card = text_under(&rt, "thread-card:t-0001");
     assert!(card.contains("Fix tests") && card.contains("t-0001"), "{card}");
     assert_eq!(text_under(&rt, "thread-card:t-0001:asked"), "Pin the clock and make the total test pass");
-    for state in ["Working", "Queued", "Ready for review", "Waiting on you", "Idle"] {
+    for state in ["Working", "Queued", "Ready for review", "Waiting on you", "Parked on limit", "Merging", "Done", "Idle"] {
         assert!(!card.contains(state), "the card shows no state ({state}): {card}");
     }
     assert!(!card.contains("loom/"), "no branch line: {card}");
@@ -595,4 +597,110 @@ fn icon_only_controls_show_their_label_after_a_short_delay_then_at_once() {
     rt.pointer_move(x, y);
     frames(&mut rt, 3);
     assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()).as_deref(), Some("Hide overview"));
+}
+
+// ---- R5: language, settings, icons, light ----
+
+fn project_json(f: &Fake) -> String {
+    std::fs::read_to_string(f.home.join("projects/demo/project.json")).unwrap_or_default()
+}
+
+fn esc(rt: &mut Runtime<UiState>) {
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn settings_save_on_blur_enter_and_leaving_and_escape_restores() {
+    use loom_app::state::Screen;
+    let f = Fake::new("r5-settings", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    click(&mut rt, "settings-open");
+    pump_until(&mut rt, 5.0, "settings", |rt| rt.state.screen == Screen::Settings && has(rt, "settings-name"));
+    // No Save or Discard anywhere on the page.
+    assert!(keys(&rt, "settings-").iter().all(|k| !k.contains("save") && !k.contains("discard")), "{:?}", keys(&rt, "settings-"));
+
+    // Edit the name, leave the field: the hub stores it and "Saved" shows beside it.
+    click(&mut rt, "settings-name");
+    type_text(&mut rt, " v2");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!has(&rt, "settings-saved:settings-name"), "nothing is saved while typing");
+    assert!(!project_json(&f).contains("Demo v2"));
+    rt.update(|_, tx| tx.blur());
+    pump_until(&mut rt, 5.0, "the hub has the name", |rt| rt.state.project().is_some_and(|p| p.name == "Demo v2") && project_json(&f).contains("\"Demo v2\""));
+    pump_until(&mut rt, 2.0, "Saved beside the field", |rt| has(rt, "settings-saved:settings-name"));
+    assert_eq!(text_under(&rt, "settings-saved:settings-name"), "Saved");
+    // It goes after a moment.
+    pump_until(&mut rt, 5.0, "the mark goes", |rt| !has(rt, "settings-saved:settings-name"));
+
+    // Escape in the field puts back the saved value and stays on the page; the hub is untouched.
+    click(&mut rt, "settings-name");
+    type_text(&mut rt, " draft");
+    pump_until(&mut rt, 2.0, "typed", |rt| rt.state.name_edit.text == "Demo v2 draft");
+    esc(&mut rt);
+    pump_until(&mut rt, 2.0, "restored", |rt| rt.state.name_edit.text == "Demo v2");
+    assert_eq!(rt.state.screen, Screen::Settings, "Escape with something to restore stays on the page");
+    rt.update(|_, tx| tx.blur());
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(project_json(&f).contains("\"Demo v2\"") && !project_json(&f).contains("draft"));
+
+    // Enter commits a one-line field.
+    click(&mut rt, "settings-name");
+    type_text(&mut rt, "!");
+    enter(&mut rt);
+    pump_until(&mut rt, 5.0, "Enter saved it", |rt| rt.state.project().is_some_and(|p| p.name == "Demo v2!"));
+    pump_until(&mut rt, 2.0, "Saved", |rt| has(rt, "settings-saved:settings-name"));
+
+    // A switch applies at once and says so.
+    reveal(&mut rt, "settings-go-ahead");
+    click(&mut rt, "settings-go-ahead");
+    pump_until(&mut rt, 5.0, "the switch applied", |rt| rt.state.project().is_some_and(|p| p.require_go_ahead));
+    pump_until(&mut rt, 2.0, "Saved beside the switch", |rt| has(rt, "settings-saved:settings-go-ahead"));
+
+    // Leaving the page with a half-typed goal still saves it (a removed field gets no blur).
+    reveal(&mut rt, "settings-goal");
+    click(&mut rt, "settings-goal");
+    type_text(&mut rt, "Ship it");
+    click(&mut rt, "settings-back");
+    pump_until(&mut rt, 5.0, "back on the main screen", |rt| rt.state.screen == Screen::Main);
+    pump_until(&mut rt, 5.0, "the goal saved", |rt| rt.state.project().is_some_and(|p| p.goal.ends_with("Ship it")));
+
+    // With nothing to restore, Escape does what it did before: the field lets go of focus
+    // (the kit's own handling), and the next Escape leaves the page.
+    click(&mut rt, "settings-open");
+    pump_until(&mut rt, 5.0, "settings again", |rt| rt.state.screen == Screen::Settings && has(rt, "settings-name"));
+    click(&mut rt, "settings-name");
+    esc(&mut rt);
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    if rt.state.screen == Screen::Settings {
+        esc(&mut rt);
+    }
+    pump_until(&mut rt, 2.0, "Escape went back", |rt| rt.state.screen == Screen::Main);
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_overview_groups_by_the_seven_display_states() {
+    let rt = scene("overview-states", (1280.0, 1100.0));
+    let groups: Vec<String> = keys(&rt, "group:").into_iter().filter(|k| k.matches(':').count() == 1).collect();
+    assert_eq!(groups, ["group:waiting_on_you", "group:ready_for_review", "group:parked_on_limit", "group:working", "group:queued", "group:merging", "group:done"]);
+    let labels: Vec<String> = groups.iter().map(|g| text_under(&rt, &format!("{g}:label"))).collect();
+    assert_eq!(labels, ["Waiting on you", "Ready for review", "Parked on limit", "Working", "Queued", "Merging", "Done"]);
+    // The parked thread has its own group, not Waiting on you; idle and resolved both read Done.
+    assert!(inside(&rt, "group:parked_on_limit", "thread:t-0008") && !inside(&rt, "group:waiting_on_you", "thread:t-0008"));
+    assert!(inside(&rt, "group:done", "thread:t-0005") && inside(&rt, "group:done", "thread:t-0006"));
+    assert!(inside(&rt, "group:merging", "thread:t-0007"));
+    let screen = screen_text(&rt);
+    for word in ["Landing", "Idle", "Resolved"] {
+        assert!(!screen.contains(word), "{word} on screen");
+    }
+    // What counts as waiting on you is unchanged: the strip still counts the park with the question.
+    assert!(text_under(&rt, "strip").contains("2 waiting on you"), "{}", text_under(&rt, "strip"));
 }

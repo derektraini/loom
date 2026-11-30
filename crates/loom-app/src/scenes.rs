@@ -113,6 +113,10 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("picker-thread-composer", phase4::picker_thread_composer),
     // R4: a stopped revert with its Details line open.
     ("checkpoints-details", phase4::checkpoints_details),
+    // R5: the Overview rail with all seven display states.
+    ("overview-states", phase4::overview_states),
+    // R5: every built-in icon in the sidebar at its own size.
+    ("sidebar-icons-all", phase4::sidebar_icons_all),
     // ---- phase 4: add above this line ----
 ];
 
