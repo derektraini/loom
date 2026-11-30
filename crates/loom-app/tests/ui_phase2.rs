@@ -45,22 +45,32 @@ fn the_strip_always_says_what_loom_is_doing() {
     // Its outcome is a sentence.
     pump_until(&mut rt, 20.0, "the outcome sentence", |rt| strip(rt).contains("Coordinator sent 'Fix tests' to a new thread"));
 
-    // A permission request pins "waiting on you", freezes the field, and is answerable above
-    // the coordinator composer without opening the thread.
+    // A permission request pins "waiting on you" and freezes the field. Its one live card is in
+    // the thread; above the coordinator composer a read-only mirror line says so (R1, which
+    // re-points Phase 2's "answerable in place") and opens the thread.
     pump_until(&mut rt, 20.0, "waiting on you", |rt| strip(rt).contains("1 waiting on you: permission in Fix tests"));
     assert!(has(&rt, "strip-waiting"));
     assert_eq!(rt.state.field.mode(), Mode::Waiting);
     assert_eq!(rt.state.badge, 1, "the Dock badge mirrors the count");
     assert!(rt.state.open_thread.is_none(), "the thread is not open");
-    let allow = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.starts_with("cperm:") && k.ends_with(":allow")).expect("the approval above the composer");
-    assert!(inside(&rt, "approvals", &allow));
-    assert!(text_under(&rt, "approvals").contains("Bash wants permission in Fix tests"));
+    let mirror = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.starts_with("mirror:")).expect("the mirror line above the composer");
+    assert!(inside(&rt, "approvals", &mirror));
+    assert!(text_under(&rt, "approvals").contains("Bash wants permission in Fix tests: waiting on your answer in the thread"));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("cperm:") || k.starts_with("perm:"))), "no decision buttons outside the thread");
     // Nothing answers it but the user: it is still there a moment later.
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(has(&rt, &allow) && rt.state.thread("t-0001").unwrap().state == ThreadState::WaitingOnYou);
+    assert!(has(&rt, &mirror) && rt.state.thread("t-0001").unwrap().state == ThreadState::WaitingOnYou);
+    // The mirror opens the thread; the answer is given there.
+    click(&mut rt, &mirror);
+    assert_eq!(rt.state.open_thread.as_deref(), Some("t-0001"));
+    let req = mirror.trim_start_matches("mirror:").to_owned();
+    let allow = format!("perm:{req}:allow");
+    pump_until(&mut rt, 5.0, "the live card in the thread", |rt| has(rt, &allow));
     click(&mut rt, &allow);
+    pump_until(&mut rt, 5.0, "the mirror closes with the card", |rt| !has(rt, &allow));
+    assert!(!has(&rt, &mirror), "the mirror and the card close in the same update");
 
     // The running tool is named from the real event, with elapsed time, and the field is dense.
     pump_until(&mut rt, 20.0, "the tool in the strip", |rt| strip(rt).contains("running cargo test"));

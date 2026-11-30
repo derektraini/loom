@@ -415,7 +415,7 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
                 .child(text(it.tool.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                 .child(text(it.detail.replace('\n', " ")).font(k.ty.mono).color(k.c.text_muted).truncate().grow(1.0).shrink())
         }
-        "permission" => permission(k, slug, tid, key, it, "perm", None),
+        "permission" => permission(k, slug, tid, key, it),
         "report" => {
             let (label, ink) = match it.status.as_str() {
                 "needs_input" => ("Needs input", k.c.warning.icon),
@@ -433,23 +433,28 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem) -> El {
     }
 }
 
-/// A permission prompt lives in the thread: Allow once, Allow for this thread, or Deny.
+/// A permission prompt lives in the thread, and only here: Allow once, Allow for this thread,
+/// or Deny. The coordinator conversation mirrors it as a read-only line that opens this thread.
+/// Nothing answers it but the user.
 ///
-/// The same card is shown above the coordinator composer (`prefix` "cperm", with the thread's
-/// title), so a worker's request can be answered in place. Nothing answers it but the user.
-pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem, prefix: &str, thread: Option<&str>) -> El {
+/// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
+/// raised surface with its shadow and a solid warning rule down its leading edge. Answered, it
+/// settles to a plain record.
+pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
     let req = it.id.clone();
-    let heading = match thread {
-        Some(title) => format!("{} wants permission in {title}", it.tool),
-        None => format!("{} wants permission", it.tool),
+    let heading = format!("{} wants permission", it.tool);
+    let live = it.status == "open";
+    let body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(text(it.detail.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere().max_lines(8));
+    let mut card = if live {
+        let c = col().key(key).w_full().radius(k.radius.lg).fill(k.c.surface_raised).border(1.0, k.c.warning.border).clip_rounded(k.radius.lg).pl(4.0).role("group").label(format!("{} wants permission", it.tool));
+        k.elevate(c, &k.elevation.raised).child(rune::el().key(format!("perm:{req}:rule")).w(4.0).fill(k.c.warning.icon).pin(Some(0.0), Some(0.0), None, Some(0.0)).a11y_hidden()).child(body)
+    } else {
+        col().key(key).w_full().radius(k.radius.lg).fill(k.c.layer_01).border(1.0, k.c.border_weak).child(body)
     };
-    let mut card = col().key(key).w_full().radius(k.radius.lg).fill(k.c.warning.bg).border(1.0, k.c.warning.border).child(
-        col().w_full().px(12.0).pt(10.0).pb(8.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base)).child(text(it.detail.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere().max_lines(8)),
-    );
     if it.status == "open" {
         let btn = |label: &str, variant: ButtonVariant, choice: PermChoice, suffix: &str| {
             let (sl, th, rq) = (slug.to_owned(), tid.to_owned(), req.clone());
-            Button::new(label).variant(variant).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::AnswerPermission { slug: sl.clone(), tid: th.clone(), req: rq.clone(), choice: choice.clone() })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("{prefix}:{req}:{suffix}"))
+            Button::new(label).variant(variant).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::AnswerPermission { slug: sl.clone(), tid: th.clone(), req: rq.clone(), choice: choice.clone() })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("perm:{req}:{suffix}"))
         };
         card = card.child(
             row()

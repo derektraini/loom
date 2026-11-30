@@ -64,21 +64,49 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
         .child(col().w_full().items_center().px(24.0).pb(16.0).gap(8.0).children(approvals(s, k, &slug)).child(composer(s, k, p, v.busy)))
 }
 
-/// Placement rule: a worker thread's approval request also appears above the coordinator
-/// composer, answerable in place. It is the same request as the card in the thread; answering
-/// either closes both. Nothing here is ever answered automatically.
-fn approvals(s: &UiState, k: &Kit, slug: &str) -> Option<El> {
+/// Placement rule (supersedes Phase 2's "answerable in place"): a thread's request has one
+/// home, the thread panel, where its live card is. Above the coordinator composer each open
+/// request gets one read-only mirror line, derived from the same transcript item (same request
+/// id, same status), that opens the thread: navigation, never a decision. Nothing here is ever
+/// answered automatically.
+fn approvals(s: &UiState, k: &Kit, _slug: &str) -> Option<El> {
     let v = s.view()?;
-    let mut cards = col().key("approvals").w_full().max_w(COLUMN).gap(8.0);
+    let mut lines = col().key("approvals").w_full().max_w(COLUMN).gap(6.0).role("list").label("Waiting on your answer in a thread");
     let mut any = false;
     for t in v.threads.iter().filter(|t| t.state == ThreadState::WaitingOnYou) {
         for it in v.transcripts.get(&t.id).into_iter().flatten().filter(|i| i.kind == "permission" && i.status == "open") {
             any = true;
-            let card = super::thread::permission(k, slug, &t.id, format!("approval:{}", it.id), it, "cperm", Some(&t.title));
-            cards = cards.child(theme::motion::appear(card, theme::motion::CARD));
+            let words = format!("{} wants permission in {}: waiting on your answer in the thread", it.tool, t.title);
+            lines = lines.child(theme::motion::appear(mirror(k, format!("mirror:{}", it.id), &t.id, words), theme::motion::CARD));
         }
     }
-    any.then_some(cards)
+    any.then_some(lines)
+}
+
+/// One mirror line: the warning tone, no controls, one press opens the thread that asks.
+fn mirror(k: &Kit, key: String, tid: &str, words: String) -> El {
+    let open = tid.to_owned();
+    let row = row()
+        .key(key)
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(k.radius.md)
+        .role("button")
+        .label(format!("{words}. Open the thread"))
+        .help("Open the thread to answer")
+        .focusable(true)
+        .child(theme::dot(k.c.warning.icon))
+        .child(text(words).font(k.ty.small).color(k.c.warning.icon).wrap().grow(1.0).shrink())
+        .child(rune::icon(&theme::THREAD, 14.0).color(k.c.warning.icon))
+        .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+            // Thread switching never animates.
+            tx.instant();
+            s.open_thread(&open);
+        });
+    k.interactive(row.press_scale(theme::motion::PRESS_SCALE))
 }
 
 fn empty(s: &UiState, k: &Kit) -> El {
