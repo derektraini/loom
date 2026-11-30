@@ -117,7 +117,7 @@ impl Hub {
     }
 
     fn revert_blocked(&mut self, slug: &str, tid: &str, text: String) {
-        self.emit(UiEvent::RevertBlocked { slug: slug.to_owned(), tid: tid.to_owned(), text });
+        self.emit(UiEvent::RevertBlocked { slug: slug.to_owned(), tid: tid.to_owned(), text, changed: Vec::new() });
     }
 
     /// Revert a thread to one of its checkpoints.
@@ -153,7 +153,11 @@ impl Hub {
             if let Some(latest) = t.checkpoint_tree.clone().or_else(|| rows.iter().rev().find_map(|c| c.oid.clone())) {
                 match s.changed_since(&latest) {
                     Ok(changed) if changed.is_empty() => {}
-                    Ok(changed) => return self.revert_blocked(slug, tid, checkpoint::conflict_text(&changed)),
+                    Ok(changed) => {
+                        let text = checkpoint::conflict_text(&changed);
+                        self.emit(UiEvent::RevertBlocked { slug: slug.to_owned(), tid: tid.to_owned(), text, changed });
+                        return;
+                    }
                     Err(e) => return self.revert_blocked(slug, tid, format!("Nothing was reverted. The worktree could not be compared with its last checkpoint: {e:#}")),
                 }
             }

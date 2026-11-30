@@ -237,8 +237,9 @@ pub enum UiEvent {
     Checkpoints { slug: String, tid: String, items: Vec<crate::checkpoint::Checkpoint>, files_note: Option<String> },
     /// A thread's diff comments (replaces the list).
     Comments { slug: String, tid: String, items: Vec<crate::comments::DiffComment> },
-    /// A revert was stopped before anything changed; `text` is the plain explanation.
-    RevertBlocked { slug: String, tid: String, text: String },
+    /// A revert was stopped before anything changed; `text` is the plain explanation. `changed`
+    /// lists the files changed outside the thread when that is why (empty otherwise).
+    RevertBlocked { slug: String, tid: String, text: String, changed: Vec<String> },
     /// The project's fan-out groups (replaces the list), the repositories whose main checkout has
     /// uncommitted changes, and how many workers run app-wide right now.
     Fanouts { slug: String, groups: Vec<FanoutGroup>, dirty: Vec<String>, running: usize },

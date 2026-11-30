@@ -9,7 +9,7 @@ use loom_core::hub::Command;
 use loom_core::model::ConvEntry;
 use loom_core::todos::{self, Todo, TodoPatch};
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, TextInput};
 
 fn set(s: &mut UiState, id: u64, patch: TodoPatch) {
     if let Some(slug) = s.current.clone() {
@@ -70,17 +70,15 @@ fn row_for(k: &Kit, t: &Todo, prefix: &str, with_controls: bool) -> El {
         .child(words);
     if with_controls {
         r = r.child(blocks_toggle(k, t, format!("{prefix}:{id}:blocks"))).child(
-            IconButton::new(&theme::TRASH)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(format!("Delete todo {}", t.text))
+            theme::icon_button(k, &theme::TRASH, format!("Delete todo {}", t.text))
+                .small()
+                .help("Delete todo")
                 .on_press(move |s: &mut UiState| {
                     if let Some(slug) = s.current.clone() {
                         s.send(Command::DeleteTodo { slug, id });
                     }
                 })
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
+                .build()
                 .key(format!("{prefix}:{id}:delete")),
         );
     }

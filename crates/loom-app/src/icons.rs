@@ -244,6 +244,7 @@ pub fn picker(k: &Kit, p: &Project) -> El {
                 .hover(k.c.hover)
                 .role("radio")
                 .label(i.name)
+                .help(i.name)
                 .checked(chosen)
                 .focusable(true)
                 .press_scale(crate::theme::motion::PRESS_SCALE)

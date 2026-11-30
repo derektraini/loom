@@ -6,7 +6,7 @@ use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::schedule::format_local;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, IconButton, IconButtonVariant, Kit, Switch, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Switch, TextArea, TextInput};
 
 pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
     let slug = s.current.clone().unwrap_or_default();
@@ -84,7 +84,7 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                             trunc::end(theme::faint(k, said.clone()), said).grow(1.0).shrink()
                         })
                         .child(Button::new("Run now").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::RunSchedule { slug: a.clone(), id: ia.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("sched-run:{}", sc.id)))
-                        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Delete schedule").on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("sched-delete:{}", sc.id))),
+                        .child(theme::icon_button(k, &theme::TRASH, "Delete schedule").small().on_press_tx(move |s: &mut UiState, _: &mut Tx| s.send(Command::DeleteSchedule { slug: c.clone(), id: ic.clone() })).build().key(format!("sched-delete:{}", sc.id))),
                 ),
         );
     }

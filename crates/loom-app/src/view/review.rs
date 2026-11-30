@@ -11,7 +11,7 @@ use rune_kit::diff::DiffView;
 use rune_kit::shell::Page;
 use loom_core::comments::DiffComment;
 use rune_kit::diff::Annotation;
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
 pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let Some(r) = &s.review else { return col() };
@@ -179,13 +179,10 @@ fn comment_card(k: &Kit, slug: &str, tid: &str, c: &DiffComment, with_reference:
         .press_scale(theme::motion::PRESS_SCALE)
         .key(format!("comment:{id}:resolve"));
     let (sl, th) = (slug.to_owned(), tid.to_owned());
-    let delete = IconButton::new(&theme::TRASH)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Delete comment")
+    let delete = theme::icon_button(k, &theme::TRASH, "Delete comment")
+        .small()
         .on_press(move |s: &mut UiState| s.send(Command::DeleteComment { slug: sl.clone(), tid: th.clone(), id }))
-        .build(k)
-        .press_scale(theme::motion::PRESS_SCALE)
+        .build()
         .key(format!("comment:{id}:delete"));
     let mut head = row().w_full().gap(8.0).center_y().child(theme::pill(k, if open { "Open" } else { "Resolved" }, if open { k.c.text_accent } else { k.c.success.icon }));
     if with_reference {

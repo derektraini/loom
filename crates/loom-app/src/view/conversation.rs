@@ -4,10 +4,10 @@
 use crate::state::UiState;
 use crate::theme;
 use crate::trunc;
-use loom_core::hub::{Command, Route, SendMode};
+use loom_core::hub::{Command, Route};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Markdown, TextArea};
 
 const COLUMN: f32 = 760.0;
 
@@ -217,11 +217,10 @@ fn suggestions(k: &Kit, slug: &str, key: String, e: &ConvEntry) -> El {
         let sl = slug.to_owned();
         let trailing = match &item.started {
             Some(tid) => theme::pill(k, format!("Started {tid}"), k.c.text_muted),
-            None => IconButton::new(&theme::ARROW)
+            None => theme::icon_button(k, &theme::ARROW, format!("Start: {}", item.title))
                 .variant(IconButtonVariant::Ghost)
-                .label(format!("Start: {}", item.title))
                 .on_press(move |s: &mut UiState| s.send(Command::StartSuggestion { slug: sl.clone(), entry: n, index: Some(i) }))
-                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+                .build()
                 .key(format!("suggest:{n}:start:{i}")),
         };
         card = card.child(
@@ -360,13 +359,16 @@ fn route_choice(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEntry) ->
 
 fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
     let paused = p.status != ProjectStatus::Active;
-    let can_send = !s.draft.text.trim().is_empty() && !paused;
-    let slug = p.slug.clone();
-    let action = if busy && !can_send {
-        IconButton::new(&theme::STOP).variant(IconButtonVariant::Neutral).label("Stop").on_press(move |s: &mut UiState| s.send(Command::StopCoordinator { slug: slug.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-stop")
-    } else {
-        IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send").disabled(!can_send).on_press(|s: &mut UiState| s.submit(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("composer-send")
-    };
+    // One rule, carried by the button: its label is what Enter does in this state, its tooltip
+    // what Enter and the modifiers do (R4.12). Mid-turn Stop sits beside it.
+    let ctl = crate::compose::coordinator_send(busy, crate::compose::coordinator_blocked(paused));
+    let mode = ctl.mode;
+    let can_send = !s.draft.text.trim().is_empty() && ctl.blocked.is_none();
+    let send = send_button(k, &ctl, can_send, "composer-send", move |s: &mut UiState| s.submit(mode));
+    let stop = busy.then(|| {
+        let slug = p.slug.clone();
+        theme::icon_button(k, &theme::STOP, "Stop the coordinator's turn").variant(IconButtonVariant::Neutral).on_press(move |s: &mut UiState| s.send(Command::StopCoordinator { slug: slug.clone() })).build().key("composer-stop")
+    });
     let hint = if paused { "Paused".to_owned() } else { format!("{} · {} effort", p.coordinator.model, p.coordinator.effort) };
     let composer = col()
         .key("composer")
@@ -374,6 +376,8 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
         .radius(k.radius.lg)
+        // The prompt picker opens as wide as the composer it was summoned from.
+        .on_layout(|s: &mut UiState, r: [f32; 4]| s.composer_w = r[2])
         .child(
             TextArea::new(&s.draft)
                 .label("Message")
@@ -383,7 +387,8 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .auto_grow(1, 8)
                 .disabled(paused)
                 .on_edit(|s: &mut UiState| &mut s.draft)
-                .on_submit(|s: &mut UiState, _: &mut Tx| s.submit(SendMode::Steer))
+                // Enter sends what the button says.
+                .on_submit(move |s: &mut UiState, _: &mut Tx| s.submit(mode))
                 // Cmd+Enter interrupts and sends; Option+Enter queues.
                 .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
                     Some(mode) => {
@@ -400,7 +405,22 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .build(k)
                 .key("composer-input"),
         )
-        .child(row().w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(super::prompts::library_button(k, super::prompts::Target::Coordinator, paused)).child(theme::faint(k, hint)).child(spacer()).children((!p.repos.is_empty()).then(|| fanout_button(k, paused))).child(action));
+        .child(
+            row()
+                .key("composer-actions")
+                .w_full()
+                .px(10.0)
+                .pb(8.0)
+                .gap(6.0)
+                .center_y()
+                .child(super::prompts::library_button(k, super::prompts::Target::Coordinator, paused))
+                // The model line gives way first when the pane is narrow; the controls never do.
+                .child(trunc::end(theme::faint(k, hint.clone()).key("composer-model"), hint).shrink().min_w(0.0))
+                .child(spacer())
+                .children((!p.repos.is_empty()).then(|| fanout_button(k, paused)))
+                .children(stop)
+                .child(send),
+        );
     let held = s.view().map(|v| v.held.as_slice()).unwrap_or(&[]);
     let mut out = col().w_full().max_w(COLUMN).gap(6.0);
     if !held.is_empty() {
@@ -409,13 +429,19 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
         for h in held {
             let (sl, id) = (p.slug.clone(), h.id);
             q = q.child(theme::motion::appear(
-                queued_row(k, &h.text, format!("cqueue:{id}"), None, IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove queued message").on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: None, id })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("cqueue:{id}:remove"))),
+                queued_row(k, &h.text, format!("cqueue:{id}"), None, theme::icon_button(k, &rune_kit::glyphs::CLOSE, "Remove queued message").small().on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: None, id })).build().key(format!("cqueue:{id}:remove"))),
                 theme::motion::POPOVER,
             ));
         }
         out = out.child(q);
     }
-    out.child(composer).child(text(crate::compose::coordinator_hint(busy, paused)).key("composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0))
+    out.child(composer)
+}
+
+/// A composer's send control: the word for what Enter does now, the send icon, and the tooltip
+/// that says what Enter and the modifiers do (or why nothing can be sent).
+pub fn send_button(k: &Kit, ctl: &crate::compose::SendControl, enabled: bool, key: &str, press: impl Fn(&mut UiState) + 'static) -> El {
+    Button::new(ctl.label).variant(ButtonVariant::Submit).control_size(ControlSize::Small).icon(&theme::SEND).disabled(!enabled).help(ctl.tooltip.clone()).on_press(press).build(k).press_scale(theme::motion::PRESS_SCALE).key(key.to_owned())
 }
 
 /// "Fan out": several attempts at one prompt, compared side by side (opens the dialog).

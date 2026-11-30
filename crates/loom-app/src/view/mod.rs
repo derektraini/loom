@@ -21,10 +21,12 @@ use crate::trunc;
 use loom_core::hub::Command;
 use rune::{Cx, El, col, row, text};
 use rune_kit::shell::{self, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Toast, ToastRegion};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, Toast, ToastRegion};
 
 pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     let k = theme::kit(cx.system_dark());
+    // One house tooltip for every `.help` in the app (R4.14).
+    cx.help_look(theme::help_look(&k));
     let mut layer: Vec<El> = Vec::new();
     let body = match s.screen {
         Screen::Settings if s.project().is_some() => settings::page(s, cx, &k, &mut layer),
@@ -63,28 +65,24 @@ fn main_screen(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) 
     if has_project {
         let open = s.inspector.is_open();
         let attention = s.view().is_some_and(|v| v.attention);
-        let toggle = IconButton::new(&shell::INSPECTOR)
-            .variant(IconButtonVariant::GhostMuted)
+        let toggle = theme::icon_button(k, &shell::INSPECTOR, if open { "Hide overview" } else { "Show overview" })
             .expanded(open)
-            .label(if open { "Hide overview" } else { "Show overview" })
             .on_press(|s: &mut UiState| {
                 s.inspector.toggle();
                 if let Some(v) = s.view_mut() {
                     v.attention = false;
                 }
             })
-            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+            .build()
             .key("overview-toggle");
         // The dot: something needs you and the Overview is closed.
         let toggle = row().child(toggle).children(attention.then(|| theme::dot(k.c.text_accent).key("overview-dot").pin(None, Some(3.0), Some(3.0), None)));
-        let gear = IconButton::new(&theme::GEAR)
-            .variant(IconButtonVariant::GhostMuted)
-            .label("Project settings")
+        let gear = theme::icon_button(k, &theme::GEAR, "Project settings")
             .on_press(|s: &mut UiState| {
                 s.load_settings_drafts();
                 s.screen = Screen::Settings;
             })
-            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+            .build()
             .key("settings-open");
         toolbar = toolbar.trailing(gear).trailing(toggle);
     }

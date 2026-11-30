@@ -4,29 +4,32 @@
 use crate::state::{Screen, ThreadTab, UiState};
 use crate::theme;
 use crate::trunc;
-use loom_core::hub::{Command, PermChoice, SendMode};
+use loom_core::hub::{Command, PermChoice};
 use loom_core::model::*;
 use rune::{El, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, TextArea};
 
 pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     let (Some(t), Some(v), Some(p)) = (s.thread(tid), s.view(), s.project()) else { return col() };
     let slug = p.slug.clone();
     let working = t.state == ThreadState::Working;
 
-    let back = IconButton::new(&theme::BACK).variant(IconButtonVariant::GhostMuted).label("Back to threads").on_press_tx(|s: &mut UiState, tx: &mut Tx| {
-        tx.instant();
-        s.open_thread = None;
-    })
-    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-    .key("thread-back");
+    let back = theme::icon_button(k, &theme::BACK, "Back to threads")
+        .on_press_tx(|s: &mut UiState, tx: &mut Tx| {
+            tx.instant();
+            s.open_thread = None;
+        })
+        .build()
+        .key("thread-back");
     let menu_key = format!("thread-menu:{tid}");
-    let trigger = IconButton::new(&theme::DOTS).variant(IconButtonVariant::GhostMuted).label("Thread actions").expanded(s.open_menu.as_deref() == Some(menu_key.as_str())).on_press({
-        let mk = menu_key.clone();
-        move |s: &mut UiState| s.open_menu = if s.open_menu.as_deref() == Some(mk.as_str()) { None } else { Some(mk.clone()) }
-    })
-    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-    .key("thread-menu");
+    let trigger = theme::icon_button(k, &theme::DOTS, "Thread actions")
+        .expanded(s.open_menu.as_deref() == Some(menu_key.as_str()))
+        .on_press({
+            let mk = menu_key.clone();
+            move |s: &mut UiState| s.open_menu = if s.open_menu.as_deref() == Some(mk.as_str()) { None } else { Some(mk.clone()) }
+        })
+        .build()
+        .key("thread-menu");
     let mut menu = Menu::new("thread-menu-list").label("Thread actions").trigger(trigger).open(s.open_menu.as_deref() == Some(menu_key.as_str())).on_close(|s: &mut UiState| s.open_menu = None);
     if t.state == ThreadState::Resolved {
         let (sl, th) = (slug.clone(), tid.to_owned());
@@ -219,34 +222,48 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     }
 
     let paused = p.status != ProjectStatus::Active || t.archived;
-    let can_send = !s.thread_draft.text.trim().is_empty() && !paused;
-    let composer = col().key("thread-composer").w_full().fill(k.c.layer_01).border(1.0, k.c.border_base).radius(k.radius.lg).child(
-        TextArea::new(&s.thread_draft)
-            .label("Message to thread")
-            .placeholder(if t.archived { "Reopen this thread to send it messages" } else if working { "Steer this thread…" } else { "Message this thread directly…" })
-            .plain()
-            .width(None)
-            .auto_grow(1, 6)
-            .disabled(paused)
-            .on_edit(|s: &mut UiState| &mut s.thread_draft)
-            .on_submit(|s: &mut UiState, _: &mut Tx| s.submit_thread(SendMode::Steer))
-            // Cmd+Enter interrupts and sends; Option+Enter queues.
-            .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
-                Some(mode) => {
-                    s.submit_thread(mode);
-                    true
-                }
-                // Cmd+P: the prompt library, for this composer.
-                None if ev.is_command('p') && !ev.mods.shift => {
-                    super::prompts::toggle_from_keyboard(s, super::prompts::Target::Thread, tx);
-                    true
-                }
-                None => false,
-            })
-            .build(k)
-            .key("thread-composer-input"),
-    )
-    .child(row().w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(super::prompts::library_button(k, super::prompts::Target::Thread, paused)).child(theme::faint(k, "Goes straight to this thread")).child(spacer()).child(IconButton::new(&theme::SEND).variant(IconButtonVariant::Submit).label("Send to thread").disabled(!can_send).on_press(|s: &mut UiState| s.submit_thread(SendMode::Steer)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-composer-send")));
+    // One rule, carried by the button (R4.12): "Send" idle, "Steer" mid-turn ("Queue" for a
+    // provider that cannot steer); the tooltip says what Enter and the modifiers do.
+    let ctl = crate::compose::thread_send(working, &t.provider, crate::compose::thread_blocked(p.status != ProjectStatus::Active, t.archived));
+    let mode = ctl.mode;
+    let can_send = !s.thread_draft.text.trim().is_empty() && ctl.blocked.is_none();
+    let send = super::conversation::send_button(k, &ctl, can_send, "thread-composer-send", move |s: &mut UiState| s.submit_thread(mode));
+    let composer = col()
+        .key("thread-composer")
+        .w_full()
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .radius(k.radius.lg)
+        // The prompt picker opens as wide as the composer it was summoned from.
+        .on_layout(|s: &mut UiState, r: [f32; 4]| s.thread_composer_w = r[2])
+        .child(
+            TextArea::new(&s.thread_draft)
+                .label("Message to thread")
+                .placeholder(if t.archived { "Reopen this thread to send it messages" } else if working { "Steer this thread…" } else { "Message this thread directly…" })
+                .plain()
+                .width(None)
+                .auto_grow(1, 6)
+                .disabled(paused)
+                .on_edit(|s: &mut UiState| &mut s.thread_draft)
+                // Enter sends what the button says.
+                .on_submit(move |s: &mut UiState, _: &mut Tx| s.submit_thread(mode))
+                // Cmd+Enter interrupts and sends; Option+Enter queues.
+                .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
+                    Some(mode) => {
+                        s.submit_thread(mode);
+                        true
+                    }
+                    // Cmd+P: the prompt library, for this composer.
+                    None if ev.is_command('p') && !ev.mods.shift => {
+                        super::prompts::toggle_from_keyboard(s, super::prompts::Target::Thread, tx);
+                        true
+                    }
+                    None => false,
+                })
+                .build(k)
+                .key("thread-composer-input"),
+        )
+        .child(row().key("thread-composer-actions").w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(super::prompts::library_button(k, super::prompts::Target::Thread, paused)).child(spacer()).child(send));
 
     let composer = super::import::read_only_composer(s, k, t).unwrap_or(composer);
     let cps = v.checkpoints.get(tid);
@@ -260,7 +277,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .key("thread-tabs");
     let body = match s.thread_tab {
         ThreadTab::Chat => k.scroll_bar(col().key("thread-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::stick_bottom()).child(list)),
-        ThreadTab::Checkpoints => checkpoints(s, k, tid, cps, working),
+        ThreadTab::Checkpoints => checkpoints(s, k, tid, cps, working, layer),
     };
     col()
         .key("thread")
@@ -270,12 +287,14 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .child(top)
         .child(col().w_full().px(12.0).py(8.0).child(tabs))
         .child(body)
-        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer).child(text(super::import::read_only_hint(t).unwrap_or_else(|| crate::compose::thread_hint(working, &t.provider, paused))).key("thread-composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0)))
+        .child(col().w_full().px(12.0).pb(10.0).pt(4.0).gap(6.0).children(queue(k, &slug, tid, items, working)).child(composer))
 }
 
-/// The checkpoint list: one row per ended turn (and per revert), newest first, each with the
-/// three reverts. A revert is checkpointed before it happens, so its own row is the undo.
-fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::CheckpointList>, working: bool) -> El {
+/// The checkpoint list: one row per ended turn (and per revert), newest first. Each row but the
+/// Start row has one Revert control opening a menu anchored to it (files / chat / both, an
+/// option that cannot apply disabled with its reason). A revert is checkpointed before it
+/// happens, so its own row is the undo.
+fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::CheckpointList>, working: bool, layer: &mut Vec<El>) -> El {
     use loom_core::checkpoint::RevertWhat;
     let now = s.now();
     let mut c = col().key("checkpoints").w_full().px(14.0).pb(12.0).gap(10.0);
@@ -283,8 +302,8 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
     if let Some(note) = list.and_then(|l| l.files_note.as_ref()) {
         c = c.child(text(note.clone()).key("checkpoints-note").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap());
     }
-    if let Some((_, why)) = s.view().and_then(|v| v.revert_blocked.as_ref()).filter(|(t, _)| t == tid) {
-        c = c.child(theme::motion::appear(theme::banner(k, k.c.warning.icon, why.clone(), None).key("checkpoints-blocked"), theme::motion::CARD));
+    if let Some(b) = s.view().and_then(|v| v.revert_blocked.as_ref()).filter(|b| b.tid == tid) {
+        c = c.child(theme::motion::appear(blocked(s, k, b), theme::motion::CARD));
     }
     let items = list.map(|l| l.items.as_slice()).unwrap_or(&[]);
     if items.is_empty() {
@@ -298,34 +317,125 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
             "before_revert" => "Before a revert".to_owned(),
             _ => format!("Turn {}", cp.turn),
         };
-        let mut head = row().w_full().gap(8.0).center_y().child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base).nowrap()).child(theme::faint(k, format!("{} ago", theme::age(now, cp.ts))).nowrap()).child(spacer());
+        let mut head = row().w_full().gap(8.0).center_y().child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base).nowrap()).child(theme::faint(k, ago(now, cp.ts)).nowrap()).child(spacer());
         // The count belongs to a turn: what that turn changed since the checkpoint before it.
         if cp.oid.is_some() && cp.kind == "turn" {
             head = head.child(theme::pill(k, loom_core::words::phrase(cp.files_changed as usize, "file", "changed"), k.c.text_muted).key(format!("checkpoint:{}:changed", cp.id)));
         }
-        let btn = |label: &str, what: RevertWhat, suffix: &str, enabled: bool| {
-            let (th, id) = (tid.to_owned(), cp.id);
-            Button::new(label)
+        // Going back to the very start is not a revert anyone means: the Start row has none.
+        if cp.kind != "start" {
+            let files_why = if !files_ok {
+                Some("This thread's files are not checkpointed".to_owned())
+            } else if cp.oid.is_none() {
+                Some("No file snapshot at this checkpoint".to_owned())
+            } else {
+                None
+            };
+            let busy_why = working.then(|| "The thread is working: stop it or wait for the turn to end".to_owned());
+            let menu_key = format!("checkpoint-menu:{}", cp.id);
+            let open = s.open_menu.as_deref() == Some(menu_key.as_str());
+            let trigger = Button::new("Revert")
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .disabled(!enabled || working)
-                .help(format!("{label} to {}", title.to_lowercase()))
-                .on_press(move |s: &mut UiState| s.revert(&th, id, what))
+                .expanded(open)
+                .help(format!("Revert this thread to {}", title.to_lowercase()))
+                .on_press({
+                    let mk = menu_key.clone();
+                    move |s: &mut UiState| s.open_menu = if s.open_menu.as_deref() == Some(mk.as_str()) { None } else { Some(mk.clone()) }
+                })
                 .build(k)
                 .press_scale(theme::motion::PRESS_SCALE)
-                .key(format!("checkpoint:{}:{suffix}", cp.id))
-        };
-        let has_files = files_ok && cp.oid.is_some();
+                .key(format!("checkpoint:{}:revert", cp.id));
+            let item = |label: &'static str, what: RevertWhat, suffix: &str, why: Option<String>, does: &str, warn: bool| {
+                let (th, id) = (tid.to_owned(), cp.id);
+                let said = why.clone().unwrap_or_else(|| does.to_owned());
+                let mut it = MenuItem::new(if warn { String::new() } else { label.to_owned() }).key(format!("checkpoint:{}:{suffix}", cp.id)).a11y_label(if warn { format!("{label}, {said}") } else { label.to_owned() }).disabled(why.is_some());
+                if warn {
+                    // "Revert both" undoes the most: its words take the warning colour (the kit's
+                    // item has danger ink only), its second line laid out as the others'.
+                    let ink = if why.is_some() { k.c.text_faint } else { k.c.warning.icon };
+                    it = it.lead(col().gap(2.0).child(text(label).key(format!("checkpoint:{}:{suffix}:label", cp.id)).font(k.ty.ui_compact).color(ink)).child(text(said).font(k.ty.small).color(k.c.text_faint)))
+                        // An empty description gives the row the two-line height the others have.
+                        .description(String::new());
+                } else {
+                    it = it.description(said);
+                }
+                it.on_select(move |s: &mut UiState| {
+                    s.open_menu = None;
+                    s.revert(&th, id, what);
+                })
+            };
+            let menu = Menu::new(menu_key.clone())
+                .label(format!("Revert to {}", title.to_lowercase()))
+                .trigger(trigger)
+                .open(open)
+                .placement(rune_kit::Placement::BottomEnd)
+                .min_width(220.0)
+                .on_close(|s: &mut UiState| s.open_menu = None)
+                .item(item("Revert files", RevertWhat::Files, "files", busy_why.clone().or(files_why.clone()), "Files only; the chat stays", false))
+                .item(item("Revert chat", RevertWhat::Chat, "chat", busy_why.clone(), "Chat only; the files stay", false))
+                .item(item("Revert both", RevertWhat::Both, "both", busy_why.or(files_why), "Files and chat", true));
+            head = head.child(anchored_menu(k, menu, layer));
+        }
         c = c.child(
             theme::card(k)
                 .key(format!("checkpoint:{}", cp.id))
                 .role("group")
                 .label(format!("{title}: {}", cp.summary))
-                .child(col().w_full().px(12.0).pt(10.0).gap(4.0).child(head).child(trunc::end_lines(text(cp.summary.clone()).font(k.ty.small).color(k.c.text_muted), cp.summary.clone(), 2)))
-                .child(row().w_full().px(12.0).pt(8.0).pb(10.0).gap(6.0).flex_wrap().child(btn("Revert files", RevertWhat::Files, "files", has_files)).child(btn("Revert chat", RevertWhat::Chat, "chat", true)).child(btn("Revert both", RevertWhat::Both, "both", has_files))),
+                .child(col().w_full().px(12.0).pt(10.0).pb(10.0).gap(4.0).child(head).child(trunc::end_lines(text(cp.summary.clone()).font(k.ty.small).color(k.c.text_muted), cp.summary.clone(), 2))),
         );
     }
     k.scroll_bar(col().key("checkpoints-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(c))
+}
+
+/// "4m ago", or "just now" (never "just now ago").
+fn ago(now: i64, then: i64) -> String {
+    let a = theme::age(now, then);
+    if a == "just now" { a } else { format!("{a} ago") }
+}
+
+/// Build a kit menu whose surface enters with the house appear motion (scale from 0.95 and
+/// fade, the popover token), growing from the corner nearest its trigger: the kit's own menu
+/// lands at once.
+fn anchored_menu(k: &Kit, menu: Menu, layer: &mut Vec<El>) -> El {
+    let mut own = Vec::new();
+    let trigger = menu.build(k, &mut own);
+    if let Some(surface) = own.pop() {
+        own.push(theme::motion::appear(surface, theme::motion::POPOVER).origin(1.0, 0.0));
+    }
+    layer.extend(own);
+    trigger
+}
+
+/// A revert the hub stopped. Files changed outside the thread: one sentence and what to do,
+/// with the hub's full explanation and the file names behind "Details". Any other reason is
+/// already one plain sentence and is shown as it is.
+fn blocked(s: &UiState, k: &Kit, b: &crate::state::RevertBlock) -> El {
+    if b.changed.is_empty() {
+        return theme::banner(k, k.c.warning.icon, b.text.clone(), None).key("checkpoints-blocked");
+    }
+    let open = s.revert_details;
+    let details = Button::new("Details")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .expanded(open)
+        .help("What changed and why nothing was reverted")
+        .on_press(|s: &mut UiState| s.revert_details = !s.revert_details)
+        .build(k)
+        .press_scale(theme::motion::PRESS_SCALE)
+        .key("checkpoints-blocked-details");
+    let mut c = col().key("checkpoints-blocked").w_full().gap(6.0).child(theme::banner(k, k.c.warning.icon, "Files changed outside this thread since its last turn. Commit or move them, then revert.", Some(details)));
+    if open {
+        let mut more = col().key("checkpoints-blocked-more").w_full().px(14.0).gap(4.0).child(text(b.text.clone()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap());
+        // The explanation names the first five; past that, every file is listed here.
+        if b.changed.len() > 5 {
+            for (i, f) in b.changed.iter().enumerate() {
+                more = more.child(trunc::middle(text(f.clone()).key(format!("checkpoints-blocked-file:{i}")).font(k.ty.mono).color(k.c.text_muted), f.clone()));
+            }
+        }
+        c = c.child(theme::motion::appear(more, theme::motion::POPOVER));
+    }
+    c
 }
 
 /// The thread's queued messages: each waits for the turn in flight to end. They can be removed,
@@ -341,7 +451,7 @@ fn queue(k: &Kit, slug: &str, tid: &str, items: &[TranscriptItem], working: bool
         let (sl, th) = (slug.to_owned(), tid.to_owned());
         let send = Button::new(if working { "Steer now" } else { "Send now" }).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::SendQueuedNow { slug: sl.clone(), tid: th.clone(), id: n })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("tqueue:{n}:send"));
         let (sl, th) = (slug.to_owned(), tid.to_owned());
-        let remove = IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove queued message").on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: Some(th.clone()), id: n })).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("tqueue:{n}:remove"));
+        let remove = theme::icon_button(k, &rune_kit::glyphs::CLOSE, "Remove queued message").small().on_press(move |s: &mut UiState| s.send(Command::RemoveQueued { slug: sl.clone(), tid: Some(th.clone()), id: n })).build().key(format!("tqueue:{n}:remove"));
         q = q.child(theme::motion::appear(super::conversation::queued_row(k, &it.text, format!("tqueue:{n}"), Some(send), remove), theme::motion::POPOVER));
     }
     if !working {

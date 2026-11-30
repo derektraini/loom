@@ -69,6 +69,15 @@ pub struct CheckpointList {
     pub files_note: Option<String>,
 }
 
+/// A revert the hub stopped before anything changed: the thread, the hub's plain explanation,
+/// and the files changed outside the thread when that is why (empty for any other reason).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RevertBlock {
+    pub tid: String,
+    pub text: String,
+    pub changed: Vec<String>,
+}
+
 /// A comment being written on a line (or a range) of the diff under review.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentDraft {
@@ -174,8 +183,8 @@ pub struct ProjectView {
     pub checkpoints: HashMap<String, CheckpointList>,
     /// Diff comments per thread.
     pub comments: HashMap<String, Vec<loom_core::comments::DiffComment>>,
-    /// The last revert that was stopped: the thread and the explanation, shown until the next try.
-    pub revert_blocked: Option<(String, String)>,
+    /// The last revert that was stopped, shown until the next try.
+    pub revert_blocked: Option<RevertBlock>,
     /// Q2: fan-out groups, repositories whose main checkout is dirty, workers running app-wide.
     pub fanouts: Vec<FanoutGroup>,
     pub dirty_repos: Vec<String>,
@@ -300,6 +309,11 @@ pub struct UiState {
     pub prompts_global: Vec<loom_core::prompts::Prompt>,
     /// The prompt picker, when open, and its search field.
     pub picker: Option<crate::view::prompts::Picker>,
+    /// The laid-out widths of the two composers: the picker is as wide as the one it opens from.
+    pub composer_w: f32,
+    pub thread_composer_w: f32,
+    /// The stopped revert's "Details" line is open (the hub's full explanation and the files).
+    pub revert_details: bool,
     pub picker_query: TextEdit,
     /// The prompt add / edit form (in the picker or in Settings > Prompts).
     pub prompt_form: crate::view::prompts::PromptForm,
@@ -388,6 +402,9 @@ impl UiState {
             // ----
             prompts_global: Vec::new(),
             picker: None,
+            composer_w: 0.0,
+            thread_composer_w: 0.0,
+            revert_details: false,
             picker_query: TextEdit::new(""),
             prompt_form: crate::view::prompts::PromptForm::default(),
             todo_edit: TextEdit::new(""),
@@ -556,6 +573,7 @@ impl UiState {
     /// Ask the hub to revert a thread to a checkpoint. Any earlier "stopped" explanation goes.
     pub fn revert(&mut self, tid: &str, id: u64, what: loom_core::checkpoint::RevertWhat) {
         let Some(slug) = self.current.clone() else { return };
+        self.revert_details = false;
         if let Some(v) = self.view_mut() {
             v.revert_blocked = None;
         }
@@ -740,8 +758,9 @@ impl UiState {
             UiEvent::Checkpoints { slug, tid, items, files_note } => {
                 self.views.entry(slug).or_default().checkpoints.insert(tid, CheckpointList { items, files_note });
             }
-            UiEvent::RevertBlocked { slug, tid, text } => {
-                self.views.entry(slug).or_default().revert_blocked = Some((tid, text));
+            UiEvent::RevertBlocked { slug, tid, text, changed } => {
+                self.revert_details = false;
+                self.views.entry(slug).or_default().revert_blocked = Some(RevertBlock { tid, text, changed });
             }
             UiEvent::CoordQueue { slug, items } => self.views.entry(slug).or_default().held = items,
             UiEvent::ThreadNote { slug, tid, text } => {

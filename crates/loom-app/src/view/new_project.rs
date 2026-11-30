@@ -5,7 +5,7 @@ use crate::theme;
 use crate::trunc;
 use loom_core::hub::Command;
 use rune::{El, FileDialogOptions, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, TextArea, TextInput};
 
 fn close(s: &mut UiState) {
     s.new_project = NewProject { explore: true, ..NewProject::default() };
@@ -101,5 +101,5 @@ fn chosen(k: &Kit, kind: &str, shown: &str, full: &str, key: String, remove: imp
         .label(format!("{kind}: {full}"))
         .child(theme::pill(k, kind, k.c.text_muted))
         .child(trunc::middle(text(shown.to_owned()).key(format!("{key}:path")).font(k.ty.text_xsmall).color(k.c.text_base), full.to_owned()).grow(1.0).shrink())
-        .child(IconButton::new(&rune_kit::glyphs::CLOSE).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Remove").on_press(remove).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("{key}-remove")))
+        .child(theme::icon_button(k, &rune_kit::glyphs::CLOSE, format!("Remove {}", kind.to_lowercase())).small().on_press(remove).build().key(format!("{key}-remove")))
 }

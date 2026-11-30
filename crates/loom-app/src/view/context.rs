@@ -7,7 +7,7 @@ use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::model::LibItem;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use std::path::PathBuf;
 
 fn add(s: &mut UiState, paths: Vec<PathBuf>) {
@@ -88,19 +88,19 @@ fn item(k: &Kit, it: &LibItem, abs: PathBuf, slug: String) -> El {
         .child(rune::icon(&rune_kit::glyphs::FILE_TEXT, 16.0).color(k.c.icon_muted))
         .child(col().grow(1.0).shrink().gap(1.0).child(trunc::middle(text(name.clone()).font(k.ty.small).color(k.c.text_base), name.clone())).child(trunc::middle(theme::faint(k, sub.clone()), sub)))
         .child(theme::pill(k, badge, ink))
-        .child(IconButton::new(&theme::REVEAL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Open {name}")).help("Open").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+        .child(theme::icon_button(k, &theme::REVEAL, format!("Open {name}")).small().help("Open").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
             if tx.open_path(&open_path).is_err() {
                 s.toast("Could not open the file.");
             }
         })
-        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+        .build()
         .key(format!("context-open:{}", it.id)))
-        .child(IconButton::new(&rune_kit::glyphs::FOLDER).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Reveal {name} in Finder")).help("Reveal in Finder").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+        .child(theme::icon_button(k, &rune_kit::glyphs::FOLDER, format!("Reveal {name} in Finder")).small().help("Reveal in Finder").on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
             if tx.reveal_path(&reveal_path).is_err() {
                 s.toast("Could not reveal the file.");
             }
         })
-        .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
+        .build()
         .key(format!("context-reveal:{}", it.id)))
-        .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Remove {name}")).help("Remove from library").on_press(move |s: &mut UiState| s.send(Command::RemoveLibrary { slug: slug.clone(), id: id.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key(format!("context-remove:{}", it.id)))
+        .child(theme::icon_button(k, &theme::TRASH, format!("Remove {name}")).small().help("Remove from library").on_press(move |s: &mut UiState| s.send(Command::RemoveLibrary { slug: slug.clone(), id: id.clone() })).build().key(format!("context-remove:{}", it.id)))
 }

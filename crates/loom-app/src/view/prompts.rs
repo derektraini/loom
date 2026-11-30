@@ -11,7 +11,7 @@ use crate::trunc;
 use loom_core::hub::Command;
 use loom_core::prompts::{self, Prompt};
 use rune::{Align, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextArea, TextInput};
 
 /// The library button's icon: an open book.
 pub static BOOK: Icon = Icon {
@@ -166,10 +166,8 @@ pub fn library_button(k: &Kit, target: Target, disabled: bool) -> El {
         Target::Coordinator => "composer-library",
         Target::Thread => "thread-composer-library",
     };
-    IconButton::new(&BOOK)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Prompt library")
+    theme::icon_button(k, &BOOK, "Prompt library")
+        .small()
         .help(format!("Prompt library ({SHORTCUT})"))
         .disabled(disabled)
         .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
@@ -179,8 +177,7 @@ pub fn library_button(k: &Kit, target: Target, disabled: bool) -> El {
                 open(s, target, false, tx);
             }
         })
-        .build(k)
-        .press_scale(theme::motion::PRESS_SCALE)
+        .build()
         .key(key)
 }
 
@@ -255,6 +252,9 @@ fn scope_pill(k: &Kit, global: bool) -> El {
     theme::pill(k, if global { "All projects" } else { "This project" }, if global { k.c.text_muted } else { k.c.text_accent })
 }
 
+/// Points between the picker's bottom edge and the top edge of its composer.
+pub const GAP: f32 = 6.0;
+
 /// The picker over the composer it was opened from.
 pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
     let Some(p) = &s.picker else { return };
@@ -319,18 +319,15 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
             let selected = i == sel;
             let (body_text, id_e, id_d, pe, gd) = (pr.body.clone(), pr.id.clone(), pr.id.clone(), pr.clone(), *global);
             let preview = if pr.description.is_empty() { pr.body.replace('\n', " ") } else { pr.description.clone() };
-            let edit = IconButton::new(&EDIT)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label(format!("Edit {}", pr.name))
+            let edit = theme::icon_button(k, &EDIT, format!("Edit {}", pr.name))
+                .small()
                 .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
                     begin_form(s, FormHost::Picker, Some((&pe, gd)));
                     tx.focus_when_shown("prompt-form-name", false);
                 })
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
+                .build()
                 .key(format!("picker-edit:{id_e}"));
-            let del = IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Delete {}", pr.name)).on_press(move |s: &mut UiState| delete(s, &id_d, gd)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("picker-delete:{}", pr.id));
+            let del = theme::icon_button(k, &theme::TRASH, format!("Delete {}", pr.name)).small().on_press(move |s: &mut UiState| delete(s, &id_d, gd)).build().key(format!("picker-delete:{}", pr.id));
             let item = row()
                 .key(format!("picker-item:{}", pr.id))
                 .w_full()
@@ -361,9 +358,17 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(trunc::end(theme::faint(k, "Up and Down move · Enter inserts without sending · Esc closes"), "Up and Down move · Enter inserts without sending · Esc closes").grow(1.0).shrink())
         .child(theme::faint(k, loom_core::words::plural(list.len(), "prompt")).nowrap().key("picker-count"));
+    // Attached to the composer that summoned it: directly above its top edge, exactly as wide
+    // (never wider: at 900 px a fixed 460 spilled over the neighbouring pane), growing up out of
+    // that edge. Until the composer has been measured, the old width is the ceiling.
+    let width = match p.target {
+        Target::Coordinator => s.composer_w,
+        Target::Thread => s.thread_composer_w,
+    };
+    let width = if width > 1.0 { width } else { 460.0 };
     let panel = col()
         .key("picker")
-        .w(460.0)
+        .w(width)
         .max_h(420.0)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
@@ -372,7 +377,8 @@ pub fn picker(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .role("dialog")
         .label("Prompt library")
         .modal(true, |s: &mut UiState| s.picker = None)
-        .anchored(p.target.anchor(), Side::Top, Align::Start, 8.0)
+        .anchored_fit(p.target.anchor(), Side::Top, Align::Start, GAP)
+        .origin(0.5, 1.0)
         .child(head)
         .child(col().w_full().shrink().min_h(0.0).scroll(ScrollSpec::default()).child(body))
         .child(foot);
@@ -433,19 +439,16 @@ pub fn manager(s: &UiState, k: &Kit) -> El {
                     .label(pr.name.clone())
                     .child(col().grow(1.0).shrink().gap(2.0).child(trunc::end(text(pr.name.clone()).font(k.ty.ui_medium).color(k.c.text_base), pr.name.clone())).child(trunc::end(theme::faint(k, preview.clone()), preview)))
                     .child(
-                        IconButton::new(&EDIT)
-                            .variant(IconButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Small)
-                            .label(format!("Edit {}", pr.name))
+                        theme::icon_button(k, &EDIT, format!("Edit {}", pr.name))
+                            .small()
                             .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
                                 begin_form(s, FormHost::Settings, Some((&pe, global)));
                                 tx.focus_when_shown("prompt-form-name", false);
                             })
-                            .build(k)
-                            .press_scale(theme::motion::PRESS_SCALE)
+                            .build()
                             .key(format!("settings-prompt-edit:{}", pr.id)),
                     )
-                    .child(IconButton::new(&theme::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label(format!("Delete {}", pr.name)).on_press(move |s: &mut UiState| delete(s, &id, global)).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("settings-prompt-delete:{}", pr.id))),
+                    .child(theme::icon_button(k, &theme::TRASH, format!("Delete {}", pr.name)).small().on_press(move |s: &mut UiState| delete(s, &id, global)).build().key(format!("settings-prompt-delete:{}", pr.id))),
             );
         }
         c = c.child(group);

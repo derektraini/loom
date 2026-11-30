@@ -3,8 +3,8 @@
 //! small shared element builders.
 
 use loom_core::model::ThreadState;
-use rune::{Color, El, Icon, col, oklch, row, text};
-use rune_kit::{Kit, PaletteSeed};
+use rune::{Color, El, HelpLook, Icon, Tx, col, oklch, row, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, PaletteSeed};
 
 pub fn kit(dark: bool) -> Kit {
     let seed = if dark {
@@ -55,8 +55,14 @@ pub mod motion {
     pub const ENTER_SCALE: f32 = 0.95;
     /// The launch letter-mark's whole fade (under 300 ms).
     pub const LAUNCH: f64 = 0.28;
-    /// The first project's name materialising: one of the two delight moments.
-    pub const MATERIALIZE: f64 = 0.9;
+    /// The first project's name materialising: one of the two delight moments. Capped at half
+    /// a second (critique: 900 ms of watching a label appear is a loading screen).
+    pub const MATERIALIZE: f64 = 0.5;
+    /// A tooltip waits this long under a resting pointer before it shows.
+    pub const HELP_DELAY: f64 = 0.45;
+    /// For this long after one tooltip hides, the next one shows at once (moving along a row of
+    /// icon buttons reads each label without waiting again).
+    pub const HELP_SKIP: f64 = 0.6;
 
     pub const fn ease_out(duration: f32) -> Curve {
         Curve::tween(duration, EASE_OUT)
@@ -103,6 +109,76 @@ icon!(WARN, "loom-warn", r#"<path d="M8 2.8L14 12.8H2Z" stroke="currentColor" st
 icon!(DOTS, "loom-dots", r#"<circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/>"#);
 icon!(TRASH, "loom-trash", r#"<path d="M3.5 4.5H12.5M6.5 4.5V3H9.5V4.5M5 4.5L5.5 13H10.5L11 4.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 icon!(REVEAL, "loom-reveal", r#"<path d="M6.5 3.5H3.5V12.5H12.5V9.5M9 3.5H12.5V7M12.5 3.5L7.5 8.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
+
+/// The house tooltip, set once for the window (`Cx::help_look` in `view::view`): the raised
+/// layer with a hairline edge, small type, a short delay and then instant along a row, fading
+/// in with the popover token from the entrance scale (out a little faster).
+pub fn help_look(k: &Kit) -> HelpLook {
+    use motion::*;
+    HelpLook::system(k.dark)
+        .fill(k.c.surface_raised)
+        .ink(k.c.text_base)
+        .ring(1.0, k.alpha(k.c.std_border, 0.5))
+        .radius(k.radius.md)
+        .padding(8.0, 5.0)
+        .font(k.ty.text_xsmall)
+        .delay(HELP_DELAY)
+        .skip_delay(HELP_SKIP)
+        .on_focus(true)
+        .fade(POPOVER as f64, (POPOVER * EXIT_RATIO) as f64, ENTER_SCALE)
+}
+
+/// The one way to make an icon-only button: its label is both its accessible name and its
+/// tooltip, so no icon is ever guesswork. Chain what the button does and `.build()` it (press
+/// feedback included). `scripts/check_tooltips.py` fails on an `IconButton::new(` anywhere else.
+pub fn icon_button<'k>(k: &'k Kit, icon: &'static Icon, label: impl Into<String>) -> IconBtn<'k> {
+    let label = label.into();
+    IconBtn { k, b: IconButton::new(icon).variant(IconButtonVariant::GhostMuted).label(label.clone()).help(label) }
+}
+
+/// An icon-only button on its way to being built (see [`icon_button`]).
+pub struct IconBtn<'k> {
+    k: &'k Kit,
+    b: IconButton,
+}
+
+impl IconBtn<'_> {
+    pub fn variant(mut self, v: IconButtonVariant) -> Self {
+        self.b = self.b.variant(v);
+        self
+    }
+    pub fn control_size(mut self, s: ControlSize) -> Self {
+        self.b = self.b.control_size(s);
+        self
+    }
+    pub fn small(self) -> Self {
+        self.control_size(ControlSize::Small)
+    }
+    pub fn disabled(mut self, d: bool) -> Self {
+        self.b = self.b.disabled(d);
+        self
+    }
+    pub fn expanded(mut self, on: bool) -> Self {
+        self.b = self.b.expanded(on);
+        self
+    }
+    /// A tooltip that says more than the label (a shortcut, say). The label stays the name.
+    pub fn help(mut self, text: impl Into<String>) -> Self {
+        self.b = self.b.help(text);
+        self
+    }
+    pub fn on_press<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.b = self.b.on_press(f);
+        self
+    }
+    pub fn on_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        self.b = self.b.on_press_tx(f);
+        self
+    }
+    pub fn build(self) -> El {
+        self.b.build(self.k).press_scale(motion::PRESS_SCALE)
+    }
+}
 
 /// The colour that names a thread state everywhere (dot, pill, group header).
 pub fn state_color(k: &Kit, st: ThreadState) -> Color {
@@ -208,6 +284,10 @@ mod tests {
         assert!((0.125..=0.2).contains(&POPOVER) && (0.125..=0.2).contains(&CARD));
         assert!((0.2..=0.3).contains(&PANEL));
         assert!(LAUNCH < 0.3, "the launch mark is under 300 ms");
+        // The first-project moment is capped at half a second (R4.16); its ease is unchanged.
+        assert_eq!(MATERIALIZE, 0.5);
+        // Tooltips: a short wait, then instant along a row.
+        assert!((0.3..=0.7).contains(&HELP_DELAY) && HELP_SKIP > 0.0);
         // Nothing but the two delight moments and a completion runs past 300 ms.
         for d in [PRESS, POPOVER, CARD, PANEL] {
             assert!(d <= 0.3);

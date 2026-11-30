@@ -39,7 +39,7 @@ pub fn strip(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     // Reduce Motion: the field is its mode's still picture, density and colour only.
     let frame = if reduced { dither::Field::at(m.mode).still_frame() } else { s.field.frame() };
     // At strip size the field draws coarse density blocks: density, not texture, is what reads.
-    let field = dither::strip_field(frame, k.c.text_muted, k.c.text_accent).key("strip-field").label(strip::mode_label(m.mode));
+    let field = dither::strip_field(frame, k.c.text_muted, k.c.text_accent).key("strip-field").label(strip::mode_label(m.mode)).help(strip::mode_label(m.mode));
 
     let mut line = row().key("strip-line").grow(1.0).shrink().min_w(0.0).h_full().gap(GAP).center_y().clip_fade(0.0, 0.0, FADE, 0.0);
     if m.quiet() {

@@ -212,27 +212,32 @@ pub fn thread_note(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
     Some(c)
 }
 
-/// The hint under a read-only import's composer.
-pub fn read_only_hint(t: &ThreadMeta) -> Option<String> {
-    t.imported.as_ref().filter(|i| i.read_only).map(|_| "This session cannot be resumed here. Continue as new thread keeps the work going in a fresh thread.".to_owned())
-}
-
-/// A read-only import has no live composer: the input is shown disabled with the reason.
+/// A read-only import has no live composer: the input is shown disabled, and the card itself
+/// says why and what to do instead (there is no hint line under it). Nothing can ever be sent
+/// from it, so it has no send control at all.
 pub fn read_only_composer(s: &UiState, k: &Kit, t: &ThreadMeta) -> Option<El> {
     t.imported.as_ref().filter(|i| i.read_only)?;
     Some(
-        col().key("thread-composer").w_full().fill(k.c.layer_01).border(1.0, k.c.border_weak).radius(k.radius.lg).child(
-            TextArea::new(&s.thread_draft)
-                .label("Message to thread (read-only import)")
-                .placeholder("Read-only import: nothing can be sent here")
-                .plain()
-                .width(None)
-                .auto_grow(1, 2)
-                .disabled(true)
-                .on_edit(|s: &mut UiState| &mut s.thread_draft)
-                .on_submit(|_: &mut UiState, _: &mut Tx| {})
-                .build(k)
-                .key("thread-composer-input"),
-        ),
+        col()
+            .key("thread-composer")
+            .w_full()
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .radius(k.radius.lg)
+            .on_layout(|s: &mut UiState, r: [f32; 4]| s.thread_composer_w = r[2])
+            .child(
+                TextArea::new(&s.thread_draft)
+                    .label("Message to thread (read-only import)")
+                    .placeholder("Read-only import: nothing can be sent here")
+                    .plain()
+                    .width(None)
+                    .auto_grow(1, 2)
+                    .disabled(true)
+                    .on_edit(|s: &mut UiState| &mut s.thread_draft)
+                    .on_submit(|_: &mut UiState, _: &mut Tx| {})
+                    .build(k)
+                    .key("thread-composer-input"),
+            )
+            .child(row().w_full().px(12.0).pb(10.0).child(theme::faint(k, "This session cannot be resumed here. Continue as new thread keeps the work going in a fresh thread.").key("thread-composer-readonly").wrap().grow(1.0).shrink().min_w(0.0))),
     )
 }

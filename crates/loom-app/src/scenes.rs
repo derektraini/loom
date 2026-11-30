@@ -103,6 +103,16 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("handoff-continued", phase4::handoff_continued),
     // R3: the handoff card itself, packet closed.
     ("handoff-card", phase4::handoff_card),
+    // R4: both composers idle, and both mid-turn (Stop beside Queue, Steer on the thread).
+    ("composer-idle", phase4::composer_idle),
+    ("composer-midturn", phase4::composer_midturn),
+    // R4: the checkpoints tab with one Revert menu open.
+    ("checkpoints-menu", phase4::checkpoints_menu),
+    // R4: the prompt picker opened by each composer's library button, attached to it.
+    ("picker-composer", phase4::picker_composer),
+    ("picker-thread-composer", phase4::picker_thread_composer),
+    // R4: a stopped revert with its Details line open.
+    ("checkpoints-details", phase4::checkpoints_details),
     // ---- phase 4: add above this line ----
 ];
 
@@ -487,11 +497,13 @@ fn thread_checkpoints(s: &mut UiState) {
                 cp(2, 1, "turn", "Reproduced the flaky run and pinned the test clock.", 2, 1_500),
                 cp(3, 2, "turn", "Pinned the test clock and fixed a half-cent rounding bug in cart/total.ts. 3 files changed, tests pass 50/50 runs.", 3, 240),
                 cp(4, 2, "before_revert", "Before reverting files to turn 1", 0, 60),
+                cp(5, 3, "turn", "Added a regression test that runs the total across midnight in UTC.", 1, 30),
             ],
             files_note: None,
         },
     );
-    v.revert_blocked = Some(("t-0001".into(), loom_core::checkpoint::conflict_text(&["src/cart/total.ts".to_owned(), "notes.txt".to_owned()])));
+    let changed = vec!["src/cart/total.ts".to_owned(), "notes.txt".to_owned()];
+    v.revert_blocked = Some(RevertBlock { tid: "t-0001".into(), text: loom_core::checkpoint::conflict_text(&changed), changed });
     settle_field(s);
 }
 

@@ -146,7 +146,12 @@ fn project_row(s: &UiState, k: &Kit, p: &Project, mark: Option<Mark>) -> El {
             Mark::Unread => c.bg_accent,
         };
         let dot = el().size(7.0, 7.0).radius(3.5).fill(color);
-        r = r.child(row().key("status").size(20.0, 20.0).center().child(row().key("status-mark").size(20.0, 20.0).center().child(dot).a11y_hidden()));
+        // A wordless dot says what it means on hover (the row's description says it aloud).
+        let means = match m {
+            Mark::Attention => "Something here is waiting on you",
+            Mark::Unread => "New activity since you last looked",
+        };
+        r = r.child(row().key("status").size(20.0, 20.0).center().help(means).child(row().key("status-mark").size(20.0, 20.0).center().child(dot).a11y_hidden()));
     }
     r.on_press_tx(move |s: &mut UiState, tx: &mut rune::Tx| {
         // Switching projects (and with it threads) never animates.

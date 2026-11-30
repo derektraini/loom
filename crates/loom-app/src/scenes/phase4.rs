@@ -2,7 +2,9 @@
 //! lines, compare with every kind of refused pick, and a crowded strip. R2: long values on
 //! every surface that cuts text, and long context chips in the New project dialog. R3: the
 //! thinking state said once (the strip), conversation cards as dispatch records beside the
-//! rail, and the handoff card's two lines.
+//! rail, and the handoff card's two lines. R4: both composers idle and mid-turn (the send
+//! control carries the Enter rule), the checkpoints tab with a Revert menu open, a stopped
+//! revert's details, and the prompt picker attached to each composer.
 
 use super::*;
 
@@ -167,4 +169,64 @@ pub(super) fn handoff_continued(s: &mut UiState) {
     // The packet closed, so the whole card (both lines and the toggle) is in view.
     s.packets_open.clear();
     settle_field(s);
+}
+
+// ---- R4: interaction rules ----
+
+/// Both composers idle: the coordinator free, the open thread ready for review, both drafts
+/// typed so each send control is enabled. No hint paragraph under either.
+pub(super) fn composer_idle(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0001".into());
+    s.draft = TextEdit::new("Which thread is closest to done?");
+    s.thread_draft = TextEdit::new("Also run the cart tests once more.");
+    settle_field(s);
+}
+
+/// Both composers mid-turn: the coordinator is working (Stop beside Queue) and the open thread
+/// is running a turn on claude (Steer).
+pub(super) fn composer_midturn(s: &mut UiState) {
+    base(s);
+    s.open_thread = Some("t-0002".into());
+    let v = s.view_mut().unwrap();
+    v.busy = true;
+    v.conv.push(conv(8, "user", "Can you also check why the cart badge count lags behind?"));
+    v.activity = vec![act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4)];
+    v.transcripts.insert(
+        "t-0002".into(),
+        vec![
+            TranscriptItem { status: "sent".into(), ..item(1, "user", "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.") },
+            item(2, "assistant", "Adding the button component and wiring it into the cart footer."),
+            tool(3, "Edit", "/Users/you/Developer/storefront/.loom/worktrees/t-0002/src/cart/ApplePayButton.tsx", "running"),
+        ],
+    );
+    s.draft = TextEdit::new("And the badge on mobile too.");
+    s.thread_draft = TextEdit::new("Use the existing PayButton styles.");
+    settle_field(s);
+}
+
+/// The checkpoints tab (Start and four more) with checkpoint 3's Revert menu open.
+pub(super) fn checkpoints_menu(s: &mut UiState) {
+    thread_checkpoints(s);
+    s.view_mut().unwrap().revert_blocked = None;
+    s.open_menu = Some("checkpoint-menu:3".into());
+}
+
+/// A revert stopped by files changed outside the thread, its Details line open: the hub's
+/// full explanation under the one sentence.
+pub(super) fn checkpoints_details(s: &mut UiState) {
+    thread_checkpoints(s);
+    s.revert_details = true;
+}
+
+/// The prompt picker opened by the coordinator composer's library button.
+pub(super) fn picker_composer(s: &mut UiState) {
+    super::lane_b::prompt_picker(s);
+    s.picker = Some(crate::view::prompts::Picker { target: crate::view::prompts::Target::Coordinator, sel: 0, instant: false });
+}
+
+/// The prompt picker opened by the thread composer's library button.
+pub(super) fn picker_thread_composer(s: &mut UiState) {
+    super::lane_b::prompt_picker_thread(s);
+    s.picker = Some(crate::view::prompts::Picker { target: crate::view::prompts::Target::Thread, sel: 1, instant: false });
 }
