@@ -192,7 +192,7 @@ CHECKS = [
     ("P1.activity-stream", P1, "T1", "Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences", "test", "-p loom-core --test hub_phase2 the_activity_stream a_permission_prompt_is_the_named"),
     ("P1.strip-model", P1, "T1", "Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished)", "test", "-p loom-app --lib strip"),
     ("P1.dither-field", P1, "T1", "Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight", "test", "-p loom-app --lib dither"),
-    ("P1.ui-strip", P1, "T1", "UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer", "test", "-p loom-app --test ui_phase2 the_strip_always"),
+    ("P1.ui-strip", P1, "T1", "UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is mirrored above the coordinator composer and answered in the thread (re-pointed by R1)", "test", "-p loom-app --test ui_phase2 the_strip_always"),
     ("P1.ui-launch", P1, "T1", "UI: the launch letter-mark is gone within 300 ms and a key or press skips it", "test", "-p loom-app --test ui_phase2 the_launch_mark"),
     ("P1.ui-first-project", P1, "T1", "UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration", "test", "-p loom-app --test ui_phase2 the_first_project"),
     ("P1.no-text-glyph-visuals", P1, "T1", "Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
@@ -200,7 +200,7 @@ CHECKS = [
     ("P1.scene.strip-quiet", P1, "T1", "Scene: strip, quiet", "scene", "strip-quiet"),
     ("P1.scene.strip-thinking", P1, "T1", "Scene: strip, coordinator thinking", "scene", "strip-thinking"),
     ("P1.scene.strip-tool", P1, "T1", "Scene: strip, tool running + queued", "scene", "strip-tool"),
-    ("P1.scene.strip-waiting", P1, "T1", "Scene: strip, waiting on you, with the approval above the composer", "scene", "strip-waiting"),
+    ("P1.scene.strip-waiting", P1, "T1", "Scene: strip, waiting on you, with the mirror line above the composer (re-pointed by R1)", "scene", "strip-waiting"),
     ("P1.scene.strip-parked", P1, "T1", "Scene: strip, parked on a limit", "scene", "strip-parked"),
     ("P1.scene.strip-finished", P1, "T1", "Scene: strip, finished", "scene", "strip-finished"),
     ("P1.windowed", P1, "T1", "Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here)", "cmd", "for s in quiet thinking tool waiting parked finished; do test -s evidence/phase2/windowed/strip-$s.png || exit 1; done"),
@@ -359,6 +359,26 @@ CHECKS = [
     # ==== Phase 4: the design critique fixes (docs/design/PHASE4-polish.md). Each milestone's
     # checks go directly above its own "end" line. A windowed check only confirms the recorded
     # screenshot is in evidence/phase4/windowed (taking one needs a desktop session).
+    ("R1.perm-one-card", R1, "V1", "One live permission card: with the thread open, perm:req-1:allow once, no cperm: key, the mirror line in the conversation, Allow once on screen once", "cmd", "python3 scripts/scene_assert.py permission count:perm:req-1:allow=1 'absent:cperm:*' 'absent:approval:*' has:mirror:req-1 'says:Allow once=1' 'text:mirror:req-1~Bash wants permission in Add Apple Pay button to cart: waiting on your answer in the thread'"),
+    ("R1.perm-two-requests", R1, "V1", "Two open requests, one thread open: two mirror lines, one live card (the open thread's), no decision buttons for the other thread anywhere", "cmd", "python3 scripts/scene_assert.py permission-two has:mirror:req-1 has:mirror:req-2 count:perm:req-1:allow=1 'absent:perm:req-2:*' 'absent:cperm:*' 'says:Allow once=1' 'count:mirror:*=2'"),
+    ("R1.perm-live-look", R1, "V1", "The live card differs in kind: the raised surface with its shadow and a solid warning rule on its leading edge; the mirror line is lighter (no fill, no shadow)", "cmd", "python3 scripts/scene_assert.py permission has:perm:req-1:rule \"expr:bool(el('item:4').get('shadows')) and not el('mirror:req-1').get('shadows')\" \"expr:rect('perm:req-1:rule')[0] - rect('item:4')[0] < 1.5 and rect('perm:req-1:rule')[3] > 0.9 * rect('item:4')[3]\""),
+    ("R1.perm-mirror-tracks", R1, "V1", "UI: the mirror and the live card are one request: the mirror opens the thread, answering there closes both in the same update, a second request brings both back with its own id (fake CLI)", "test", "-p loom-app --test ui_phase4 the_mirror_and_the_live_card_track_one_request"),
+    ("R1.pick-refusal-unit", R1, "V1", "One refusal prediction (Option<reason>): still working, merging, the hub's block, uncommitted changes, blocking todos (counted, plural), the checkout blocker; a stale mid-turn block yields to the live state", "test", "-p loom-core --lib fanout::tests::one_prediction"),
+    ("R1.diff-summary-unit", R1, "V1", "The card's one-line diff summary: count, then the file with the most lines changed and its +a -b; the count alone without per-file numbers", "test", "-p loom-core --lib fanout::tests::the_diff_summary"),
+    ("R1.compare-honest", R1, "V1", "Compare, 3 attempts: the uncommitted and the working attempt have Pick disabled with the cause directly above it; the clean one is enabled with no reason line; a diff summary per card", "cmd", "python3 scripts/scene_assert.py compare 'text:compare-card:t-0009:merge-note~Uncommitted changes: the merge would refuse' 'text:compare-card:t-0008:merge-note~Still working' absent:compare-card:t-0007:merge-note \"expr:not el('compare-card:t-0009:pick')['focusable'] and not el('compare-card:t-0008:pick')['focusable'] and el('compare-card:t-0007:pick')['focusable']\" 'inside:compare-card:t-0009:merge-note<compare-card:t-0009:actions' 'count:compare-card:*:diff-summary=3' 'text:compare-card:t-0007:diff-summary~4 files changed · mostly src/cart/cents.ts'"),
+    ("R1.compare-shape", R1, "V1", "Compare cards size to their content: no card taller than 1.4x the extent of its children (tree assertion)", "cmd", "python3 scripts/scene_assert.py compare \"expr:all(r[3] <= 1.4 * (max(e['rect'][1] + e['rect'][3] for e in under(k) if e.get('key') != k and e['rect'][3] > 0) - r[1]) for k, r in [(x['key'], x['rect']) for x in keys('compare-card:t-000?')])\""),
+    ("R1.compare-todos", R1, "V1", "Blocking todos refuse every pick and say so at the button ('2 blocking todos unchecked')", "cmd", "python3 scripts/scene_assert.py compare-todos 'text:compare-card:t-0007:merge-note~2 blocking todos unchecked' \"expr:not any(e['focusable'] for e in keys('compare-card:*:pick'))\""),
+    ("R1.pick-follows-prediction", R1, "V1", "UI: an enabled Pick is only ever shown when the prediction is None, and the reason line exactly when it is not, as the candidate, the live state and the todos change", "test", "-p loom-app --test ui_phase4 an_enabled_pick_is_only_ever_shown"),
+    ("R1.compare-sizes", R1, "V1", "UI: compare cards measured headless: height at most 1.4x their content, and each carries its diff summary", "test", "-p loom-app --test ui_phase4 compare_cards_size_to_their_content"),
+    ("R1.strip-fit-unit", R1, "V1", "The strip's pure priority fit: order (waiting, parked, stall, working, coordinator, queued), the waiting segment never drops, the summary counts what dropped, the exact-fit edge, a lone segment squeezed", "test", "-p loom-app --lib strip::tests"),
+    ("R1.strip-1280", R1, "V1", "Crowded strip at 1280: every segment and the summary lie inside strip-line; waiting on you is shown", "cmd", "python3 scripts/scene_assert.py strip-crowded 'inside:strip-chip:*<strip-line' 'inside:strip-waiting<strip-line' 'inside:strip-more<strip-line' has:strip-waiting"),
+    ("R1.strip-900", R1, "V1", "Crowded strip at 900x600: '+N more' present, every shown segment inside strip-line, waiting on you kept", "cmd", "python3 scripts/scene_assert.py strip-crowded --size 900x600 'text:strip-more~more' 'inside:strip-waiting<strip-line' 'inside:strip-more<strip-line' \"expr:all(e['rect'][0] + e['rect'][2] <= rect('strip-line')[0] + rect('strip-line')[2] + 0.5 for e in keys('strip-chip:*'))\""),
+    ("R1.strip-no-cut", R1, "V1", "UI: in the fitted strip no text is cut (text_cut) or reaches under the right-edge fade, at 1280 and 900; every segment is shown or counted", "test", "-p loom-app --test ui_phase4 the_fitted_strip_never_cuts"),
+    ("R1.strip-field-blocks", R1, "V1", "At strip size the field draws coarse density blocks (a quarter of the cells, each at least two pitches): density reads, waiting is an even tone, same lit fraction as the dot field", "test", "-p loom-app --lib dither::tests::the_strip_blocks"),
+    ("R1.no-text-glyph-visuals", R1, "V1", "Hard rule holds with the mirror line, the reason line and the strip summary", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("R1.scene.permission-two", R1, "V1", "Scene: two open requests, one live card and two mirror lines", "scene", "permission-two"),
+    ("R1.scene.compare-todos", R1, "V1", "Scene: compare with every kind of refused pick", "scene", "compare-todos"),
+    ("R1.scene.strip-crowded", R1, "V1", "Scene: the strip with seven segments at once", "scene", "strip-crowded"),
     # ---- R1 truth on the surface (V1): end ----
     # ---- R2 text integrity (V2): end ----
     # ---- R3 say it once (V3): end ----
@@ -389,7 +409,7 @@ SCENE_KEYS = {
     "strip-quiet": ["strip", "strip-field", "strip-quiet"],
     "strip-thinking": ["strip", "strip-field", "strip-coordinator", "conv-stream"],
     "strip-tool": ["strip", "strip-field", "strip-chip:t-0002", "strip-chip:t-0004"],
-    "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "cperm:req-1:allow", "cperm:req-1:deny"],
+    "strip-waiting": ["strip", "strip-field", "strip-waiting", "approvals", "mirror:req-1"],
     "strip-parked": ["strip", "strip-field", "strip-chip:t-0002", "limits", "limits-5h", "limits-7d", "limits-5h-reset"],
     "composer-queue": ["composer-queue", "cqueue:1", "cqueue:1:remove", "cqueue:2", "composer-hint", "thread-queue", "tqueue:5", "tqueue:5:remove", "tqueue:5:send", "thread-composer-hint"],
     "thread-checkpoints": ["thread-tabs", "checkpoints", "checkpoints-blocked", "checkpoint:4", "checkpoint:3", "checkpoint:3:files", "checkpoint:3:chat", "checkpoint:3:both"],
@@ -425,6 +445,9 @@ SCENE_KEYS = {
     "settings-notify": ["settings-notify", "settings-notify-test", "settings-notify-result", "settings-notifications"],
     # ---- Q5 scenes: end ----
     # ---- Phase 4: each milestone's new scenes go directly above its own "end" line. ----
+    "permission-two": ["approvals", "mirror:req-1", "mirror:req-2", "perm:req-1:allow", "perm:req-1:rule", "thread"],
+    "compare-todos": ["compare-card:t-0007:merge-note", "compare-card:t-0007:pick", "compare-card:t-0007:actions", "compare-card:t-0007:diff-summary"],
+    "strip-crowded": ["strip-line", "strip-waiting", "strip-more", "strip-chip:t-0005"],
     # ---- R1 scenes: end ----
     # ---- R2 scenes: end ----
     # ---- R3 scenes: end ----
