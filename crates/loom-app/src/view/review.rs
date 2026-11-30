@@ -22,7 +22,14 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     let landing = state == ThreadState::Landing;
     let merged = state == ThreadState::Resolved;
 
-    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-back");
+    // Back goes where the review was opened from: the fan-out comparison, or the main window.
+    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| match s.review_return.take() {
+        Some(Screen::Compare) if s.compare.is_some() => {
+            let gid = s.compare.clone().unwrap_or_default();
+            super::fanout::open_compare(s, &gid);
+        }
+        _ => s.screen = Screen::Main,
+    }).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-back");
     let (a, b, c) = (slug.clone(), slug.clone(), slug.clone());
     let (ta, tb, tc) = (r.tid.clone(), r.tid.clone(), r.tid.clone());
     let cmd = r.merge_cmd.clone();

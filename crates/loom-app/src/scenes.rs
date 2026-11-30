@@ -50,6 +50,16 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("handoff-unavailable", handoff_unavailable),
     // Q1: the coordinator's handoff suggestion card.
     ("handoff-suggestion", handoff_suggestion),
+    // Q2: the compare view with three attempts in different states (the windowed screenshot).
+    ("compare", compare),
+    // Q2: the Fan out dialog (prompt, count with 3 preselected, the ceiling and dirty-checkout lines).
+    ("fanout-dialog", fanout_dialog),
+    // Q2: a picked group: the winner merged, the other two archived.
+    ("compare-picked", compare_picked),
+    // Q2: the group in the Overview and its card in the conversation.
+    ("fanout-overview", fanout_overview),
+    // Q2: the coordinator's fan-out suggestion card.
+    ("fanout-suggestion", fanout_suggestion),
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -633,4 +643,147 @@ fn route_choice(s: &mut UiState) {
     rc.n = 9;
     v.conv.push(rc);
     s.route_pick = Some(9);
+}
+
+// ---- Q2: fan-out compare ----------------------------------------------------------------------
+
+const FAN_PROMPT: &str = "Make cart total calculation exact: no floating-point rounding anywhere between line items and the order total. Keep the public API of cart/total.ts unchanged and add tests for half-cent cases.";
+
+fn fan_member(i: usize, state: ThreadState, report: &str, ahead: u32, dirty: bool, work: i64) -> ThreadMeta {
+    let id = format!("t-{:04}", 6 + i);
+    let mut t = thread(&id, &format!("Exact cart totals ({i} of 3)"), state, "", report, 120 + i as i64 * 30, ahead);
+    t.fanout = Some("f-001".into());
+    t.origin = "fanout".into();
+    t.git.dirty = dirty;
+    t.work_secs = work;
+    t.turns = if state == ThreadState::Working { 0 } else { 1 };
+    t
+}
+
+fn fan_candidate(t: &ThreadMeta, i: usize, adds: usize, dels: usize, files: &[&str], cost: Option<f64>) -> loom_core::fanout::Candidate {
+    loom_core::fanout::Candidate {
+        tid: t.id.clone(),
+        title: t.title.clone(),
+        index: i,
+        state: t.state,
+        reason: String::new(),
+        additions: adds,
+        deletions: dels,
+        files: files.iter().map(|f| f.to_string()).collect(),
+        summary: t.last_report.clone(),
+        elapsed_secs: t.work_secs,
+        cost_usd: cost,
+        branch: t.branch.clone().unwrap_or_default(),
+        ahead: t.git.ahead,
+        dirty: t.git.dirty,
+        archived: t.archived,
+        from_checkpoint: false,
+        note: String::new(),
+        winner: false,
+        pick_block: None,
+        merge_note: None,
+    }
+}
+
+/// The demo project with a fan-out of three running: one finished, one working, one finished
+/// with uncommitted work.
+fn fan_base(s: &mut UiState) {
+    base(s);
+    let members = vec![
+        fan_member(1, ThreadState::ReadyForReview, "Moved every amount to integer cents (a Cents newtype) and divide once when formatting. 14 new tests for half-cent cases; all 212 pass.", 2, false, 412),
+        fan_member(2, ThreadState::Working, "", 1, false, 268),
+        fan_member(3, ThreadState::ReadyForReview, "Switched the arithmetic to decimal.js with banker's rounding at the order total. Tests pass; the lockfile change is not committed yet.", 1, true, 355),
+    ];
+    let mut c = vec![
+        fan_candidate(&members[0], 1, 148, 37, &["src/cart/cents.ts", "src/cart/total.ts", "src/cart/total.test.ts", "src/cart/format.ts"], Some(0.6142)),
+        fan_candidate(&members[1], 2, 61, 12, &["src/cart/total.ts", "src/cart/round.ts"], Some(0.3307)),
+        fan_candidate(&members[2], 3, 92, 41, &["package.json", "pnpm-lock.yaml", "src/cart/total.ts", "src/cart/total.test.ts", "src/cart/tax.ts", "src/cart/discounts.ts", "src/cart/format.ts", "src/cart/types.ts"], Some(0.5288)),
+    ];
+    c[1].pick_block = Some("Still working.".into());
+    c[2].merge_note = Some("It has uncommitted changes, so the merge will refuse until it commits them.".into());
+    let v = s.view_mut().unwrap();
+    v.threads.extend(members);
+    v.fanouts = vec![FanoutGroup { id: "f-001".into(), title: "Exact cart totals".into(), prompt: FAN_PROMPT.into(), repo: "storefront".into(), base: "main".into(), base_oid: "9f3c2e1a7b".into(), count: 3, members: vec!["t-0007".into(), "t-0008".into(), "t-0009".into()], status: "active".into(), winner: None, created: NOW - 900, updated: NOW - 60, ended: None, notes: Default::default(), reopened: vec![] }];
+    v.candidates.insert("f-001".into(), c);
+    v.running = 2;
+    v.activity.push(act("t-0008", "running pnpm vitest run src/cart", 268, 12));
+    let mut card = conv(8, "fanout_card", "Exact cart totals");
+    card.thread = Some("f-001".into());
+    card.status = "active".into();
+    card.items = (7..=9).map(|n| Suggestion { title: format!("Attempt {}", n - 6), started: Some(format!("t-{n:04}")), ..Suggestion::default() }).collect();
+    v.conv.push(conv(7, "user", "Try a few ways to make cart totals exact and let me pick."));
+    v.conv.push(card);
+    settle_field(s);
+}
+
+fn compare(s: &mut UiState) {
+    fan_base(s);
+    s.compare = Some("f-001".into());
+    s.screen = Screen::Compare;
+}
+
+fn fanout_dialog(s: &mut UiState) {
+    base(s);
+    s.view_mut().unwrap().dirty_repos = vec!["storefront".into()];
+    s.view_mut().unwrap().running = 1;
+    s.fanout_dialog = FanoutDialog { open: true, prompt: TextEdit::new(FAN_PROMPT), ..FanoutDialog::default() };
+}
+
+fn compare_picked(s: &mut UiState) {
+    fan_base(s);
+    let v = s.view_mut().unwrap();
+    for t in v.threads.iter_mut().filter(|t| t.fanout.is_some()) {
+        t.state = ThreadState::Resolved;
+        t.turns = 1;
+        if t.id == "t-0007" {
+            t.reason = "Merged".into();
+        } else {
+            t.archived = true;
+            t.reason = "Archived: another attempt was picked".into();
+        }
+    }
+    v.threads[7].last_report = "Rounded once at the line-item level with a shared roundHalfEven helper. Tests pass.".into();
+    v.threads[7].work_secs = 301;
+    let g = &mut v.fanouts[0];
+    g.status = "picked".into();
+    g.winner = Some("t-0007".into());
+    g.ended = Some(NOW - 30);
+    let c = v.candidates.get_mut("f-001").unwrap();
+    for x in c.iter_mut() {
+        x.state = ThreadState::Resolved;
+        x.merge_note = None;
+        if x.tid == "t-0007" {
+            x.winner = true;
+            x.pick_block = Some("This attempt was picked and merged.".into());
+        } else {
+            x.archived = true;
+            x.from_checkpoint = true;
+            x.pick_block = Some("This fan-out is over.".into());
+            let branch = x.branch.clone();
+            x.note = format!("Worktree removed; branch {branch} and 3 checkpoints kept.");
+        }
+    }
+    c[1].summary = "Rounded once at the line-item level with a shared roundHalfEven helper. Tests pass.".into();
+    c[1].elapsed_secs = 301;
+    v.activity.retain(|a| a.tid != "t-0008");
+    v.running = 0;
+    s.compare = Some("f-001".into());
+    s.screen = Screen::Compare;
+    settle_field(s);
+}
+
+fn fanout_overview(s: &mut UiState) {
+    fan_base(s);
+    s.inspector.set_open(true);
+}
+
+fn fanout_suggestion(s: &mut UiState) {
+    base(s);
+    let v = s.view_mut().unwrap();
+    v.conv.push(conv(8, "user", "Cart totals are still off by a cent sometimes. What should we do?"));
+    v.conv.push(conv(9, "coordinator", "There are at least two sound approaches (integer cents throughout, or a decimal library). This is a good case for trying both and comparing."));
+    let mut card = conv(10, "fanout_suggestion", "");
+    card.status = "open".into();
+    card.items = vec![Suggestion { title: "Exact cart totals".into(), prompt: FAN_PROMPT.into(), repo: Some("storefront".into()), count: Some(3), ..Suggestion::default() }];
+    v.conv.push(card);
 }

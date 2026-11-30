@@ -161,6 +161,12 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         top = top.child(alt);
     }
 
+    if t.archived {
+        // An archived fan-out candidate: it refuses messages until it is reopened.
+        let (sl, th) = (slug.clone(), tid.to_owned());
+        let reopen = Button::new("Reopen").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ReopenThread { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-archived-reopen");
+        top = top.child(row().w_full().px(14.0).pb(8.0).child(theme::banner(k, k.c.text_muted, "Archived: another attempt of its fan-out was picked. Its worktree was removed; its branch, transcript and checkpoints are kept. Reopen it to continue it as an ordinary thread.", Some(reopen)).key("thread-archived")));
+    }
     let items = v.transcripts.get(tid).map(Vec::as_slice).unwrap_or(&[]);
     let mut list = col().key("thread-list").w_full().px(14.0).py(12.0).gap(10.0);
     // Queued and removed messages are not part of the conversation yet (or ever): the queue sits
@@ -186,12 +192,12 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         list = list.child(row().key("thread-working").gap(10.0).center_y().child(crate::dither::field(live_frame(s), k.c.text_muted, k.c.text_accent)).child(theme::muted(k, format!("{doing}…"))));
     }
 
-    let paused = p.status != ProjectStatus::Active;
+    let paused = p.status != ProjectStatus::Active || t.archived;
     let can_send = !s.thread_draft.text.trim().is_empty() && !paused;
     let composer = col().key("thread-composer").w_full().fill(k.c.layer_01).border(1.0, k.c.border_base).radius(k.radius.lg).child(
         TextArea::new(&s.thread_draft)
             .label("Message to thread")
-            .placeholder(if working { "Steer this thread…" } else { "Message this thread directly…" })
+            .placeholder(if t.archived { "Reopen this thread to send it messages" } else if working { "Steer this thread…" } else { "Message this thread directly…" })
             .plain()
             .width(None)
             .auto_grow(1, 6)

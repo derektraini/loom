@@ -2,6 +2,7 @@
 
 pub mod context;
 pub mod conversation;
+pub mod fanout;
 pub mod new_project;
 pub mod overview;
 pub mod review;
@@ -24,12 +25,14 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     let body = match s.screen {
         Screen::Settings if s.project().is_some() => settings::page(s, cx, &k, &mut layer),
         Screen::Review if s.review.is_some() => review::page(s, cx, &k),
+        Screen::Compare if s.compare.is_some() => fanout::page(s, cx, &k),
         _ => main_screen(s, cx, &k, &mut layer),
     };
     // The activity strip sits under every screen, one line tall, always visible.
     let body = col().w_full().h_full().min_h(0.0).child(col().w_full().grow(1.0).min_h(0.0).child(body)).child(strip::strip(s, cx, &k));
     launch_mark(s, &k, &mut layer);
     new_project::dialog(s, &k, &mut layer);
+    fanout::dialog(s, &k, &mut layer);
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

@@ -131,6 +131,8 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry) -> El {
         "proposal" => proposal(k, slug, key, e),
         "route_choice" => route_choice(s, k, slug, key, e),
         "handoff_suggestion" => handoff_suggestion(s, k, slug, key, e),
+        "fanout_card" => super::fanout::card(s, k, key, e),
+        "fanout_suggestion" => super::fanout::suggestion(s, k, slug, key, e),
         _ => row().key(key).w_full().child(text(e.text.clone()).font(k.ty.small).color(k.c.text_faint).wrap()),
     }
 }
@@ -367,7 +369,7 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 .build(k)
                 .key("composer-input"),
         )
-        .child(row().w_full().px(10.0).pb(8.0).center_y().child(theme::faint(k, hint)).child(spacer()).child(action));
+        .child(row().w_full().px(10.0).pb(8.0).gap(6.0).center_y().child(theme::faint(k, hint)).child(spacer()).children((!p.repos.is_empty()).then(|| fanout_button(k, paused))).child(action));
     let held = s.view().map(|v| v.held.as_slice()).unwrap_or(&[]);
     let mut out = col().w_full().max_w(COLUMN).gap(6.0);
     if !held.is_empty() {
@@ -383,6 +385,19 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
         out = out.child(q);
     }
     out.child(composer).child(text(crate::compose::coordinator_hint(busy, paused)).key("composer-hint").font(k.ty.text_xsmall).color(k.c.text_faint).wrap().px(4.0))
+}
+
+/// "Fan out": several attempts at one prompt, compared side by side (opens the dialog).
+fn fanout_button(k: &Kit, paused: bool) -> El {
+    Button::new("Fan out")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .disabled(paused)
+        .help("Run several attempts at one prompt, each in its own worktree, and pick the best")
+        .on_press_tx(|s: &mut UiState, tx: &mut Tx| super::fanout::open(s, tx))
+        .build(k)
+        .press_scale(crate::theme::motion::PRESS_SCALE)
+        .key("fanout-open")
 }
 
 /// One queued message in a composer's queue: the word "Queued", the text, and its controls.

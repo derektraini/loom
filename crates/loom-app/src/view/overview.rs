@@ -95,6 +95,11 @@ fn threads(s: &UiState, k: &Kit, v: &crate::state::ProjectView) -> El {
         );
     }
     let mut shown = 0;
+    // Fan-outs first: their comparison is the way to their attempts.
+    if let Some(f) = super::fanout::overview_groups(s, k, v) {
+        list = list.child(theme::motion::appear(f, theme::motion::CARD));
+        shown += 1;
+    }
     for (group, label) in GROUPS {
         let mut members: Vec<&ThreadMeta> = v.threads.iter().filter(|t| t.state.group() == group).collect();
         if members.is_empty() {

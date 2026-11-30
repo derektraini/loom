@@ -161,3 +161,128 @@ fn the_coordinators_handoff_suggestion_is_a_card_with_continue_and_dismiss() {
     pump_until(&mut rt, 5.0, "the card says so", |rt| screen_text(rt).contains("Handed off; Fix tests is on pi now"));
     loom_app::bridge::shutdown(&mut rt.state);
 }
+
+// ---- Q2: fan-out compare ----------------------------------------------------------------------
+
+fn member(tid: &str, script: Value) -> Value {
+    json!({"when": {"role": "thread", "thread": tid}, "script": script})
+}
+
+fn press_path(rt: &mut Runtime<UiState>, suffix: &str) {
+    let e = rt.elements().into_iter().find(|e| e.path.ends_with(suffix) && !e.exiting).unwrap_or_else(|| panic!("no element whose path ends with {suffix}"));
+    let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn show_overview(rt: &mut Runtime<UiState>) {
+    if !rt.state.inspector.is_open() {
+        click(rt, "overview-toggle");
+    }
+    pump_until(rt, 5.0, "the overview", |rt| has(rt, "overview-tabs") || has(rt, "overview-threads"));
+}
+
+#[test]
+fn fan_out_from_the_dialog_compare_comment_on_a_candidate_pick_a_winner_and_reopen_an_archived_one() {
+    let rules = json!([
+        member("t-0001", json!([{"fs": {"write": "a.txt", "content": "one\ntwo\n"}}, {"git_commit": "attempt one"}, {"report": {"status": "done", "summary": "Attempt one wrote a.txt"}}])),
+        member("t-0002", json!([{"fs": {"write": "b.txt", "content": "bee\n"}}, {"git_commit": "attempt two"}, {"report": {"status": "done", "summary": "Attempt two wrote b.txt"}}])),
+        member("t-0003", json!([{"fs": {"write": "c.txt", "content": "sea\n"}}, {"git_commit": "attempt three"}, {"fs": {"write": "u.txt", "content": "untracked\n"}}, {"report": {"status": "done", "summary": "Attempt three wrote c.txt"}}])),
+        quiet_reports(),
+    ]);
+    let f = Fake::new("q2-ui-flow", rules);
+    // The main checkout has a file of the user's that is not committed (not part of a fan-out).
+    std::fs::write(f.repo.join("scratch.txt"), "mine\n").unwrap();
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+
+    // The dialog: prompt, count with 3 preselected, the ceiling line, the dirty-checkout line.
+    click(&mut rt, "fanout-open");
+    pump_until(&mut rt, 5.0, "the dialog", |rt| has(rt, "fanout-prompt") && has(rt, "fanout-dirty"));
+    assert_eq!(rt.state.fanout_dialog.count, 3);
+    assert!(text_under(&rt, "fanout-ceiling").contains("up to 4 workers may run at once instead of 2"), "{}", text_under(&rt, "fanout-ceiling"));
+    assert!(text_under(&rt, "fanout-dirty").contains("uncommitted changes") && text_under(&rt, "fanout-dirty").contains("last commit on main"));
+    assert!(text_under(&rt, "fanout-start").contains("Start 3 attempts"));
+    click(&mut rt, "fanout-prompt");
+    type_text(&mut rt, "Add a small file");
+    click(&mut rt, "fanout-start");
+    pump_until(&mut rt, 5.0, "the dialog closed", |rt| !has(rt, "fanout-prompt"));
+    pump_until(&mut rt, 30.0, "all three reported", |rt| ["t-0001", "t-0002", "t-0003"].iter().all(|t| rt.state.thread(t).is_some_and(|t| t.state == loom_core::model::ThreadState::ReadyForReview)));
+    assert!(has(&rt, "fanout-card:f-001"), "one card in the conversation");
+
+    // The group in the Overview, and its comparison.
+    show_overview(&mut rt);
+    pump_until(&mut rt, 5.0, "the group in the overview", |rt| has(rt, "fanout:f-001"));
+    assert!(text_under(&rt, "fanout:f-001").contains("3 attempts from main"));
+    click(&mut rt, "fanout:f-001:compare");
+    pump_until(&mut rt, 10.0, "the cards", |rt| ["t-0001", "t-0002", "t-0003"].iter().all(|t| has(rt, &format!("compare-card:{t}"))));
+    let c1 = text_under(&rt, "compare-card:t-0001");
+    assert!(c1.contains("Attempt 1") && c1.contains("+2") && c1.contains("a.txt") && c1.contains("Attempt one wrote a.txt") && c1.contains("in turns") && c1.contains("$0."), "{c1}");
+    let c3 = text_under(&rt, "compare-card:t-0003");
+    assert!(c3.contains("c.txt") && c3.contains("u.txt") && c3.contains("some uncommitted"), "{c3}");
+    assert!(text_under(&rt, "compare-card:t-0003:merge-note").contains("uncommitted"));
+
+    // A candidate's full diff, a comment on one of its lines, and back to the comparison.
+    click(&mut rt, "compare-card:t-0001:diff");
+    pump_until(&mut rt, 10.0, "the review page", |rt| has(rt, "review-diff") && rt.state.review.as_ref().is_some_and(|r| r.tid == "t-0001"));
+    press_path(&mut rt, ".n2/gutter/plus");
+    pump_until(&mut rt, 5.0, "the comment composer", |rt| has(rt, "comment-draft-input"));
+    click(&mut rt, "comment-draft-input");
+    type_text(&mut rt, "Why two lines?");
+    enter(&mut rt);
+    pump_until(&mut rt, 10.0, "the comment saved", |rt| text_under(rt, "review-comments-count").contains("1 open comment"));
+    assert!(f.home.join("projects/demo/threads/t-0001/comments.json").exists());
+    click(&mut rt, "review-back");
+    pump_until(&mut rt, 5.0, "back on the comparison", |rt| has(rt, "compare-card:t-0001") && !has(rt, "review-diff"));
+
+    // Pick a winner: it merges, the others are archived.
+    click(&mut rt, "compare-card:t-0002:pick");
+    pump_until(&mut rt, 20.0, "picked", |rt| has(rt, "compare-card:t-0001:reopen") && has(rt, "compare-card:t-0003:reopen"));
+    pump_until(&mut rt, 5.0, "the winner card", |rt| text_under(rt, "compare-card:t-0002:state").contains("Winner"));
+    assert!(f.repo.join("b.txt").exists() && !f.repo.join("a.txt").exists());
+    assert!(text_under(&rt, "compare-summary").contains("Attempt 2 was picked and merged into main. 2 archived."));
+    assert!(text_under(&rt, "compare-card:t-0003:note").contains("Worktree removed"));
+    let wt3 = std::path::PathBuf::from(rt.state.thread("t-0003").unwrap().cwd.clone());
+    assert!(!wt3.exists());
+
+    // An archived candidate, opened: it says so and offers Reopen; Reopen gives its files back.
+    click(&mut rt, "compare-back");
+    show_overview(&mut rt);
+    rt.update(|s, _| s.open_thread("t-0003"));
+    pump_until(&mut rt, 5.0, "the archived thread", |rt| has(rt, "thread-archived") && has(rt, "thread-archived-reopen"));
+    assert!(text_under(&rt, "thread-archived").contains("Archived: another attempt of its fan-out was picked"));
+    click(&mut rt, "thread-archived-reopen");
+    pump_until(&mut rt, 10.0, "reopened", |rt| rt.state.thread("t-0003").is_some_and(|t| !t.archived) && !has(rt, "thread-archived"));
+    assert_eq!(std::fs::read_to_string(wt3.join("u.txt")).unwrap(), "untracked\n");
+    assert!(screen_text(&rt).contains("uncommitted and untracked ones included"));
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
+fn the_coordinators_fan_out_suggestion_is_a_card_with_fan_out_and_dismiss() {
+    let rules = json!([
+        coord("ways", "Worth trying a few ways.", json!([{"type": "suggest_fanout", "title": "Small file", "prompt": "Add a small file", "repo": "demo", "count": 2}])),
+        quiet_reports(),
+    ]);
+    let f = Fake::new("q2-ui-suggest", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    send_message(&mut rt, "a few ways to do this?");
+    let card = |rt: &Runtime<UiState>| rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("fsuggest:") && k.ends_with(":start")).last().map(|k| k.trim_end_matches(":start").to_owned());
+    pump_until(&mut rt, 20.0, "the card", |rt| card(rt).is_some());
+    let first = card(&rt).unwrap();
+    assert!(text_under(&rt, &first).contains("Suggested fan-out: Small file") && text_under(&rt, &format!("{first}:start")).contains("Fan out 2"));
+    assert!(rt.state.view().unwrap().threads.is_empty(), "only a card");
+    click(&mut rt, &format!("{first}:dismiss"));
+    pump_until(&mut rt, 5.0, "dismissed", |rt| !has(rt, &format!("{first}:start")) && screen_text(rt).contains("Dismissed"));
+    send_message(&mut rt, "other ways?");
+    pump_until(&mut rt, 20.0, "a second card", |rt| card(rt).is_some_and(|c| c != first));
+    let second = card(&rt).unwrap();
+    click(&mut rt, &format!("{second}:start"));
+    pump_until(&mut rt, 20.0, "started", |rt| screen_text(rt).contains("Started as a fan-out") && has(rt, "fanout-card:f-001"));
+    pump_until(&mut rt, 30.0, "two attempts", |rt| rt.state.view().is_some_and(|v| v.threads.len() == 2 && v.threads.iter().all(|t| t.fanout.as_deref() == Some("f-001") && t.turns == 1)));
+    loom_app::bridge::shutdown(&mut rt.state);
+}
