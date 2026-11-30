@@ -176,3 +176,181 @@ fn the_fitted_strip_never_cuts_a_word_at_either_width() {
         }
     }
 }
+
+// ---- R2: text integrity ------------------------------------------------------------------
+
+fn el(rt: &Runtime<UiState>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
+}
+
+/// The content byte drawn at a point just inside the text's left and right edges.
+fn ends(rt: &Runtime<UiState>, key: &str) -> (usize, usize) {
+    let e = el(rt, key);
+    let [x, y, w, h] = e.rect;
+    let (l, r) = (x + e.inset[0], x + w - e.inset[2]);
+    let mid = y + h / 2.0;
+    (rt.text_offset_at(key, l + 1.0, mid).unwrap(), rt.text_offset_at(key, r - 1.0, mid).unwrap())
+}
+
+#[test]
+fn middle_mode_keeps_the_head_and_the_tail() {
+    use loom_app::scenes::phase4::{DEEP_FILE, LONG_BRANCH};
+    let rt = scene("long-values", loom_app::SIZE);
+    // The header's branch: cut, the whole value as tooltip, and what is drawn starts at the
+    // value's first byte and ends at its last.
+    for (key, full) in [("thread-meta-place", LONG_BRANCH.to_owned()), ("item:9:detail", DEEP_FILE.to_owned())] {
+        let e = el(&rt, key);
+        assert_eq!(e.text.as_deref(), Some(full.as_str()), "{key}: the whole value is the content");
+        assert!(e.text_cut, "{key}: cut at 1280");
+        assert_eq!(e.help.as_deref(), Some(full.as_str()), "{key}: the whole value is the tooltip");
+        let (head, tail) = ends(&rt, key);
+        assert!(head <= 1, "{key}: the head is kept (drawn from byte {head})");
+        assert!(tail + 2 >= full.len(), "{key}: the tail is kept (drawn to byte {tail} of {})", full.len());
+    }
+    // The id and the model never shrink.
+    for key in ["thread-meta-id", "thread-meta-model"] {
+        assert!(!el(&rt, key).text_cut, "{key} is never cut");
+    }
+    assert_eq!(text_under(&rt, "thread-meta-id"), "t-0001");
+    assert_eq!(text_under(&rt, "thread-meta-model"), "opus");
+    // A path outside every root: the home folder is "~", and the file name survives the cut.
+    let outside = el(&rt, "item:10:detail");
+    assert!(outside.text.as_deref().unwrap().starts_with("~/Library/Application Support/"));
+    let (_, tail) = ends(&rt, "item:10:detail");
+    assert!(tail + 2 >= outside.text.unwrap().len(), "conversion-2026.csv stays readable");
+}
+
+#[test]
+fn end_mode_has_the_full_text_in_its_tooltip() {
+    use loom_app::scenes::phase4::LONG_DESCRIPTION;
+    let rt = scene("long-values", loom_app::SIZE);
+    let els = rt.elements();
+    let desc = els.iter().find(|e| e.text.as_deref() == Some(LONG_DESCRIPTION)).expect("the long prompt description");
+    assert!(desc.text_cut, "the description does not fit its picker row");
+    assert_eq!(desc.help.as_deref(), Some(LONG_DESCRIPTION), "end mode: the whole description is the tooltip");
+    // Cut at the end: the drawn text starts at the start and stops short of the end.
+    let [x, y, w, h] = desc.rect;
+    // Read just left of the ellipsis (about one em wide): the byte drawn there is short of the end.
+    let em = desc.text_style.as_ref().unwrap().size;
+    let tail = rt.text_offset_at(&desc.path, x + w - desc.inset[2] - 1.5 * em, y + h / 2.0).unwrap();
+    assert!(tail < LONG_DESCRIPTION.len() - 10, "the end is what is cut ({tail})");
+    // A preview that fits carries no tooltip.
+    let short = els.iter().find(|e| e.text.as_deref() == Some("The cart suite with the right timezone")).unwrap();
+    assert!(!short.text_cut && short.help.is_none(), "no tooltip on a value that fits");
+}
+
+#[test]
+fn wrap_mode_occupies_two_lines() {
+    use loom_app::scenes::phase4::LONG_TITLE;
+    let mut rt = scene("long-values", loom_app::SIZE);
+    let lines = |rt: &Runtime<UiState>| {
+        let t = el(rt, "thread-title");
+        (t.rect[3] / t.text_style.as_ref().unwrap().line_height).round() as usize
+    };
+    // The 90-character title wraps to two lines in the thread header and fits there whole.
+    assert_eq!(el(&rt, "thread-title").text.as_deref(), Some(LONG_TITLE));
+    assert_eq!(lines(&rt), 2, "the long title takes two lines");
+    // Longer still: two lines, then the ellipsis, with the whole title as tooltip.
+    let longer = format!("{LONG_TITLE}, and the second rounding bug that shows up only in the Swiss franc price table");
+    rt.update(|s, _| s.view_mut().unwrap().threads[0].title = longer.clone());
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(lines(&rt), 2, "never more than two lines");
+    let t = el(&rt, "thread-title");
+    assert!(t.text_cut, "past two lines it is cut");
+    assert_eq!(t.help.as_deref(), Some(longer.as_str()));
+    // A short title: one line, no tooltip.
+    rt.update(|s, _| s.view_mut().unwrap().threads[0].title = "Fix tests".into());
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(lines(&rt), 1);
+    assert!(el(&rt, "thread-title").help.is_none());
+}
+
+#[test]
+fn context_chips_cut_the_path_and_never_the_remove_control() {
+    let short = scene("new-project", loom_app::SIZE);
+    let remove_w = el(&short, "np-repo:0-remove").rect[2];
+    let rt = scene("long-values-dialog", loom_app::SIZE);
+    for chip in ["np-repo:0", "np-file:0", "np-file:1"] {
+        let c = el(&rt, chip);
+        let path = el(&rt, &format!("{chip}:path"));
+        let remove = el(&rt, &format!("{chip}-remove"));
+        assert!(c.rect[2] <= loom_app::view::new_project::CHIP_MAX + 0.5, "{chip}: at most the chip's max width");
+        assert!(path.text_cut, "{chip}: the long path is cut");
+        assert!(path.help.is_some(), "{chip}: the whole path as tooltip");
+        assert!((remove.rect[2] - remove_w).abs() < 0.5, "{chip}: the remove control keeps its size ({} vs {remove_w})", remove.rect[2]);
+        assert!(remove.rect[0] >= path.rect[0] + path.rect[2] - 0.5 && remove.rect[0] + remove.rect[2] <= c.rect[0] + c.rect[2] + 0.5, "{chip}: remove sits whole inside the chip, after the path");
+        let (head, tail) = ends(&rt, &format!("{chip}:path"));
+        let len = path.text.as_ref().unwrap().len();
+        assert!(head <= 1 && tail + 2 >= len, "{chip}: cut in the middle");
+    }
+    // Paths read relative to the chosen repository, or with the home folder as "~".
+    assert!(text_under(&rt, "np-file:0:path").starts_with("docs/architecture/decisions/"));
+    assert!(text_under(&rt, "np-file:1:path").starts_with("~/Library/Mobile Documents/"));
+    assert!(text_under(&rt, "np-repo:0:path").starts_with("~/Developer/clients/"));
+}
+
+/// Generated counts: 0, 1, 2 and 100 of a thing, through every counted phrase on screen.
+#[test]
+fn counted_phrases_read_right_at_0_1_2_and_100() {
+    let mut rt = scene("overview-groups", loom_app::SIZE);
+    let template = rt.state.thread("t-0003").unwrap().clone();
+    assert_eq!(template.state, ThreadState::WaitingOnYou);
+    for n in [0usize, 1, 2, 100] {
+        let template = template.clone();
+        rt.update(move |s, _| {
+            let v = s.view_mut().unwrap();
+            v.threads.retain(|t| !matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Working | ThreadState::Queued));
+            for i in 0..n {
+                let mut t = template.clone();
+                t.id = format!("t-9{i:03}");
+                t.title = format!("Waiting thread {i}");
+                v.threads.push(t);
+                let mut w = template.clone();
+                w.id = format!("t-8{i:03}");
+                w.title = format!("Working thread {i}");
+                w.state = ThreadState::Working;
+                w.reason.clear();
+                w.origin = "coordinator".into();
+                v.threads.push(w);
+            }
+            v.activity.clear();
+            v.busy = false;
+            v.outcome = None;
+        });
+        // Let a group that left at 0 finish leaving and come back as a fresh element.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let words = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        if n == 0 {
+            assert!(!has(&rt, "group:waiting_on_you"), "an empty group is hidden");
+        } else {
+            // The header: the label and the count are separate elements; it reads as words.
+            assert_eq!(text_under(&rt, "group:waiting_on_you:label"), "Waiting on you");
+            assert_eq!(text_under(&rt, "group:waiting_on_you:count"), n.to_string());
+            assert_eq!(el(&rt, "group:waiting_on_you").label.as_deref(), Some(format!("Waiting on you, {}", words(n, "thread")).as_str()));
+            assert_eq!(el(&rt, "group:working:head").label.as_deref(), Some(format!("Working, {}", words(n, "thread")).as_str()));
+        }
+        // The strip: the waiting count and the coordinator's "waiting on n threads".
+        let strip = el(&rt, "strip").label.unwrap_or_default();
+        if n == 0 {
+            assert!(!strip.contains("waiting on you") && !strip.contains("Coordinator is waiting"), "{strip}");
+        } else {
+            assert!(strip.contains(&format!("{n} waiting on you: question in Waiting thread 0")), "{n}: {strip}");
+            assert!(strip.contains(&format!("Coordinator is waiting on {}", words(n, "thread"))), "{n}: {strip}");
+        }
+    }
+
+    // The checkpoint "files changed" pill.
+    let mut rt = scene("thread-checkpoints", loom_app::SIZE);
+    for (n, want) in [(0u32, "0 files changed"), (1, "1 file changed"), (2, "2 files changed"), (100, "100 files changed")] {
+        rt.update(move |s, _| s.view_mut().unwrap().checkpoints.get_mut("t-0001").unwrap().items[1].files_changed = n);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_under(&rt, "checkpoint:2:changed"), want);
+    }
+}

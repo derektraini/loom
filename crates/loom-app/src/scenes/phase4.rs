@@ -1,5 +1,6 @@
 //! Phase 4 scenes (the design critique fixes). R1: one live permission card with its mirror
-//! lines, compare with every kind of refused pick, and a crowded strip.
+//! lines, compare with every kind of refused pick, and a crowded strip. R2: long values on
+//! every surface that cuts text, and long context chips in the New project dialog.
 
 use super::*;
 
@@ -44,4 +45,57 @@ pub(super) fn strip_crowded(s: &mut UiState) {
         act("t-0007", "running pnpm vitest -u", 31, 6),
     ];
     settle_field(s);
+}
+
+// ---- R2: text integrity ----
+
+/// A real thread title, 90 characters.
+pub const LONG_TITLE: &str = "Fix the flaky checkout total test that fails when a nightly CI run crosses midnight in UTC";
+/// A real branch, 60 characters: alike at the start, different at the end.
+pub const LONG_BRANCH: &str = "loom/checkout-redesign/t-0001-fix-flaky-checkout-total-tests";
+/// A project goal longer than any row it sits in.
+pub const LONG_GOAL: &str = "Ship the new checkout flow to every storefront locale without regressing conversion, payment success or the accessibility audit, before the Friday release.";
+/// A prompt description that does not fit its picker row.
+pub const LONG_DESCRIPTION: &str = "Run the failing test, read the whole output and the code it covers, and explain the cause in two sentences before proposing any fix";
+/// A deep path inside the open thread's worktree (shown relative to it).
+pub const DEEP_FILE: &str = "src/checkout/payments/providers/apple-pay/adapters/legacy/normalize-merchant-capabilities.test.ts";
+
+/// Deliberately long values on every surface that cuts text: the thread header's wrapped
+/// title and its middle-cut branch, tool rows with a deep path in the worktree and one outside
+/// it, the long goal, a thread card, and the prompt picker with a long description.
+pub(super) fn long_values(s: &mut UiState) {
+    base(s);
+    s.projects[0].goal = LONG_GOAL.into();
+    let v = s.view_mut().unwrap();
+    let t = &mut v.threads[0];
+    t.title = LONG_TITLE.into();
+    t.branch = Some(LONG_BRANCH.into());
+    let wt = t.cwd.clone();
+    v.conv[2].text = LONG_TITLE.into();
+    let items = v.transcripts.get_mut("t-0001").unwrap();
+    // At the end of the transcript, where the thread panel opens scrolled to.
+    items.push(tool(9, "Read", &format!("{wt}/{DEEP_FILE}"), "ok"));
+    items.push(tool(10, "Read", "/Users/you/Library/Application Support/Loom/projects/checkout-redesign/library/files/research/conversion-2026.csv", "ok"));
+    items.push(tool(11, "Bash", &format!("pnpm vitest run {wt}/src/checkout/payments --repeat 50 --reporter verbose --testTimeout 20000"), "ok"));
+    v.prompts = vec![
+        loom_core::prompts::Prompt { id: "pr-001".into(), name: "Explain the failing test before touching anything in the checkout code".into(), description: LONG_DESCRIPTION.into(), body: "Run the failing test and explain the cause in two sentences.".into() },
+        loom_core::prompts::Prompt { id: "pr-002".into(), name: "Checkout test run".into(), description: "The cart suite with the right timezone".into(), body: "Run the cart tests with TZ=UTC.".into() },
+    ];
+    s.open_thread = Some("t-0001".into());
+    s.picker = Some(crate::view::prompts::Picker { target: crate::view::prompts::Target::Coordinator, sel: 0, instant: true });
+    settle_field(s);
+}
+
+/// The New project dialog with long context chips: a repository with a long name, a deep file
+/// inside it (shown relative to it) and a deep file outside it (home as "~").
+pub(super) fn long_values_dialog(s: &mut UiState) {
+    new_project(s);
+    let repo = "/Users/you/Developer/clients/northwind/storefront-checkout-monorepo-2026";
+    s.new_project.name = rune::TextEdit::new("Northwind checkout redesign");
+    s.new_project.goal = rune::TextEdit::new(LONG_GOAL);
+    s.new_project.repos = vec![repo.into()];
+    s.new_project.files = vec![
+        format!("{repo}/docs/architecture/decisions/0042-checkout-payment-provider-abstraction-and-fallbacks.md").into(),
+        "/Users/you/Library/Mobile Documents/com~apple~CloudDocs/Planning/2026/Q4/checkout-redesign-research-interview-notes-final-v3.md".into(),
+    ];
 }

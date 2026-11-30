@@ -8,7 +8,7 @@ use rune::TextEdit;
 use rune_kit::diff::DiffState;
 
 mod lane_c;
-mod phase4;
+pub mod phase4;
 
 pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("empty", empty),
@@ -91,6 +91,10 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("compare-todos", phase4::compare_todos),
     // R1: the strip with seven segments at once (rendered at 1280 and at 900 x 600).
     ("strip-crowded", phase4::strip_crowded),
+    // R2: deliberately long values on every surface that cuts text (each truncation mode).
+    ("long-values", phase4::long_values),
+    // R2: the New project dialog with long context chips.
+    ("long-values-dialog", phase4::long_values_dialog),
     // ---- phase 4: add above this line ----
 ];
 
@@ -532,7 +536,7 @@ fn suggestions(s: &mut UiState) {
     base(s);
     s.inspector.set_open(false);
     let v = s.view_mut().unwrap();
-    v.conv.truncate(2);
+    v.conv.drain(2..);
     v.conv[0].text = "Take a look at the storefront repo and tell me where to start.".into();
     v.conv[1].text = "I looked at the repository layout and the open TODOs. Here are three places to start; nothing runs until you start it.".into();
     let mut sug = conv(3, "suggestions", "");
