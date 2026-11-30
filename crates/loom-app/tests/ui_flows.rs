@@ -171,6 +171,8 @@ fn a_file_is_added_to_the_library_through_the_picker_and_a_clash_asks_before_rep
     let spec = f.root.join("spec.md");
     std::fs::write(&spec, "version one").unwrap();
 
+    // A project without threads opens with the rail hidden (R6.23): Context is one click away.
+    open_rail(&mut rt);
     rt.update(|s, _| s.tab = loom_app::state::OverviewTab::Context);
     pump_until(&mut rt, 5.0, "the context tab", |rt| has(rt, "context-add") && has(rt, "context-empty"));
     click(&mut rt, "context-add");
@@ -208,6 +210,8 @@ fn every_control_on_the_live_main_screen_has_an_accessible_name() {
     click(&mut rt, "composer-input");
     type_text(&mut rt, "draft");
     pump_until(&mut rt, 5.0, "the send control", |rt| rt.accessibility_json().to_string().contains("Send"));
+    // The whole main screen, the rail included (a project without threads opens with it hidden).
+    open_rail(&mut rt);
     let tree = rt.accessibility_json().to_string();
     for name in ["New project", "Message", "Send", "Project settings", "Overview"] {
         assert!(tree.contains(name), "accessibility tree lacks {name:?}");
@@ -228,7 +232,8 @@ fn the_dot_shows_when_a_thread_needs_you_and_the_overview_is_closed() {
     let f = Fake::new("dot", rules);
     let mut rt = f.boot();
     create_project(&mut rt, "Demo");
-    click(&mut rt, "overview-toggle");
+    // Closed by hand, so the first thread does not open it (R6.23).
+    close_rail_by_hand(&mut rt);
     pump_until(&mut rt, 5.0, "overview closed", |rt| !rt.state.inspector.is_open());
     assert!(!has(&rt, "overview-dot"));
     send_message(&mut rt, "audit the copy");
@@ -247,6 +252,8 @@ fn files_dropped_on_the_context_tab_are_added_and_delete_asks_first() {
     create_project(&mut rt, "Demo");
     let notes = f.root.join("notes.md");
     std::fs::write(&notes, "dropped").unwrap();
+    // A project without threads opens with the rail hidden (R6.23): Context is one click away.
+    open_rail(&mut rt);
     rt.update(|s, _| s.tab = loom_app::state::OverviewTab::Context);
     pump_until(&mut rt, 5.0, "the context tab", |rt| has(rt, "context-empty"));
     let at = rt.find("context-empty");
@@ -280,7 +287,9 @@ fn the_window_reopens_the_way_it_was_left() {
     pump_until(&mut rt, 5.0, "two projects", |rt| has(rt, "project:alpha") && has(rt, "project:beta"));
     click(&mut rt, "project:alpha");
     pump_until(&mut rt, 5.0, "alpha open", |rt| rt.state.current.as_deref() == Some("alpha"));
-    click(&mut rt, "overview-toggle");
+    // Alpha has no threads, so its rail is hidden but still the user's open rail (R6.23): the
+    // user opens it and closes it by hand, and that is what is saved.
+    close_rail_by_hand(&mut rt);
     // The layout is handed to the hub about a second later (not on every drag tick).
     pump_until(&mut rt, 10.0, "state.json written", |_| std::fs::read_to_string(f.home.join("state.json")).is_ok_and(|s| s.contains("\"last_project\": \"alpha\"") && s.contains("\"inspector_open\": false")));
     loom_app::bridge::shutdown(&mut rt.state);

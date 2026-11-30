@@ -212,3 +212,26 @@ pub fn revert_via_menu(rt: &mut Runtime<UiState>, id: u64, what: &str) {
     let item = format!("checkpoint:{id}:{what}");
     pump_until(rt, 5.0, "the menu gone", |rt| !has(rt, &item));
 }
+
+/// How wide the rail (the Overview pane) is drawn: its slot springs to 0 when it closes while its
+/// contents stay mounted, so "shown" is read from the slot, not from a key being present.
+pub fn rail_width(rt: &Runtime<UiState>) -> f32 {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("inspector-pane") && !e.exiting).map_or(0.0, |e| e.rect[2])
+}
+
+/// Open the rail with the toolbar toggle if it is closed (R6.23: a project with no threads opens
+/// with it hidden), and wait until it is drawn.
+pub fn open_rail(rt: &mut Runtime<UiState>) {
+    if !rt.state.inspector.is_open() {
+        click(rt, "overview-toggle");
+    }
+    pump_until(rt, 5.0, "the rail open", |rt| rt.state.inspector.is_open() && rail_width(rt) >= rt.state.inspector.min_width() - 0.5);
+}
+
+/// Close the rail by hand (open it first if a project without threads hid it), so it stays closed
+/// for the rest of the session.
+pub fn close_rail_by_hand(rt: &mut Runtime<UiState>) {
+    open_rail(rt);
+    click(rt, "overview-toggle");
+    pump_until(rt, 5.0, "the rail closed by hand", |rt| !rt.state.inspector.is_open() && rt.state.rail.closed_by_hand && rail_width(rt) < 1.0);
+}

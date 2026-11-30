@@ -134,6 +134,8 @@ fn the_picker_opens_by_button_and_keyboard_from_both_composers_and_inserts_witho
 
     // Thread composer, from the keyboard.
     click(&mut rt, "thread-composer-input");
+    // The click lands mid-text since the panel widened (R6.22): put the caret at the end first.
+    key(&mut rt, Key::End, Mods { cmd: true, ..Mods::default() });
     type_text(&mut rt, " Then: ");
     cmd_p(&mut rt);
     assert_eq!(rt.state.picker.as_ref().map(|p| (p.target, p.instant)), Some((loom_app::view::prompts::Target::Thread, true)));

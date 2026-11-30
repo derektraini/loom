@@ -473,6 +473,25 @@ CHECKS = [
     ("R5.scene.sidebar-icons-all", R5, "V5", "Scene: every built-in icon in the sidebar", "scene", "sidebar-icons-all"),
     ("R5.banner-says-once", R5, "V5", "The merge-refused banner gives the count and what to do; each blocking todo is named once, by its row", "cmd", "python3 scripts/scene_assert.py review-blocked --name r5-review-blocked 'says:Do the whole sum in integer cents=1' 'text:review-todo-refusal~2 blocking todos are unchecked. Check them off'"),
     # ---- R5 language, settings, icons, light (V5): end ----
+    ("R6.rail-unit", R6, "V6", "Pane widths at a window width: at 1280 every pane keeps its width (rail 440); the coordinator yields first to its minimum (316), then the rail to its minimum (384), then the sidebar; the empty-project rule (hide once per entry, restore what it hid, a first thread opens the rail unless it was closed by hand, the saved layout keeps the user's open rail)", "test", "-p loom-app --lib rail::"),
+    ("R6.prose-unit", R6, "V6", "Inline code wraps whole: every break opportunity inside a code span is closed (word joiners, no-break spaces), prose and fenced code are untouched, copying gives back exactly what was written", "test", "-p loom-app --lib prose::"),
+    ("R6.chars-per-line", R6, "V6", "UI: in thread-open at 1280x800 every full line of a known paragraph of thread prose holds at least 45 characters (the panel opens at 440 pt); narrowed by hand to its minimum it still averages 44 or more", "test", "-p loom-app --test ui_phase4 the_thread_panel_holds_about_45_characters_per_line"),
+    ("R6.yield-order", R6, "V6", "UI: at 1000x700 the coordinator pane is at its minimum and the thread panel has given only the rest; at 900x560 the panel is at its minimum, the coordinator at its own and the sidebar has given the remainder", "test", "-p loom-app --test ui_phase4 the_coordinator_yields_before_the_thread_panel"),
+    ("R6.code-whole", R6, "V6", "UI: in code-wrap the inline code span that falls at a line end is one fragment, one line tall, starting a line (it moved down whole)", "test", "-p loom-app --test ui_phase4 inline_code_moves_to_the_next_line_whole"),
+    ("R6.code-whole-scene", R6, "V6", "code-wrap at 1280x800: the code span is one mark, one line tall, inside the thread panel", "cmd", "python3 scripts/scene_assert.py code-wrap 'count:item:2:code:0=1' \"expr:rect('item:2:code:0')[3] < 30\" 'inside:item:2:code:0<inspector-pane'"),
+    ("R6.no-overflow-900", R6, "V6", "UI: at 900x560 (the app's minimum) no element crosses its container horizontally in fifteen main scenes (conversation, thread open, Overview, permission, composers mid-turn, Context, Scheduled, long values, code-wrap, both empty-rail scenes, Compare, Review, Settings, the crowded strip); the composer's action row fits", "test", "-p loom-app --test ui_phase4 nothing_overflows_its_container_at_the_minimum_window"),
+    ("R6.composer-900", R6, "V6", "thread-open at 900x560: the coordinator composer's actions lie inside the composer (failed before R6) and the thread panel is at its 384 pt minimum", "cmd", "python3 scripts/scene_assert.py thread-open --size 900x560 --name r6-thread-open-900x560 'inside:composer-send<composer' 'inside:composer-actions<composer' 'inside:thread-composer-send<thread-composer' \"expr:abs(rect('inspector-pane')[2] - 384) < 0.5\""),
+    ("R6.rail-empty", R6, "V6", "rail-empty: a fresh project with no threads has the rail hidden and the conversation using the width; the toggle is there", "cmd", "python3 scripts/scene_assert.py rail-empty \"expr:rect('inspector-pane')[2] < 1\" \"expr:rect('main-pane')[2] >= vw - 248 - 8.5\" has:overview-toggle"),
+    ("R6.rail-empty-opened", R6, "V6", "rail-empty-opened: opened by hand, the rail shows the empty Threads tab with Context and Scheduled beside it", "cmd", "python3 scripts/scene_assert.py rail-empty-opened \"expr:rect('inspector-pane')[2] >= 384\" 'text:overview-tabs~Context' 'text:overview-tabs~Scheduled' has:overview-empty"),
+    ("R6.ui-rail", R6, "V6", "UI: a fresh project opens with the rail hidden and the width given to the conversation; the toggle still opens it; untouched, the first thread opens it by itself; closed by hand in the session, it stays closed (fake CLI)", "test", "-p loom-app --test ui_phase4 a_fresh_project_opens_with_the_rail_hidden"),
+    ("R6.chrome", R6, "V6", "UI: Compare, Review and Settings keep the main screen's titlebar row (no key in it the main screen lacks; the project's name in the middle; no Back); Back and the surface's title share the content header below it; Escape goes back from each", "test", "-p loom-app --test ui_phase4 full_window_surfaces_keep_the_main_titlebar_row"),
+    ("R6.chrome-scenes", R6, "V6", "compare, review and settings-general: Back is below the titlebar inset, inside the page header with the title, and the toolbar's title is the project's name", "cmd", "python3 scripts/scene_assert.py compare --name r6-compare \"expr:rect('compare-back')[1] >= 56\" 'inside:compare-back<page-header' 'inside:page-title<page-header' 'text:title~Checkout redesign' && python3 scripts/scene_assert.py review --name r6-review \"expr:rect('review-back')[1] >= 56\" 'inside:review-back<page-header' 'inside:page-title<page-header' 'text:title~Checkout redesign' && python3 scripts/scene_assert.py settings-general --name r6-settings-general \"expr:rect('settings-back')[1] >= 56\" 'inside:settings-back<page-header' 'inside:page-title<page-header' 'text:title~Checkout redesign'"),
+    ("R6.no-text-glyph-visuals", R6, "V6", "Hard rule holds with the page header and the code chips", "cmd", "python3 scripts/check_no_glyph_visuals.py"),
+    ("R6.lint", R6, "V6", "Truncation lint holds with the page header's title", "cmd", "python3 scripts/check_truncation.py"),
+    ("R6.tooltips", R6, "V6", "Tooltip lint holds", "cmd", "python3 scripts/check_tooltips.py"),
+    ("R6.scene.rail-empty", R6, "V6", "Scene: a fresh project, rail hidden", "scene", "rail-empty"),
+    ("R6.scene.rail-empty-opened", R6, "V6", "Scene: a fresh project, rail opened by hand", "scene", "rail-empty-opened"),
+    ("R6.scene.code-wrap", R6, "V6", "Scene: inline code at a line end in the thread panel", "scene", "code-wrap"),
     # ---- R6 space and navigation (V6): end ----
 ]
 
@@ -556,6 +575,9 @@ SCENE_KEYS = {
     "overview-states": ["group:waiting_on_you", "group:ready_for_review", "group:parked_on_limit", "group:working", "group:queued", "group:merging", "group:done", "thread:t-0008", "thread:t-0007"],
     "sidebar-icons-all": ["project-icon:checkout-redesign", "project-icon:telemetry", "project-icon:support-macros", "project-icon:weave", "project-icon:twill", "project-icon:dusk", "project-icon:halo"],
     # ---- R5 scenes: end ----
+    "rail-empty": ["composer-input", "conv-list", "entry:2", "overview-toggle", "title", "settings-open"],
+    "rail-empty-opened": ["overview-tabs", "overview-empty", "overview-toggle", "composer-input"],
+    "code-wrap": ["thread-list", "item:2", "item:2:code:0", "thread-composer-input"],
     # ---- R6 scenes: end ----
 }
 

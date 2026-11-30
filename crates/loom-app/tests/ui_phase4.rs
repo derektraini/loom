@@ -704,3 +704,236 @@ fn the_overview_groups_by_the_seven_display_states() {
     // What counts as waiting on you is unchanged: the strip still counts the park with the question.
     assert!(text_under(&rt, "strip").contains("2 waiting on you"), "{}", text_under(&rt, "strip"));
 }
+
+// ---- R6: space and navigation ----
+
+/// Characters on each full line (every line but the last) of thread prose `src` laid out `width`
+/// points wide, as the thread panel lays it out: the same Markdown, kit and scale, with a mark on
+/// every word so each word's line can be read from its mark.
+fn chars_per_line(src: &str, width: f32) -> Vec<usize> {
+    struct St {
+        src: String,
+        words: Vec<std::ops::Range<usize>>,
+        width: f32,
+    }
+    fn view(s: &St, cx: &mut rune::Cx<St>) -> rune::El {
+        let k = loom_app::theme::kit(cx.system_dark());
+        let marks: Vec<_> = s.words.iter().enumerate().map(|(i, r)| (r.clone(), rune_kit::markdown::Highlight::new().key(format!("w{i}")))).collect();
+        rune::col().w_full().child(rune::col().w(s.width).child(rune_kit::Markdown::new(s.src.clone()).selectable(true).wrap_anywhere(true).highlights(marks).build(&k)))
+    }
+    let (text, _) = loom_app::prose::whole_code(src);
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (c == ' ', start) {
+            (true, Some(a)) => {
+                words.push(a..i);
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    let n = words.len();
+    let lens: Vec<usize> = words.iter().map(|r| text[r.clone()].chars().filter(|c| !matches!(*c as u32, 0x2060)).count()).collect();
+    let mut rt = rune::Runtime::new(St { src: text, words, width }, view, (width + 40.0, 800.0), Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let els = rt.elements();
+    let y = |i: usize| els.iter().find(|e| e.key.as_deref() == Some(format!("w{i}").as_str())).map(|e| e.rect[1]).unwrap_or_else(|| panic!("no mark for word {i}"));
+    let mut lines: Vec<usize> = Vec::new();
+    let mut last = f32::NEG_INFINITY;
+    for i in 0..n {
+        let wy = y(i);
+        if wy > last + 1.0 {
+            lines.push(lens[i]);
+            last = wy;
+        } else {
+            *lines.last_mut().unwrap() += 1 + lens[i];
+        }
+    }
+    lines.pop();
+    lines
+}
+
+/// The width the thread panel gives a paragraph of prose (a transcript item's column).
+fn prose_width(rt: &Runtime<UiState>, item: &str) -> f32 {
+    el(rt, item).rect[2]
+}
+
+/// A known paragraph of thread prose: the fifth transcript item of `thread-open`.
+const KNOWN: &str = "The failure only happens when the run crosses midnight UTC: the test builds a cart with `new Date()` and the tax table is keyed by day. There is also a real bug: half-cent amounts round down in `applyTax`.";
+
+#[test]
+fn the_thread_panel_holds_about_45_characters_per_line() {
+    // At the standard window the panel opens at its default width: about 50 characters a line.
+    let mut rt = scene("thread-open", loom_app::SIZE);
+    let w = prose_width(&rt, "item:5");
+    let wide = chars_per_line(KNOWN, w);
+    eprintln!("1280x800: panel {} pt, prose {w} pt, characters per full line {wide:?}", el(&rt, "inspector-pane").rect[2]);
+    assert!(wide.len() >= 2 && wide.iter().all(|&n| n >= 45), "{wide:?} characters per line at 1280");
+    // Narrowed by hand as far as it goes: still about 45.
+    rt.update(|s, _| {
+        let min = s.inspector.min_width();
+        s.inspector.set_width(min)
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let w = prose_width(&rt, "item:5");
+    let narrow = chars_per_line(KNOWN, w);
+    eprintln!("1280x800 at the panel's minimum: panel {} pt, prose {w} pt, characters per full line {narrow:?}", el(&rt, "inspector-pane").rect[2]);
+    let mean = narrow.iter().sum::<usize>() as f32 / narrow.len() as f32;
+    assert!(mean >= 44.0 && narrow.iter().all(|&n| n >= 40), "{narrow:?} characters per line at the minimum");
+    // Before R6 the panel opened at 380 points.
+    rt.update(|s, _| s.inspector.set_width(380.0));
+    frames(&mut rt, 60);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    eprintln!("before R6 (380 pt panel): characters per full line {:?}", chars_per_line(KNOWN, prose_width(&rt, "item:5")));
+}
+
+#[test]
+fn the_coordinator_yields_before_the_thread_panel() {
+    let rt = scene("thread-open", (1000.0, 700.0));
+    let (main, rail) = (el(&rt, "main-pane").rect[2], el(&rt, "inspector-pane").rect[2]);
+    assert_eq!(main.round(), loom_app::rail::MAIN_MIN, "the coordinator gives way first, to its minimum");
+    assert!(rail >= loom_app::rail::RAIL.1 && rail < loom_app::rail::RAIL.0, "then the panel: {rail}");
+    let rt = scene("thread-open", (900.0, 560.0));
+    let (side, main, rail) = (el(&rt, "sidebar-pane").rect[2], el(&rt, "main-pane").rect[2], el(&rt, "inspector-pane").rect[2]);
+    assert_eq!(rail, loom_app::rail::RAIL.1, "at the minimum window the panel is at its minimum");
+    assert_eq!(main.round(), loom_app::rail::MAIN_MIN);
+    assert!(side < loom_app::rail::SIDEBAR.0 && side >= loom_app::rail::SIDEBAR.1, "the sidebar gives the rest: {side}");
+}
+
+#[test]
+fn inline_code_moves_to_the_next_line_whole() {
+    let rt = scene("code-wrap", loom_app::SIZE);
+    let els = rt.elements();
+    let marks: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("item:2:code:0") && !e.exiting).collect();
+    assert_eq!(marks.len(), 1, "one fragment: the span is on one line");
+    let para = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("The total is computed twice"))).unwrap();
+    let lh = para.text_style.as_ref().unwrap().line_height;
+    let m = marks[0].rect;
+    assert!(m[3] < lh * 1.5, "the span's rect is one line tall: {m:?}, line {lh}");
+    // It sits at the start of a line (it moved down whole) below the paragraph's first line.
+    assert!(m[0] - para.rect[0] - para.inset[0] < 8.0 && m[1] > para.rect[1] + lh * 0.5, "the span starts a line: {m:?} in {:?}", para.rect);
+}
+
+/// Every element lies across within its parent, outside horizontal scrolling and a parent that
+/// draws nothing (zero width).
+fn overflowing(rt: &Runtime<UiState>) -> Vec<String> {
+    let els = rt.elements();
+    let hscroll = |mut i: usize| loop {
+        if els[i].scroll_axes[0] {
+            return true;
+        }
+        match els[i].parent {
+            Some(p) => i = p,
+            None => return false,
+        }
+    };
+    let mut out = Vec::new();
+    for e in &els {
+        let Some(p) = e.parent else { continue };
+        let pr = els[p].rect;
+        if e.exiting || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 || e.opacity <= 0.01 || pr[2] <= 0.0 || hscroll(p) {
+            continue;
+        }
+        if e.rect[0] < pr[0] - 0.5 || e.rect[0] + e.rect[2] > pr[0] + pr[2] + 0.5 {
+            out.push(format!("{} {:?} ({}) past {} {:?}", e.key.clone().unwrap_or_else(|| e.path.clone()), e.rect, e.text.clone().unwrap_or_default().chars().take(30).collect::<String>(), els[p].key.clone().unwrap_or_else(|| els[p].path.clone()), pr));
+        }
+    }
+    out
+}
+
+#[test]
+fn nothing_overflows_its_container_at_the_minimum_window() {
+    for name in ["conversation", "thread-open", "overview-groups", "permission", "composer-midturn", "context", "scheduled", "long-values", "code-wrap", "rail-empty", "rail-empty-opened", "compare", "review", "settings-general", "strip-crowded"] {
+        let rt = scene(name, (900.0, 560.0));
+        let bad = overflowing(&rt);
+        assert!(bad.is_empty(), "{name} at 900x560: {} element(s) cross their container:\n{}", bad.len(), bad.join("\n"));
+    }
+}
+
+/// How wide the rail is drawn (its slot springs to 0 when it closes; its contents stay mounted).
+fn rail_width(rt: &Runtime<UiState>) -> f32 {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("inspector-pane")).map_or(0.0, |e| e.rect[2])
+}
+
+#[test]
+fn a_fresh_project_opens_with_the_rail_hidden_and_its_first_thread_opens_it() {
+    let rules = json!([coord("start it", "Started **Fix tests**.", json!([{"type": "start_thread", "title": "Fix tests", "prompt": "do the work", "repo": "demo", "kind": "code"}])), quiet_reports(), {"when": {"role": "thread", "contains": "do the work"}, "script": [{"report": {"status": "done", "summary": "Done"}}]}]);
+    let f = Fake::new("r6-rail", rules.clone());
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    pump_until(&mut rt, 10.0, "the rail hidden", |rt| rt.state.view().is_some_and(|v| v.threads_loaded) && !rt.state.inspector.is_open() && rail_width(rt) < 1.0);
+    // The conversation has the width the rail would take.
+    assert!(el(&rt, "main-pane").rect[2] > 900.0, "the conversation uses the width: {}", el(&rt, "main-pane").rect[2]);
+    // The toggle still opens it: Context and Scheduled are there.
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "the Overview by hand", |rt| rail_width(rt) >= loom_app::rail::RAIL.1 && has(rt, "overview-tabs"));
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "closed again", |rt| rail_width(rt) < 1.0);
+    loom_app::bridge::shutdown(&mut rt.state);
+    drop(rt);
+
+    // Untouched, the first thread opens the rail by itself.
+    let f = Fake::new("r6-rail-first", rules.clone());
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    pump_until(&mut rt, 10.0, "the rail hidden", |rt| rt.state.view().is_some_and(|v| v.threads_loaded) && rail_width(rt) < 1.0);
+    send_message(&mut rt, "start it");
+    pump_until(&mut rt, 20.0, "the rail opens at the first thread", |rt| rt.state.inspector.is_open() && rail_width(rt) >= loom_app::rail::RAIL.1 && has(rt, "thread:t-0001"));
+    loom_app::bridge::shutdown(&mut rt.state);
+    drop(rt);
+
+    // Closed by hand in this session, it stays closed.
+    let f = Fake::new("r6-rail-closed", rules);
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    pump_until(&mut rt, 10.0, "the rail hidden", |rt| rt.state.view().is_some_and(|v| v.threads_loaded) && rail_width(rt) < 1.0);
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "opened by hand", |rt| rail_width(rt) >= loom_app::rail::RAIL.1 && has(rt, "overview-tabs"));
+    click(&mut rt, "overview-toggle");
+    pump_until(&mut rt, 5.0, "closed by hand", |rt| rail_width(rt) < 1.0);
+    send_message(&mut rt, "start it");
+    pump_until(&mut rt, 20.0, "the thread exists", |rt| rt.state.thread("t-0001").is_some());
+    frames(&mut rt, 30);
+    assert!(!rt.state.inspector.is_open() && rail_width(&rt) < 1.0, "the user closed it: the first thread leaves it closed");
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+/// Keys of the elements drawn in the titlebar row (above the toolbar band's bottom), on screen.
+fn titlebar_keys(rt: &Runtime<UiState>) -> std::collections::BTreeSet<String> {
+    let band = rune_kit::shell::TOOLBAR_HEIGHT + 8.0;
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.opacity > 0.01 && e.rect[2] > 0.0 && e.rect[3] > 0.0 && e.rect[1] + e.rect[3] <= band + 0.5 && e.rect[0] < loom_app::SIZE.0)
+        .filter_map(|e| e.key)
+        .collect()
+}
+
+#[test]
+fn full_window_surfaces_keep_the_main_titlebar_row_and_back_sits_below_it() {
+    use loom_app::state::Screen;
+    let main = titlebar_keys(&scene("conversation", loom_app::SIZE));
+    assert!(main.contains("title"));
+    let band = rune_kit::shell::TOOLBAR_HEIGHT + 8.0;
+    for (name, back) in [("compare", "compare-back"), ("review", "review-back"), ("settings-general", "settings-back")] {
+        let mut rt = scene(name, loom_app::SIZE);
+        let row = titlebar_keys(&rt);
+        let extra: Vec<_> = row.difference(&main).collect();
+        assert!(extra.is_empty(), "{name}: the titlebar row has {extra:?}, which the main screen does not");
+        assert_eq!(text_under(&rt, "title"), rt.state.project().unwrap().name, "{name}: the project's name in the middle, as on the main screen");
+        assert!(!row.iter().any(|k| k.ends_with("-back")), "{name}: no Back in the titlebar row");
+        let b = el(&rt, back);
+        assert!(b.rect[1] >= band - 0.5, "{name}: Back is below the titlebar row: {:?}", b.rect);
+        assert!(inside(&rt, "page-header", back) && inside(&rt, "page-header", "page-title"), "{name}: Back and the title share the content header");
+        // Escape still goes back.
+        esc(&mut rt);
+        pump_until(&mut rt, 5.0, "back on the main screen", |rt| rt.state.screen == Screen::Main);
+    }
+}
