@@ -103,7 +103,7 @@ branch into `main` is Derek's call; nothing here touches `main`.
 
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
-| Q1 Same-thread provider handoff | IN PROGRESS | | |
+| Q1 Same-thread provider handoff | DONE | [scorecard](evidence/q1/scorecard.md) · [scenes](evidence/q1/scenes/) | Q1 checks: PASS 23 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 190 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Same-thread provider handoff: Continue on pi / claude in place, the packet (instructions, one-shot summary, last 10 turns), the event in the thread and on the strip, parked threads hand their pending turn over, the coordinator can only propose. Implemented by an Opus worker; reviewed and integrated by Fable. |
 | Q2 Fan-out compare | PENDING | | |
 | Q3 Session import | PENDING | | |
 | Q4 Prompt library + merge-blocking todos | IN PROGRESS | | |
