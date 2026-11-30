@@ -101,6 +101,17 @@ The five Tier 2 items, as a ladder Q1-Q5 on top of phase 2. Worktree:
 milestone is built to is [docs/design/PHASE3-tier2.md](docs/design/PHASE3-tier2.md). Merging this
 branch into `main` is Derek's call; nothing here touches `main`.
 
+**Final word for phase 3:** `evidence/all/` (run 2026-11-29 19:41 PT, every check re-run
+including all real-CLI checks): whole ladder PASS 272 · FAIL 0 · BLOCKED 2 · DEFERRED 1;
+phase-3 checks alone PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Not passing anywhere in the
+ladder: `M7.limit-real` and `P2.limit-real` BLOCKED (a real usage-limit stop cannot be provoked
+without exhausting the plan), `M9.notify-delivery` DEFERRED (the macOS permission prompt is
+yours; "Send test notification" in Settings > General raises it). Phase 3 closed two of phase
+1's deferred rows: `M7.project-icon` (Q5) and `M10.import-session` (Q3). Report: the phase-3
+sections of [REPORT.md](REPORT.md), from "What phase 3 added". Loom.app at
+`/Volumes/Mini-External/Development/Builds/loom/Loom.app` is rebuilt from this branch.
+Windowed screenshots: `evidence/phase3/windowed/`. Tags `q1` … `q5` are on this branch.
+
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
 | Q1 Same-thread provider handoff | DONE | [scorecard](evidence/q1/scorecard.md) · [scenes](evidence/q1/scenes/) | Q1 checks: PASS 23 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 190 · FAIL 0 · BLOCKED 2 · DEFERRED 3. Same-thread provider handoff: Continue on pi / claude in place, the packet (instructions, one-shot summary, last 10 turns), the event in the thread and on the strip, parked threads hand their pending turn over, the coordinator can only propose. Implemented by an Opus worker; reviewed and integrated by Fable. |
@@ -257,11 +268,18 @@ None of these block the ladder; each names what was done in the meantime.
     probe and real-check sessions the CLIs themselves created remain in `~/.claude/projects`
     and `~/.pi/agent/sessions` under scratch-path names (`q3-probe`, `smoke-real-r20`,
     `smoke-real-r21`); Loom never deletes from those stores, so they were left for you.
+31. **Integration to `main` is yours.** Everything is on `phase3/tier2` (tags `q1` … `q5`);
+    `main` was not touched. `main` is an ancestor of the branch, so
+    `git merge --ff-only phase3/tier2` on `main` picks it up when you want it. The branch's own
+    history has merge commits (the lanes, and each milestone's verify commit).
+32. **Scaffolding left behind, safe to remove.** Branches `phase3/lane-b`, `phase3/lane-c` and
+    `phase3/verify` are fully merged into `phase3/tier2` and kept only as a record. Their
+    worktrees and build folders were removed at the end of the run.
 
 ## On first launch (things only Derek can do)
 
 - macOS will ask whether Loom may access a removable volume the first time it touches a repository or worktree on `/Volumes/Mini-External`. Allow it; Loom waits on that prompt.
-- macOS will ask whether Loom may send notifications the first time one is posted. Until it is allowed, the Overview dot and in-app toasts carry the same news.
+- macOS will ask whether Loom may send notifications the first time one is posted. Until it is allowed, the Overview dot and in-app toasts carry the same news. Since phase 3 you can raise that prompt on your own timing: Settings > General > Send test notification, in the bundled Loom.app.
 - The bundle is ad-hoc signed. If Gatekeeper objects when it is opened from Finder, right-click > Open once.
 
 ## Spikes

@@ -5,10 +5,11 @@ Built 2026-11-29 between 00:03 and about 01:35 PT on the Mac mini, from the merg
 work to worker threads (your own signed-in `claude` or `pi` CLI sessions), with project
 instructions and memory, a Context library, and an Overview pane.
 
-- **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 40 MB). `open` it, or copy it to `/Applications`.
-- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5` on its branch).
+- **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 44 MB; last rebuilt from `phase3/tier2` at the end of phase 3). `open` it, or copy it to `/Applications`.
+- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5`, phase 3 adds `q1` … `q5` on branch `phase3/tier2`).
 - **Data:** `~/Library/Application Support/Loom`. Nothing has been written there yet: every test and smoke run used a throwaway home.
 - **Status and decisions:** [STATUS.md](STATUS.md). **Unknowns answered:** [SPIKES.md](SPIKES.md).
+- **Phase 3 (Tier 2)** followed on branch `phase3/tier2` (worktree `~/Developer/Worktrees/loom/phase3-tier2`): provider handoff, fan-out compare, session import, the prompt library with merge-blocking todos, project icons and the test notification. Its report starts at [What phase 3 added](#what-phase-3-added). The scorecard just below covers all three phases.
 - **Phase 2 (Tier 1)** was built later the same day on branch `phase2/tier1`; its report is the [last section of this file](#phase-2-tier-1). Where phase 2 changed something this first report says, the line says so.
 
 ## What works
@@ -44,11 +45,11 @@ Each line names the checks that prove it. "REAL" checks ran against the real `cl
 ## Scorecard
 
 <!-- SCORECARD:BEGIN -->
-Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CLI checks on): **PASS 167 · FAIL 0 · BLOCKED 2 · DEFERRED 3**.
+Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 272 · FAIL 0 · BLOCKED 2 · DEFERRED 1**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
-| F1 Create / open projects | 6 | 5 | 0 | 0 | 1 |
+| F1 Create / open projects | 6 | 6 | 0 | 0 | 0 |
 | F2 Conversation and routing | 10 | 10 | 0 | 0 | 0 |
 | F3 Worker threads | 16 | 16 | 0 | 0 | 0 |
 | F4 Overview and review | 7 | 7 | 0 | 0 | 0 |
@@ -56,7 +57,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | F6 Context library | 4 | 4 | 0 | 0 | 0 |
 | F7 Models and providers | 6 | 6 | 0 | 0 | 0 |
 | F8 Usage and limits | 4 | 3 | 0 | 1 | 0 |
-| F9 Project management | 10 | 9 | 0 | 0 | 1 |
+| F9 Project management | 10 | 10 | 0 | 0 | 0 |
 | F10 Schedules and notifications | 6 | 5 | 0 | 0 | 1 |
 | A1 Dispatch safety | 15 | 15 | 0 | 0 | 0 |
 | A2 Usage truth | 2 | 2 | 0 | 0 | 0 |
@@ -68,6 +69,11 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | T3 Phase 2 · Composer send modes | 13 | 13 | 0 | 0 | 0 |
 | T4 Phase 2 · Checkpoints and revert | 10 | 10 | 0 | 0 | 0 |
 | T5 Phase 2 · Diff line annotation | 7 | 7 | 0 | 0 | 0 |
+| U1 Phase 3 · Same-thread provider handoff | 24 | 24 | 0 | 0 | 0 |
+| U2 Phase 3 · Fan-out compare | 21 | 21 | 0 | 0 | 0 |
+| U3 Phase 3 · Session import | 24 | 24 | 0 | 0 | 0 |
+| U4 Phase 3 · Prompt library and merge-blocking todos | 22 | 22 | 0 | 0 | 0 |
+| U5 Phase 3 · Project icons and notification path | 12 | 12 | 0 | 0 | 0 |
 
 | Check | Feature | Result | Detail |
 |---|---|---|---|
@@ -90,7 +96,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `M2.scene.empty` Scene: empty state | F1 | **PASS** |  |
 | `M2.scene.new-project` Scene: New project dialog with the hosted-inference disclosure | F1 | **PASS** |  |
 | `M2.scene.conversation` Scene: conversation with thread cards | F2 | **PASS** |  |
-| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.0005926799999999999) |
+| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.00069282) |
 | `M3.new-thread` New work becomes a thread with its own worktree and branch; the report returns to the coordinator | F3 | **PASS** |  |
 | `M3.follow-up` A follow-up reuses the thread and resumes the same native session; cost is a per-turn delta | F2 | **PASS** |  |
 | `M3.thread-composer` The thread composer bypasses the coordinator | F3 | **PASS** |  |
@@ -100,10 +106,10 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `M3.permission` Permission prompt parks the thread; allow / deny / allow-for-thread (survives respawn) | F3 | **PASS** |  |
 | `M3.stop` Stop interrupts the turn; the next message resumes the same session | F3 | **PASS** |  |
 | `M3.ui-thread` UI: message -> thread card -> open thread -> allow permission -> ready for review -> direct follow-up -> review -> merge | F3 | **PASS** |  |
-| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-in-demo, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt with exact content 'hi' (2 bytes, no trailing newline) in the…" |
-| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session cf394b11, turns 1 -> 2, bye.txt committed |
+| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-and-commit, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt containing exactly 'hi' (2 bytes, no newline), committed as 1…" |
+| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session 09ebd2fa, turns 1 -> 2, bye.txt committed |
 | `M3.real.R6` REAL: manual mode permission request -> allow -> file exists | F3 | **PASS** | Write asked through the prompt channel, thread went Waiting on you, allow -> perm.txt written |
-| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session 12356c0d (reply "RESUMED") |
+| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session 8fb82d12 (reply "RESUMED") |
 | `M4.fsm` Thread state machine table (six groups) | F4 | **PASS** |  |
 | `M4.cap` Three tasks -> three threads; the hard ceiling of 2 queues the third until a slot frees | A1 | **PASS** |  |
 | `M4.suggestions` require_go_ahead -> suggestion cards -> Start all (each item starts once) | F2 | **PASS** |  |
@@ -118,7 +124,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `M4.scene.thread-open` Scene: thread open in the Overview pane | F3 | **PASS** |  |
 | `M4.scene.permission` Scene: permission card | F3 | **PASS** |  |
 | `M4.real.R8` REAL: kill mid-turn, restart -> thread Idle, orphan reaped, resume works | A1 | **PASS** | after a kill mid-turn the thread came back Idle with a "nothing was re-sent" note; the orphaned worker group was reaped, and a message resumed the same session |
-| `M4.real.R9` REAL: two threads on one repository -> distinct worktrees and branches, no cross-talk | F3 | **PASS** | two threads, distinct worktrees and branches (loom/smoke/t-0001-create-a-txt / loom/smoke/t-0002-create-b-txt), each with only its own file |
+| `M4.real.R9` REAL: two threads on one repository -> distinct worktrees and branches, no cross-talk | F3 | **PASS** | two threads, distinct worktrees and branches (loom/smoke/t-0001-create-a-txt-with-a-and-comm / loom/smoke/t-0002-create-b-txt-with-b-and-comm), each with only its own file |
 | `M5.memory-unit` Memory writer: sections, index, history, undo, tombstones, safe file names | F5 | **PASS** |  |
 | `M5.memory-flow` Memory: three inlets, curation, brief injection, memory_update, forget, undo, off switch | F5 | **PASS** |  |
 | `M5.instructions` Instruction proposals need a click; the 16,000 limit holds in the store | F5 | **PASS** |  |
@@ -166,13 +172,13 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `M7.ui-reopen` UI: the window reopens on the project it was left on, with the Overview as it was | F9 | **PASS** |  |
 | `M9.strip` Scripted interaction filmstrip (tap a thread card, back, close the Overview) renders from the fixture scene | infra | **PASS** |  |
 | `M7.limit-real` REAL: the shape of a genuine usage-limit stop | F8 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan; the detection heuristic (last rate_limit_event rejected, or the error text says a usage limit) is exercised only against the fake CLI (M7.limit). Spike S8. |
-| `M7.project-icon` Per-project icon setting | F9 | **DEFERRED** | not built. Projects have a name and a goal; the icon field exists in project.json but no UI sets it. Cosmetic, cut to protect the vertical slice. |
-| `M9.notify-delivery` A desktop notification actually delivered from the bundle | F10 | **DEFERRED** | not observed end to end. From Loom.app notifications are available (M10.notify-bundle) and the policy is tested (M9.notify-policy), but the first post raises the macOS permission prompt, which only Derek can answer. |
-| `M10.import-session` Import a local CLI session into a project (the plan's stretch item) | F1 | **DEFERRED** | not built. The plan lists it as a stretch item outside the overnight ladder. |
+| `M7.project-icon` Per-project icon setting | F9 | **PASS** |  |
+| `M9.notify-delivery` A desktop notification actually delivered from the bundle | F10 | **DEFERRED** | not observed end to end, and only Derek can finish it. In place (Q5): Settings > General has Send test notification, which posts one labelled test through rune_notify whatever the window focus and says in place when this build cannot post; the path up to the post is tested through a recording seam (Q5.ui-test-notification), real notifications stay on the per-project policy (M9.notify-policy) with parks worded as parked (Q5.park-notice), and Loom.app reports notifications available (M10.notify-bundle). The first real post raises the macOS permission prompt, which only Derek may answer: open Loom.app, press Send test notification, choose Allow, and confirm the test banner appears. rune_notify cannot read the permission state without asking, so the app does not show it. |
+| `M10.import-session` Import a local CLI session into a project (the plan's stretch item; built in phase 3, proved by Q3.real.R20) | F1 | **PASS** |  |
 | `M8.pi-parser` pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume | F7 | **PASS** |  |
 | `M8.pi-engine` pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope | F7 | **PASS** |  |
 | `M8.pi-hub` pi threads and a pi coordinator through the same hub; per-task provider override | F7 | **PASS** |  |
-| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 298 out tokens (cost Some(0.001347525)), follow-up resumed the session and recalled BANANA |
+| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 385 out tokens (cost Some(0.001391025)), follow-up resumed the session and recalled BANANA |
 | `M9.cron` Cron parser and next-fire computation | F10 | **PASS** |  |
 | `M9.schedule` A schedule fires once under the fake clock, routes like a request, and is skipped while paused | F10 | **PASS** |  |
 | `M9.scene.scheduled` Scene: Scheduled tab | F10 | **PASS** |  |
@@ -210,7 +216,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
 | `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
 | `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
-| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 57% (resets in 157 min) and 7d 30% (resets in 4.1 d), status allowed; persisted to limits.json |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 56% (resets in 198 min) and 7d 46% (resets in 3.7 d), status allowed; persisted to limits.json |
 | `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
 | `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
 | `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
@@ -223,7 +229,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
 | `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
 | `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
-| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA Ran `python3 -c 'import time; time.sleep(90)'`…" |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA The sleep command finished with no output. I r…" |
 | `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
 | `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
 | `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
@@ -243,6 +249,109 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 | `P5.windowed` Windowed screenshot of diff comments is in evidence/phase2/windowed (recorded; not re-run here) | T5 | **PASS** |  |
 | `P5.real.R16` REAL: a comment on a diff line, sent to a real claude thread as one batch, is addressed in its worktree; the comment stays, marked sent | T5 | **PASS** | one batched message ("1. greeting.txt:1 …") reached the thread; it changed the line from "hello" to "goodbye"; the comment is marked sent and stays open until checked off |
 | `P1.real.R11` REAL: a real claude Bash call is named in the activity stream and the list empties when the turn ends | T1 | **PASS** | a real Bash call was named "running python3 -c 'import time; time.sleep(90)'" with its turn start; the list emptied when the turn ended |
+| `Q1.both-ways` A claude thread continues on pi and a pi thread continues on claude, in place: same id, worktree, branch and checkpoints, a new provider session recorded as a segment, the trail claude then pi | U1 | **PASS** |  |
+| `Q1.packet` What the new provider is actually sent: the packet with the project instructions, the four summary parts and the last 10 turns verbatim (not the 11th-oldest), on its first message; a handoff alone spends nothing | U1 | **PASS** |  |
+| `Q1.summary-oneshot` The summary is written by exactly one stripped one-shot on the receiving provider (no tools, no session; schema output on claude), never by a conversational session | U1 | **PASS** |  |
+| `Q1.fallback` A summary call that fails or answers with no usable summary does not stop the handoff: the packet is assembled from the thread record and says so, in the packet and in the event | U1 | **PASS** |  |
+| `Q1.parked` A parked thread's handoff clears the park and runs the pending turn on the new provider in one app-written message, with zero further writes to the parked provider's session (counted) | U1 | **PASS** |  |
+| `Q1.refusals` A handoff is refused in words while a turn runs, while one is being prepared, and onto the provider it is already on; messages written during preparation go to the new provider | U1 | **PASS** |  |
+| `Q1.quit` A handoff cut off by a quit (or a crash) leaves the thread on its old provider, says so, and never sends what was written meanwhile | U1 | **PASS** |  |
+| `Q1.git-level` Checkpoints, the diff and diff comments work across a handoff: a pre-handoff checkpoint reverts files after it, and comments reach the new provider | U1 | **PASS** |  |
+| `Q1.chat-revert` A chat revert across a handoff goes back to the earlier provider's session when it is that point in time, otherwise a fresh session on the current provider; no packet either way | U1 | **PASS** |  |
+| `Q1.usage` Usage rows are attributed to the right provider (the summary call to the receiving one) and the cost checkpoint restarts with the new session | U1 | **PASS** |  |
+| `Q1.suggest` The coordinator's suggest_handoff only produces a card (dismissable; accepting it is the ordinary handoff), and its thread table shows each thread's provider | U1 | **PASS** |  |
+| `Q1.ui-menu` UI: Continue on pi from the thread menu; the event card with its Show packet disclosure; the strip says 'Fix tests handed off from claude to pi'; the header shows 'claude, then pi' | U1 | **PASS** |  |
+| `Q1.ui-parked` UI: a parked thread offers Continue on pi beside Resume now, and pressing it runs the pending turn on pi | U1 | **PASS** |  |
+| `Q1.ui-unavailable` UI: with pi missing the control is disabled and the reason is written beside it (and in the menu) | U1 | **PASS** |  |
+| `Q1.ui-suggestion` UI: the coordinator's suggestion card with Continue and Dismiss | U1 | **PASS** |  |
+| `Q1.packet-unit` Packet assembly: last 10 turns verbatim, messages never sent left out, long messages cut with a pointer, summary parsed from schema / fence / bare object, models and efforts translated | U1 | **PASS** |  |
+| `Q1.scene.handoff-packet` Scene: a thread handed off from claude to pi with its packet open and the trail in the header | U1 | **PASS** |  |
+| `Q1.scene.handoff-preparing` Scene: a handoff being prepared (dither field and words) | U1 | **PASS** |  |
+| `Q1.scene.parked-handoff` Scene: a parked thread offering Continue on pi beside Resume now | U1 | **PASS** |  |
+| `Q1.scene.handoff-unavailable` Scene: the handoff control disabled with its reason when pi is missing | U1 | **PASS** |  |
+| `Q1.scene.handoff-suggestion` Scene: the coordinator's handoff suggestion card | U1 | **PASS** |  |
+| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9928 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-9928 ORCHID-9928"; usage rows by provider: claude 1, pi 2 |
+| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9937 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-9937 Answered the code-word question from the handof…"; usage rows by provider: pi 1, claude 2 |
+| `Q1.windowed` Windowed screenshot of the handoff event with its packet open is in evidence/phase3/windowed (recorded; not re-run here) | U1 | **PASS** |  |
+| `Q2.fan-out` A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout | U2 | **PASS** |  |
+| `Q2.pinned-base` Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared | U2 | **PASS** |  |
+| `Q2.ceiling` Ceiling, counted at every step: members of an active group may run while fewer than 4 run; a non-member queued during the fan-out waits until fewer than 2 run; after the group ends the ceiling is 2 again for its former members too | U2 | **PASS** |  |
+| `Q2.ceiling-two-projects` Two projects' active fan-outs share one ceiling of 4: exceptions never stack past 4 | U2 | **PASS** |  |
+| `Q2.ceiling-unit` The ceiling rule as a pure function: 2 for everyone, 4 only for members of an active group, never more | U2 | **PASS** |  |
+| `Q2.compare` Compare data per candidate (diff stat, files, final summary, elapsed time in turns, cost from its usage rows, state) matches what each candidate actually did | U2 | **PASS** |  |
+| `Q2.refusals` A fan-out is refused in words for a count outside 2..4, a project without a repository, a repository with worktrees off, and while another group is active in the project | U2 | **PASS** |  |
+| `Q2.pick` Picking a winner merges exactly that candidate through the guarded merge (Hub::merge), and only then archives the others | U2 | **PASS** |  |
+| `Q2.archive-lossless` Archived candidates keep branch, transcript, checkpoints (an archive checkpoint with its own ref) and comments, lose their worktree, refuse messages and merges in words, and reopen as normal threads with exactly their files, uncommitted and untracked included | U2 | **PASS** |  |
+| `Q2.blocked` A pick the guarded merge refuses (uncommitted winner), blocks (dirty main checkout) or that conflicts archives nothing, leaves the group active and says why | U2 | **PASS** |  |
+| `Q2.recovery` A quit mid fan-out leaves the group whole and active (the exception still holds); a quit between merge and archive, or mid-archive, is finished at the next launch; a reopened loser is never archived again | U2 | **PASS** |  |
+| `Q2.suggest` The coordinator's suggest_fanout only produces a card (count brought into 2..4, unknown repository refused); starting it is the ordinary FanOut and marks the card | U2 | **PASS** |  |
+| `Q2.ui-flow` UI: the Fan out dialog (prompt, 3 preselected, ceiling line, dirty-checkout line), the group in the Overview, the compare cards and their contents, a candidate's full diff with a comment on a line and Back to the comparison, picking a winner, an archived candidate and its Reopen | U2 | **PASS** |  |
+| `Q2.ui-suggestion` UI: the coordinator's fan-out suggestion card with Fan out and Dismiss | U2 | **PASS** |  |
+| `Q2.scene.compare` Scene: the compare view with three attempts in different states (finished, working, finished with uncommitted work) | U2 | **PASS** |  |
+| `Q2.scene.fanout-dialog` Scene: the Fan out dialog with the ceiling and dirty-checkout lines | U2 | **PASS** |  |
+| `Q2.scene.compare-picked` Scene: a picked group: the winner merged, two attempts archived with Reopen | U2 | **PASS** |  |
+| `Q2.scene.fanout-overview` Scene: the fan-out in the Overview and its card in the conversation | U2 | **PASS** |  |
+| `Q2.scene.fanout-suggestion` Scene: the coordinator's fan-out suggestion card | U2 | **PASS** |  |
+| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 0dea513: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 8s $0.01; t-0002: +1 -0 ["greeting.txt"] 8s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
+| `Q2.windowed` Windowed screenshot of the fan-out compare view is in evidence/phase3/windowed (recorded; not re-run here) | U2 | **PASS** |  |
+| `Q3.engine-list` Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated | U3 | **PASS** |  |
+| `Q3.engine-parse` A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from | U3 | **PASS** |  |
+| `Q3.engine-unit` Store folder names match the real CLIs', ISO times parse, containment is by path component, CLI noise is not a prompt | U3 | **PASS** |  |
+| `Q3.fake-store` The fake CLI writes claude- and pi-format records when a store is named (never the real ones) and resumes a record it never ran | U3 | **PASS** |  |
+| `Q3.list` The project's import list: this project's repositories only (folder, subfolder, linked worktree), newest first, with place, 'differs from the project folder', provider and kind; sessions Loom already holds (its own threads', imported ones) are left out | U3 | **PASS** |  |
+| `Q3.bind` Importing binds a thread to the native id (resume on first spawn, the session's own folder, origin import) and sends nothing; the transcript renders from the record | U3 | **PASS** |  |
+| `Q3.true-resume` The next message resumes that same session (--resume <id>, no --name, the session's third message): the record for that id grows with Loom's message and no new session file appears | U3 | **PASS** |  |
+| `Q3.usage-baseline` The first usage row after an import is the new turn's cost only; the session's earlier spend is the baseline, never booked (claude and pi) | U3 | **PASS** |  |
+| `Q3.checkpoints` Checkpoints start at the import (chat only; no file snapshot in a folder Loom did not create, said in place), then each Loom-run turn | U3 | **PASS** |  |
+| `Q3.worktree` A session in a linked worktree runs there, is reviewable against the base from the merge base, gets no Loom refs, and survives a project delete with 'remove worktrees' | U3 | **PASS** |  |
+| `Q3.pi-resume` pi sessions import as resumable: the thread continues the record by file (--session <file>), which grows; no new file | U3 | **PASS** |  |
+| `Q3.read-only` A session whose folder is gone imports read-only: sends and handoffs are refused in words; Continue as new thread starts a fresh ordinary thread whose first message carries a Q1 packet from the imported transcript | U3 | **PASS** |  |
+| `Q3.restart` An import survives a relaunch (nothing sent) and resumes the same session afterwards | U3 | **PASS** |  |
+| `Q3.handoff-after` An imported thread can be handed off (Q1): the imported session becomes the first segment, the new provider gets its own session and the packet | U3 | **PASS** |  |
+| `Q3.refusals` A file outside the provider's store, or a session outside the project's repositories, is not imported, in words | U3 | **PASS** |  |
+| `Q3.ui-list` UI: Import session from the Overview; rows newest first with preview, last active, directory, 'differs from the project folder', provider and the kind in words; one sentence per row to VoiceOver | U3 | **PASS** |  |
+| `Q3.ui-import` UI: importing opens the thread with its imported transcript and where it works; a turn from its composer resumes the session | U3 | **PASS** |  |
+| `Q3.ui-read-only` UI: a read-only import says why, its composer is disabled, and Continue as new thread starts the new thread | U3 | **PASS** |  |
+| `Q3.scene.import-list` Scene: the import list with claude and pi, same and different folders, resumable and read-only | U3 | **PASS** |  |
+| `Q3.scene.import-thread` Scene: an imported thread with its imported transcript and Loom's first turn | U3 | **PASS** |  |
+| `Q3.scene.import-readonly` Scene: a read-only import with Continue as new thread | U3 | **PASS** |  |
+| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 56c0fc96-5663-4cb9-8cba-3eadade4ffc3 told MAGNOLIA-10038 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10038 MAGNOLIA-10038"; the record grew 25 ->  |
+| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22a8a-73bc-76bb-91ce-32302116bc08 told MAGNOLIA-10046 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10046 MAGNOLIA-10046"; the record grew 6 -> 9 lin |
+| `Q3.windowed` Windowed screenshot of the import list is in evidence/phase3/windowed (recorded; not re-run here) | U3 | **PASS** |  |
+| `Q4.fuzzy` Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties | U4 | **PASS** |  |
+| `Q4.todo-logic` Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence | U4 | **PASS** |  |
+| `Q4.prompts` Hub: prompts are saved, edited and deleted, globally (LOOM_HOME/prompts.json) and per project, ids never reused, and they survive a restart; nothing reaches the CLI | U4 | **PASS** |  |
+| `Q4.todos` Hub: todos are added, checked, flagged, edited and deleted (projects/<slug>/todos.json) and survive a restart | U4 | **PASS** |  |
+| `Q4.merge-guard` Hub: a merge with an unchecked blocking todo is refused in the hub's merge path, the refusal names the blocker, the base branch is untouched; after the check-off the same merge goes through | U4 | **PASS** |  |
+| `Q4.non-blocking` Hub: an unchecked todo that does not block (and a checked blocking one) refuses nothing | U4 | **PASS** |  |
+| `Q4.comment-todo` Hub: Make todo on a diff comment turns it into a todo that keeps its file:line reference (single line, range, removed line, removed range) and survives a restart | U4 | **PASS** |  |
+| `Q4.suggest` Hub: the coordinator's suggest_todos only shows a card; todos exist only for the items accepted (one, then the rest); a dismissed card adds nothing | U4 | **PASS** |  |
+| `Q4.ui-picker` UI: the picker opens by button (popover entrance) and by Cmd+P (instant) from both composers; fuzzy filtering, Up/Down and Enter; the chosen prompt lands in the composer it was opened from and the fake CLI receives nothing | U4 | **PASS** |  |
+| `Q4.ui-manage` UI: prompts are added, edited (including a move to every project) and deleted in the picker and in Settings > Prompts | U4 | **PASS** |  |
+| `Q4.ui-guard` UI: the todo list lives in the Context tab; Review refuses the merge naming the blocker, with its checkbox; checking it there enables the same Merge button, which merges | U4 | **PASS** |  |
+| `Q4.ui-make-todo` UI: Make todo on a comment card moves it to the todo list with its file:line reference, shown in the Context tab | U4 | **PASS** |  |
+| `Q4.ui-suggest` UI: the suggested-todos card; Accept adds that one todo, Dismiss adds nothing more | U4 | **PASS** |  |
+| `Q4.no-text-glyph-visuals` Hard rule holds with the new picker, todo list and cards: no text glyphs as visuals | U4 | **PASS** |  |
+| `Q4.scene.prompt-picker` Scene: the prompt picker over the coordinator composer with a filter typed | U4 | **PASS** |  |
+| `Q4.scene.prompt-picker-thread` Scene: the prompt picker over a thread's composer | U4 | **PASS** |  |
+| `Q4.scene.review-blocked` Scene: Review with the merge refused by two blocking todos, named, with their checkboxes | U4 | **PASS** |  |
+| `Q4.scene.context-todos` Scene: the Context tab with the todo list (a todo from a comment shows its reference) | U4 | **PASS** |  |
+| `Q4.scene.settings-prompts` Scene: Settings > Prompts with both libraries and a prompt being edited | U4 | **PASS** |  |
+| `Q4.scene.todo-suggestions` Scene: the coordinator's suggested-todos card, one accepted | U4 | **PASS** |  |
+| `Q4.pick-guard` Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off | U4 | **PASS** |  |
+| `Q4.windowed` Windowed screenshots of the prompt picker and of a merge refused by a blocking todo are in evidence/phase3/windowed (recorded; not re-run here) | U4 | **PASS** |  |
+| `Q5.icon-set` Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark) | U5 | **PASS** |  |
+| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps | U5 | **PASS** |  |
+| `Q5.icon-hub` Hub: UpdateProject stores a chosen icon in project.json, refuses an unknown id (falls back to the default), leaves it alone on other edits, and the restarted hub reports it; nothing reaches the CLI | U5 | **PASS** |  |
+| `Q5.ui-icons` UI: a new project shows the default letter-mark in its sidebar row and the Overview; the Settings picker offers every icon as a named radio; choosing a teal letter-mark, then a dither tile, shows in the sidebar and the Overview without changing the row height, and survives a relaunch | U5 | **PASS** |  |
+| `Q5.ui-test-notification` UI: Send test notification posts one labelled test through the poster seam even with Loom in front; unbundled (the real path in this test binary) and unavailable it says so in words and posts nothing; a real park posts only when Loom is not in front, an ordinary turn does not | U5 | **PASS** |  |
+| `Q5.park-notice` Hub: a thread parked on a usage limit notifies as thread_parked saying 'Parked on a usage limit' with when Loom resumes it, or that it is manual-resume only (no reset reported; auto-resume off), never as needs-input | U5 | **PASS** |  |
+| `Q5.notify-policy` The per-project notification policy test still passes unchanged (default / every turn / off) | U5 | **PASS** |  |
+| `Q5.no-text-glyph-visuals` Hard rule holds with the icons and the picker: no text glyphs as visuals (the letter-mark is a dot matrix drawn as geometry) | U5 | **PASS** |  |
+| `Q5.scene.settings-icon` Scene: the icon picker in Settings > General with every built-in icon and one chosen | U5 | **PASS** |  |
+| `Q5.scene.sidebar-icons` Scene: the sidebar with projects carrying different icons (the default included) beside the selected, working, waiting and unread row states | U5 | **PASS** |  |
+| `Q5.scene.settings-notify` Scene: Settings with the Send test notification button and what it says when notifications are unavailable | U5 | **PASS** |  |
+| `Q5.windowed` Windowed screenshot of the project icon picker is in evidence/phase3/windowed (recorded; not re-run here) | U5 | **PASS** |  |
 <!-- SCORECARD:END -->
 
 ## Blocked or deferred, and why
@@ -250,9 +359,9 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T10:16:33-0800, real-CL
 These are also rows in the scorecard above.
 
 - **`M7.limit-real` BLOCKED.** What a genuine usage-limit stop looks like on the wire was not observed: provoking one means exhausting your plan. The detection heuristic is tested only against the fake CLI.
-- **`M9.notify-delivery` DEFERRED.** Notifications are available from the bundle and the policy is tested, but none was posted and seen: the first post raises macOS's permission prompt, which is yours to answer.
-- **`M7.project-icon` DEFERRED.** Not built (cosmetic).
-- **`M10.import-session` DEFERRED.** Not built (the plan's stretch item, outside the ladder).
+- **`M9.notify-delivery` DEFERRED.** Notifications are available from the bundle and the policy is tested, but none was posted and seen: the first post raises macOS's permission prompt, which is yours to answer. Since phase 3, Settings > General has "Send test notification" for exactly that.
+- **`M7.project-icon`** was DEFERRED in this first build (not built). Phase 3 built it (Q5); the row now passes.
+- **`M10.import-session`** was DEFERRED in this first build (the plan's stretch item). Phase 3 built it (Q3); the row now takes the verdict of the real import check `Q3.real.R20`.
 
 ## Known gaps that are not checks
 
@@ -335,7 +444,7 @@ ladder, phase 1 included, is in the first scorecard of this file: PASS 167 · FA
 DEFERRED 3.
 
 <!-- PHASE2-SCORECARD:BEGIN -->
-Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (2026-11-29T10:16:33-0800, real-CLI checks on): **PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0**.
+Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
@@ -371,7 +480,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
 | `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
 | `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
-| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 57% (resets in 157 min) and 7d 30% (resets in 4.1 d), status allowed; persisted to limits.json |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 56% (resets in 198 min) and 7d 46% (resets in 3.7 d), status allowed; persisted to limits.json |
 | `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
 | `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
 | `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
@@ -384,7 +493,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
 | `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
 | `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
-| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA Ran `python3 -c 'import time; time.sleep(90)'`…" |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA The sleep command finished with no output. I r…" |
 | `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
 | `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
 | `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
@@ -471,9 +580,127 @@ The load-bearing rules of the earlier phases were left as they were and are stil
 
 ## Phase 3 scorecard
 
-FINAL_RUN_SENTENCE
+The final run (2026-11-29T19:41:17-0800) re-ran every check, including all the real-CLI ones (nothing carried). The whole
+ladder, phases 1 and 2 included, is in the first scorecard of this file: PASS 272 · FAIL 0 · BLOCKED 2 ·
+DEFERRED 1. Phase 3's own checks: PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0. After the scorecards were written from that run,
+`M10.report` was run once more by itself against the finished report (`LOOM_ONLY='^M10\.report$' scripts/verify.sh all`).
 
 <!-- PHASE3-SCORECARD:BEGIN -->
+Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0**.
+
+| Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
+|---|---|---|---|---|---|
+| U1 Phase 3 · Same-thread provider handoff | 24 | 24 | 0 | 0 | 0 |
+| U2 Phase 3 · Fan-out compare | 21 | 21 | 0 | 0 | 0 |
+| U3 Phase 3 · Session import | 24 | 24 | 0 | 0 | 0 |
+| U4 Phase 3 · Prompt library and merge-blocking todos | 22 | 22 | 0 | 0 | 0 |
+| U5 Phase 3 · Project icons and notification path | 12 | 12 | 0 | 0 | 0 |
+
+| Check | Feature | Result | Detail |
+|---|---|---|---|
+| `Q1.both-ways` A claude thread continues on pi and a pi thread continues on claude, in place: same id, worktree, branch and checkpoints, a new provider session recorded as a segment, the trail claude then pi | U1 | **PASS** |  |
+| `Q1.packet` What the new provider is actually sent: the packet with the project instructions, the four summary parts and the last 10 turns verbatim (not the 11th-oldest), on its first message; a handoff alone spends nothing | U1 | **PASS** |  |
+| `Q1.summary-oneshot` The summary is written by exactly one stripped one-shot on the receiving provider (no tools, no session; schema output on claude), never by a conversational session | U1 | **PASS** |  |
+| `Q1.fallback` A summary call that fails or answers with no usable summary does not stop the handoff: the packet is assembled from the thread record and says so, in the packet and in the event | U1 | **PASS** |  |
+| `Q1.parked` A parked thread's handoff clears the park and runs the pending turn on the new provider in one app-written message, with zero further writes to the parked provider's session (counted) | U1 | **PASS** |  |
+| `Q1.refusals` A handoff is refused in words while a turn runs, while one is being prepared, and onto the provider it is already on; messages written during preparation go to the new provider | U1 | **PASS** |  |
+| `Q1.quit` A handoff cut off by a quit (or a crash) leaves the thread on its old provider, says so, and never sends what was written meanwhile | U1 | **PASS** |  |
+| `Q1.git-level` Checkpoints, the diff and diff comments work across a handoff: a pre-handoff checkpoint reverts files after it, and comments reach the new provider | U1 | **PASS** |  |
+| `Q1.chat-revert` A chat revert across a handoff goes back to the earlier provider's session when it is that point in time, otherwise a fresh session on the current provider; no packet either way | U1 | **PASS** |  |
+| `Q1.usage` Usage rows are attributed to the right provider (the summary call to the receiving one) and the cost checkpoint restarts with the new session | U1 | **PASS** |  |
+| `Q1.suggest` The coordinator's suggest_handoff only produces a card (dismissable; accepting it is the ordinary handoff), and its thread table shows each thread's provider | U1 | **PASS** |  |
+| `Q1.ui-menu` UI: Continue on pi from the thread menu; the event card with its Show packet disclosure; the strip says 'Fix tests handed off from claude to pi'; the header shows 'claude, then pi' | U1 | **PASS** |  |
+| `Q1.ui-parked` UI: a parked thread offers Continue on pi beside Resume now, and pressing it runs the pending turn on pi | U1 | **PASS** |  |
+| `Q1.ui-unavailable` UI: with pi missing the control is disabled and the reason is written beside it (and in the menu) | U1 | **PASS** |  |
+| `Q1.ui-suggestion` UI: the coordinator's suggestion card with Continue and Dismiss | U1 | **PASS** |  |
+| `Q1.packet-unit` Packet assembly: last 10 turns verbatim, messages never sent left out, long messages cut with a pointer, summary parsed from schema / fence / bare object, models and efforts translated | U1 | **PASS** |  |
+| `Q1.scene.handoff-packet` Scene: a thread handed off from claude to pi with its packet open and the trail in the header | U1 | **PASS** |  |
+| `Q1.scene.handoff-preparing` Scene: a handoff being prepared (dither field and words) | U1 | **PASS** |  |
+| `Q1.scene.parked-handoff` Scene: a parked thread offering Continue on pi beside Resume now | U1 | **PASS** |  |
+| `Q1.scene.handoff-unavailable` Scene: the handoff control disabled with its reason when pi is missing | U1 | **PASS** |  |
+| `Q1.scene.handoff-suggestion` Scene: the coordinator's handoff suggestion card | U1 | **PASS** |  |
+| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9928 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-9928 ORCHID-9928"; usage rows by provider: claude 1, pi 2 |
+| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9937 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-9937 Answered the code-word question from the handof…"; usage rows by provider: pi 1, claude 2 |
+| `Q1.windowed` Windowed screenshot of the handoff event with its packet open is in evidence/phase3/windowed (recorded; not re-run here) | U1 | **PASS** |  |
+| `Q2.fan-out` A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout | U2 | **PASS** |  |
+| `Q2.pinned-base` Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared | U2 | **PASS** |  |
+| `Q2.ceiling` Ceiling, counted at every step: members of an active group may run while fewer than 4 run; a non-member queued during the fan-out waits until fewer than 2 run; after the group ends the ceiling is 2 again for its former members too | U2 | **PASS** |  |
+| `Q2.ceiling-two-projects` Two projects' active fan-outs share one ceiling of 4: exceptions never stack past 4 | U2 | **PASS** |  |
+| `Q2.ceiling-unit` The ceiling rule as a pure function: 2 for everyone, 4 only for members of an active group, never more | U2 | **PASS** |  |
+| `Q2.compare` Compare data per candidate (diff stat, files, final summary, elapsed time in turns, cost from its usage rows, state) matches what each candidate actually did | U2 | **PASS** |  |
+| `Q2.refusals` A fan-out is refused in words for a count outside 2..4, a project without a repository, a repository with worktrees off, and while another group is active in the project | U2 | **PASS** |  |
+| `Q2.pick` Picking a winner merges exactly that candidate through the guarded merge (Hub::merge), and only then archives the others | U2 | **PASS** |  |
+| `Q2.archive-lossless` Archived candidates keep branch, transcript, checkpoints (an archive checkpoint with its own ref) and comments, lose their worktree, refuse messages and merges in words, and reopen as normal threads with exactly their files, uncommitted and untracked included | U2 | **PASS** |  |
+| `Q2.blocked` A pick the guarded merge refuses (uncommitted winner), blocks (dirty main checkout) or that conflicts archives nothing, leaves the group active and says why | U2 | **PASS** |  |
+| `Q2.recovery` A quit mid fan-out leaves the group whole and active (the exception still holds); a quit between merge and archive, or mid-archive, is finished at the next launch; a reopened loser is never archived again | U2 | **PASS** |  |
+| `Q2.suggest` The coordinator's suggest_fanout only produces a card (count brought into 2..4, unknown repository refused); starting it is the ordinary FanOut and marks the card | U2 | **PASS** |  |
+| `Q2.ui-flow` UI: the Fan out dialog (prompt, 3 preselected, ceiling line, dirty-checkout line), the group in the Overview, the compare cards and their contents, a candidate's full diff with a comment on a line and Back to the comparison, picking a winner, an archived candidate and its Reopen | U2 | **PASS** |  |
+| `Q2.ui-suggestion` UI: the coordinator's fan-out suggestion card with Fan out and Dismiss | U2 | **PASS** |  |
+| `Q2.scene.compare` Scene: the compare view with three attempts in different states (finished, working, finished with uncommitted work) | U2 | **PASS** |  |
+| `Q2.scene.fanout-dialog` Scene: the Fan out dialog with the ceiling and dirty-checkout lines | U2 | **PASS** |  |
+| `Q2.scene.compare-picked` Scene: a picked group: the winner merged, two attempts archived with Reopen | U2 | **PASS** |  |
+| `Q2.scene.fanout-overview` Scene: the fan-out in the Overview and its card in the conversation | U2 | **PASS** |  |
+| `Q2.scene.fanout-suggestion` Scene: the coordinator's fan-out suggestion card | U2 | **PASS** |  |
+| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 0dea513: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 8s $0.01; t-0002: +1 -0 ["greeting.txt"] 8s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
+| `Q2.windowed` Windowed screenshot of the fan-out compare view is in evidence/phase3/windowed (recorded; not re-run here) | U2 | **PASS** |  |
+| `Q3.engine-list` Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated | U3 | **PASS** |  |
+| `Q3.engine-parse` A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from | U3 | **PASS** |  |
+| `Q3.engine-unit` Store folder names match the real CLIs', ISO times parse, containment is by path component, CLI noise is not a prompt | U3 | **PASS** |  |
+| `Q3.fake-store` The fake CLI writes claude- and pi-format records when a store is named (never the real ones) and resumes a record it never ran | U3 | **PASS** |  |
+| `Q3.list` The project's import list: this project's repositories only (folder, subfolder, linked worktree), newest first, with place, 'differs from the project folder', provider and kind; sessions Loom already holds (its own threads', imported ones) are left out | U3 | **PASS** |  |
+| `Q3.bind` Importing binds a thread to the native id (resume on first spawn, the session's own folder, origin import) and sends nothing; the transcript renders from the record | U3 | **PASS** |  |
+| `Q3.true-resume` The next message resumes that same session (--resume <id>, no --name, the session's third message): the record for that id grows with Loom's message and no new session file appears | U3 | **PASS** |  |
+| `Q3.usage-baseline` The first usage row after an import is the new turn's cost only; the session's earlier spend is the baseline, never booked (claude and pi) | U3 | **PASS** |  |
+| `Q3.checkpoints` Checkpoints start at the import (chat only; no file snapshot in a folder Loom did not create, said in place), then each Loom-run turn | U3 | **PASS** |  |
+| `Q3.worktree` A session in a linked worktree runs there, is reviewable against the base from the merge base, gets no Loom refs, and survives a project delete with 'remove worktrees' | U3 | **PASS** |  |
+| `Q3.pi-resume` pi sessions import as resumable: the thread continues the record by file (--session <file>), which grows; no new file | U3 | **PASS** |  |
+| `Q3.read-only` A session whose folder is gone imports read-only: sends and handoffs are refused in words; Continue as new thread starts a fresh ordinary thread whose first message carries a Q1 packet from the imported transcript | U3 | **PASS** |  |
+| `Q3.restart` An import survives a relaunch (nothing sent) and resumes the same session afterwards | U3 | **PASS** |  |
+| `Q3.handoff-after` An imported thread can be handed off (Q1): the imported session becomes the first segment, the new provider gets its own session and the packet | U3 | **PASS** |  |
+| `Q3.refusals` A file outside the provider's store, or a session outside the project's repositories, is not imported, in words | U3 | **PASS** |  |
+| `Q3.ui-list` UI: Import session from the Overview; rows newest first with preview, last active, directory, 'differs from the project folder', provider and the kind in words; one sentence per row to VoiceOver | U3 | **PASS** |  |
+| `Q3.ui-import` UI: importing opens the thread with its imported transcript and where it works; a turn from its composer resumes the session | U3 | **PASS** |  |
+| `Q3.ui-read-only` UI: a read-only import says why, its composer is disabled, and Continue as new thread starts the new thread | U3 | **PASS** |  |
+| `Q3.scene.import-list` Scene: the import list with claude and pi, same and different folders, resumable and read-only | U3 | **PASS** |  |
+| `Q3.scene.import-thread` Scene: an imported thread with its imported transcript and Loom's first turn | U3 | **PASS** |  |
+| `Q3.scene.import-readonly` Scene: a read-only import with Continue as new thread | U3 | **PASS** |  |
+| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 56c0fc96-5663-4cb9-8cba-3eadade4ffc3 told MAGNOLIA-10038 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10038 MAGNOLIA-10038"; the record grew 25 ->  |
+| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22a8a-73bc-76bb-91ce-32302116bc08 told MAGNOLIA-10046 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10046 MAGNOLIA-10046"; the record grew 6 -> 9 lin |
+| `Q3.windowed` Windowed screenshot of the import list is in evidence/phase3/windowed (recorded; not re-run here) | U3 | **PASS** |  |
+| `Q4.fuzzy` Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties | U4 | **PASS** |  |
+| `Q4.todo-logic` Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence | U4 | **PASS** |  |
+| `Q4.prompts` Hub: prompts are saved, edited and deleted, globally (LOOM_HOME/prompts.json) and per project, ids never reused, and they survive a restart; nothing reaches the CLI | U4 | **PASS** |  |
+| `Q4.todos` Hub: todos are added, checked, flagged, edited and deleted (projects/<slug>/todos.json) and survive a restart | U4 | **PASS** |  |
+| `Q4.merge-guard` Hub: a merge with an unchecked blocking todo is refused in the hub's merge path, the refusal names the blocker, the base branch is untouched; after the check-off the same merge goes through | U4 | **PASS** |  |
+| `Q4.non-blocking` Hub: an unchecked todo that does not block (and a checked blocking one) refuses nothing | U4 | **PASS** |  |
+| `Q4.comment-todo` Hub: Make todo on a diff comment turns it into a todo that keeps its file:line reference (single line, range, removed line, removed range) and survives a restart | U4 | **PASS** |  |
+| `Q4.suggest` Hub: the coordinator's suggest_todos only shows a card; todos exist only for the items accepted (one, then the rest); a dismissed card adds nothing | U4 | **PASS** |  |
+| `Q4.ui-picker` UI: the picker opens by button (popover entrance) and by Cmd+P (instant) from both composers; fuzzy filtering, Up/Down and Enter; the chosen prompt lands in the composer it was opened from and the fake CLI receives nothing | U4 | **PASS** |  |
+| `Q4.ui-manage` UI: prompts are added, edited (including a move to every project) and deleted in the picker and in Settings > Prompts | U4 | **PASS** |  |
+| `Q4.ui-guard` UI: the todo list lives in the Context tab; Review refuses the merge naming the blocker, with its checkbox; checking it there enables the same Merge button, which merges | U4 | **PASS** |  |
+| `Q4.ui-make-todo` UI: Make todo on a comment card moves it to the todo list with its file:line reference, shown in the Context tab | U4 | **PASS** |  |
+| `Q4.ui-suggest` UI: the suggested-todos card; Accept adds that one todo, Dismiss adds nothing more | U4 | **PASS** |  |
+| `Q4.no-text-glyph-visuals` Hard rule holds with the new picker, todo list and cards: no text glyphs as visuals | U4 | **PASS** |  |
+| `Q4.scene.prompt-picker` Scene: the prompt picker over the coordinator composer with a filter typed | U4 | **PASS** |  |
+| `Q4.scene.prompt-picker-thread` Scene: the prompt picker over a thread's composer | U4 | **PASS** |  |
+| `Q4.scene.review-blocked` Scene: Review with the merge refused by two blocking todos, named, with their checkboxes | U4 | **PASS** |  |
+| `Q4.scene.context-todos` Scene: the Context tab with the todo list (a todo from a comment shows its reference) | U4 | **PASS** |  |
+| `Q4.scene.settings-prompts` Scene: Settings > Prompts with both libraries and a prompt being edited | U4 | **PASS** |  |
+| `Q4.scene.todo-suggestions` Scene: the coordinator's suggested-todos card, one accepted | U4 | **PASS** |  |
+| `Q4.pick-guard` Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off | U4 | **PASS** |  |
+| `Q4.windowed` Windowed screenshots of the prompt picker and of a merge refused by a blocking todo are in evidence/phase3/windowed (recorded; not re-run here) | U4 | **PASS** |  |
+| `Q5.icon-set` Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark) | U5 | **PASS** |  |
+| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps | U5 | **PASS** |  |
+| `Q5.icon-hub` Hub: UpdateProject stores a chosen icon in project.json, refuses an unknown id (falls back to the default), leaves it alone on other edits, and the restarted hub reports it; nothing reaches the CLI | U5 | **PASS** |  |
+| `Q5.ui-icons` UI: a new project shows the default letter-mark in its sidebar row and the Overview; the Settings picker offers every icon as a named radio; choosing a teal letter-mark, then a dither tile, shows in the sidebar and the Overview without changing the row height, and survives a relaunch | U5 | **PASS** |  |
+| `Q5.ui-test-notification` UI: Send test notification posts one labelled test through the poster seam even with Loom in front; unbundled (the real path in this test binary) and unavailable it says so in words and posts nothing; a real park posts only when Loom is not in front, an ordinary turn does not | U5 | **PASS** |  |
+| `Q5.park-notice` Hub: a thread parked on a usage limit notifies as thread_parked saying 'Parked on a usage limit' with when Loom resumes it, or that it is manual-resume only (no reset reported; auto-resume off), never as needs-input | U5 | **PASS** |  |
+| `Q5.notify-policy` The per-project notification policy test still passes unchanged (default / every turn / off) | U5 | **PASS** |  |
+| `Q5.no-text-glyph-visuals` Hard rule holds with the icons and the picker: no text glyphs as visuals (the letter-mark is a dot matrix drawn as geometry) | U5 | **PASS** |  |
+| `Q5.scene.settings-icon` Scene: the icon picker in Settings > General with every built-in icon and one chosen | U5 | **PASS** |  |
+| `Q5.scene.sidebar-icons` Scene: the sidebar with projects carrying different icons (the default included) beside the selected, working, waiting and unread row states | U5 | **PASS** |  |
+| `Q5.scene.settings-notify` Scene: Settings with the Send test notification button and what it says when notifications are unavailable | U5 | **PASS** |  |
+| `Q5.windowed` Windowed screenshot of the project icon picker is in evidence/phase3/windowed (recorded; not re-run here) | U5 | **PASS** |  |
 <!-- PHASE3-SCORECARD:END -->
 
 ## Blocked or deferred after phase 3, and why
