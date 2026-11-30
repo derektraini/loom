@@ -100,7 +100,7 @@ fn a_limit_parks_the_thread_across_a_restart_and_resumes_once_after_the_reset_pl
     assert_eq!(t.turns, 2);
     assert!(t.limit_park.is_none() && t.limit_resets_at.is_none());
     assert!(h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text == "Resumed after the limit reset."));
-    assert!(h.events.iter().any(|e| matches!(e, UiEvent::ThreadNote { tid, text, .. } if tid == "t-0001" && text == "Resumed after the limit reset")), "the strip is told too");
+    h.wait("the event the UI is sent", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::ThreadNote { tid, text, .. } if tid == "t-0001" && text == "Resumed after the limit reset")));
     // No re-send: the user's request reached the CLI exactly once, across both processes.
     assert_eq!(user_messages_sent(&h, "t-0001", "the original request"), 1);
     assert_eq!(user_messages_sent(&h, "t-0001", "limit has reset"), 1);
@@ -498,7 +498,7 @@ fn two_turns(tag: &str) -> H {
 
 #[test]
 fn every_ended_turn_is_checkpointed_in_a_hidden_ref_with_untracked_files() {
-    let h = two_turns("p4-refs");
+    let mut h = two_turns("p4-refs");
     let rows = cps(&h, "t-0001");
     assert_eq!(rows.iter().map(|c| (c.kind.as_str(), c.turn)).collect::<Vec<_>>(), [("start", 0), ("turn", 1), ("turn", 2)]);
     // One hidden ref per checkpoint, named by project, thread and turn.
@@ -523,7 +523,7 @@ fn every_ended_turn_is_checkpointed_in_a_hidden_ref_with_untracked_files() {
     assert!(!git(&h.repo, &["log", "--format=%H", &branch]).contains(rows[2].oid.as_deref().unwrap()));
     assert!(git(&wt(&h, "t-0001"), &["status", "--porcelain"]).contains("?? untracked.txt"), "the untracked file is still untracked");
     // The UI is given the list, and files are available for this thread.
-    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Checkpoints { tid, items, files_note: None, .. } if tid == "t-0001" && items.len() == 3)));
+    h.wait("the event the UI is sent", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Checkpoints { tid, items, files_note: None, .. } if tid == "t-0001" && items.len() == 3)));
 }
 
 #[test]

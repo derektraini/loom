@@ -808,7 +808,7 @@ fn picking_a_winner_merges_exactly_it_then_archives_the_others_losslessly_and_th
     h.events.clear();
     h.cmd(Command::LoadReview { slug: "demo".into(), tid: "t-0003".into() });
     h.wait("the archived review", 10.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Review { tid, diff, blocker, .. } if tid == "t-0003" && diff.contains("notes/todo.txt") && diff.contains("c.txt") && blocker.as_deref().is_some_and(|b| b.contains("archived")))));
-    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Comments { tid, items, .. } if tid == "t-0003" && items.len() == 1)));
+    h.wait("the event the UI is sent", 5.0, |h| h.events.iter().any(|e| matches!(e, UiEvent::Comments { tid, items, .. } if tid == "t-0003" && items.len() == 1)));
     let c = compare(&mut h, "f-001");
     assert!(c[2].archived && c[2].from_checkpoint && c[2].files == ["README.md", "c.txt", "notes/todo.txt"], "{:?}", c[2]);
     assert!(c[1].winner && c.iter().all(|x| x.pick_block.is_some()));
