@@ -1,7 +1,7 @@
 //! UI state: a mirror of what the hub reports, plus purely visual state (panes, drafts, dialogs).
 //! The UI thread never touches project files; every change goes to the hub as a `Command`.
 
-use loom_core::hub::{Command, HubHandle, UiEvent};
+use loom_core::hub::{Command, HubHandle, ProjectPatch, UiEvent};
 use loom_core::model::*;
 use loom_engine::Probe;
 use rune::TextEdit;
@@ -245,7 +245,8 @@ pub struct UiState {
     /// Which route-choice card is picking an existing thread.
     pub route_pick: Option<u64>,
 
-    // Settings drafts: edited locally, sent on Save.
+    // Settings drafts: edited locally, committed on blur, Enter (Cmd+Enter in multi-line
+    // fields) and when the page is left; Escape restores the last saved value.
     pub instr_edit: TextEdit,
     pub instr_loaded_for: Option<String>,
     pub name_edit: TextEdit,
@@ -255,6 +256,8 @@ pub struct UiState {
     pub memory_dirty: bool,
     pub env_edit: TextEdit,
     pub setup_edit: TextEdit,
+    /// The setting that was just saved (its key) and the clock time its "Saved" mark goes.
+    pub settings_saved: Option<(String, f64)>,
     pub sched_title: TextEdit,
     pub sched_prompt: TextEdit,
     pub sched_cron: TextEdit,
@@ -371,6 +374,7 @@ impl UiState {
             memory_dirty: false,
             env_edit: TextEdit::new(""),
             setup_edit: TextEdit::new(""),
+            settings_saved: None,
             sched_title: TextEdit::new(""),
             sched_prompt: TextEdit::new(""),
             sched_cron: TextEdit::new("0 9 * * 1"),
@@ -632,6 +636,132 @@ impl UiState {
         self.send(Command::SendThreadWith { slug, tid, text, mode });
     }
 
+    /// The last saved value of a settings text field, as the field shows it.
+    pub fn saved_setting(&self, f: SettingField) -> Option<String> {
+        let p = self.project()?;
+        Some(match f {
+            SettingField::Name => p.name.clone(),
+            SettingField::Goal => p.goal.clone(),
+            SettingField::Instructions => self.view().map(|v| v.instructions.clone()).unwrap_or_default(),
+            SettingField::Setup => p.repos.first().map(|r| r.setup_cmd.clone()).unwrap_or_default(),
+            SettingField::Env => env_text(&p.env),
+            SettingField::Memory => {
+                let file = self.memory_file.as_deref()?;
+                self.view()?.memory_files.iter().find(|(f, _)| f == file).map(|(_, t)| t.clone())?
+            }
+        })
+    }
+
+    fn setting_edit(&mut self, f: SettingField) -> &mut TextEdit {
+        match f {
+            SettingField::Name => &mut self.name_edit,
+            SettingField::Goal => &mut self.goal_edit,
+            SettingField::Instructions => &mut self.instr_edit,
+            SettingField::Setup => &mut self.setup_edit,
+            SettingField::Env => &mut self.env_edit,
+            SettingField::Memory => &mut self.memory_edit,
+        }
+    }
+
+    /// Whether a settings text field differs from its saved value (whitespace at the ends of a
+    /// one-line value does not count: it is trimmed when saved).
+    pub fn setting_dirty(&self, f: SettingField) -> bool {
+        let Some(saved) = self.saved_setting(f) else { return false };
+        let now = match f {
+            SettingField::Name => &self.name_edit.text,
+            SettingField::Goal => &self.goal_edit.text,
+            SettingField::Instructions => &self.instr_edit.text,
+            SettingField::Setup => &self.setup_edit.text,
+            SettingField::Env => &self.env_edit.text,
+            SettingField::Memory => &self.memory_edit.text,
+        };
+        match f {
+            SettingField::Instructions | SettingField::Memory => *now != saved,
+            _ => now.trim() != saved.trim(),
+        }
+    }
+
+    /// Show "Saved" beside the setting with this key for a moment.
+    pub fn mark_saved(&mut self, key: &str) {
+        self.settings_saved = Some((key.to_owned(), self.clock + SAVED_MARK_SECS));
+    }
+
+    /// Whether the "Saved" mark of this setting is showing.
+    pub fn saved_shown(&self, key: &str) -> bool {
+        self.settings_saved.as_ref().is_some_and(|(k, due)| k == key && *due > self.clock)
+    }
+
+    /// Commit a settings text field: send what changed to the hub and say "Saved". A value the
+    /// hub would refuse (an empty name, instructions past the limit) is not sent: an empty name
+    /// goes back to the saved one, over-long instructions stay as typed beside their error.
+    pub fn commit_setting(&mut self, f: SettingField) {
+        if !self.setting_dirty(f) {
+            return;
+        }
+        let Some(slug) = self.current.clone() else { return };
+        let Some(p) = self.project().cloned() else { return };
+        let patch = |patch: ProjectPatch| Command::UpdateProject { slug: slug.clone(), patch };
+        let cmd = match f {
+            SettingField::Name => {
+                let name = self.name_edit.text.trim().to_owned();
+                if name.is_empty() {
+                    self.restore_setting(f);
+                    return;
+                }
+                patch(ProjectPatch { name: Some(name), ..ProjectPatch::default() })
+            }
+            SettingField::Goal => patch(ProjectPatch { goal: Some(self.goal_edit.text.trim().to_owned()), ..ProjectPatch::default() }),
+            SettingField::Instructions => {
+                if self.instr_edit.text.chars().count() > INSTRUCTIONS_LIMIT {
+                    return;
+                }
+                Command::SaveInstructions { slug: slug.clone(), text: self.instr_edit.text.clone() }
+            }
+            SettingField::Setup => {
+                let mut repos = p.repos.clone();
+                let Some(first) = repos.first_mut() else { return };
+                first.setup_cmd = self.setup_edit.text.trim().to_owned();
+                patch(ProjectPatch { repos: Some(repos), ..ProjectPatch::default() })
+            }
+            SettingField::Env => {
+                let env: std::collections::BTreeMap<String, String> = self.env_edit.text.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect();
+                // The field shows what was stored: one KEY=VALUE per line.
+                self.env_edit = TextEdit::new(env_text(&env));
+                patch(ProjectPatch { env: Some(env), ..ProjectPatch::default() })
+            }
+            SettingField::Memory => {
+                let Some(file) = self.memory_file.clone() else { return };
+                self.memory_dirty = false;
+                Command::SaveMemoryFile { slug: slug.clone(), file, text: self.memory_edit.text.clone() }
+            }
+        };
+        self.send(cmd);
+        self.mark_saved(f.key());
+    }
+
+    /// Escape in a settings text field: put back the last saved value. False when there was
+    /// nothing to put back (Escape then does what it does elsewhere: leaves the page).
+    pub fn restore_setting(&mut self, f: SettingField) -> bool {
+        if !self.setting_dirty(f) {
+            return false;
+        }
+        let Some(saved) = self.saved_setting(f) else { return false };
+        *self.setting_edit(f) = TextEdit::new(saved);
+        if f == SettingField::Memory {
+            self.memory_dirty = false;
+        }
+        true
+    }
+
+    /// Leaving the Settings page commits every field still being edited (a field removed from
+    /// the view while focused gets no blur).
+    pub fn leave_settings(&mut self) {
+        for f in SettingField::ALL {
+            self.commit_setting(f);
+        }
+        self.screen = Screen::Main;
+    }
+
     /// Load the settings drafts from the current project (once per visit).
     pub fn load_settings_drafts(&mut self) {
         let Some(p) = self.project().cloned() else { return };
@@ -642,7 +772,7 @@ impl UiState {
         self.instr_edit = TextEdit::new(instructions);
         self.name_edit = TextEdit::new(p.name.clone());
         self.goal_edit = TextEdit::new(p.goal.clone());
-        self.env_edit = TextEdit::new(p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"));
+        self.env_edit = TextEdit::new(env_text(&p.env));
         self.setup_edit = TextEdit::new(p.repos.first().map(|r| r.setup_cmd.clone()).unwrap_or_default());
         self.instr_loaded_for = Some(p.slug);
     }
@@ -815,7 +945,8 @@ impl UiState {
             }
             UiEvent::Instructions { slug, text } => {
                 self.views.entry(slug.clone()).or_default().instructions = text.clone();
-                if self.current.as_deref() == Some(slug.as_str()) && self.instr_loaded_for.is_some() {
+                // The echo of a save leaves the field (and its caret) alone.
+                if self.current.as_deref() == Some(slug.as_str()) && self.instr_loaded_for.is_some() && self.instr_edit.text != text {
                     self.instr_edit = TextEdit::new(text);
                 }
             }
@@ -868,4 +999,39 @@ impl UiState {
         }
         true
     }
+}
+
+/// How long the "Saved" mark stays beside a setting, in seconds.
+pub const SAVED_MARK_SECS: f64 = 2.0;
+
+/// The Settings text fields that save on blur and on Enter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingField {
+    Name,
+    Goal,
+    Instructions,
+    Setup,
+    Env,
+    Memory,
+}
+
+impl SettingField {
+    pub const ALL: [SettingField; 6] = [SettingField::Name, SettingField::Goal, SettingField::Instructions, SettingField::Setup, SettingField::Env, SettingField::Memory];
+
+    /// The field's element key; its "Saved" mark is `settings-saved:<key>`.
+    pub fn key(self) -> &'static str {
+        match self {
+            SettingField::Name => "settings-name",
+            SettingField::Goal => "settings-goal",
+            SettingField::Instructions => "settings-instructions-input",
+            SettingField::Setup => "settings-setup",
+            SettingField::Env => "settings-env",
+            SettingField::Memory => "settings-memory-input",
+        }
+    }
+}
+
+/// Environment variables as the field shows them: one KEY=VALUE per line.
+pub fn env_text(env: &std::collections::BTreeMap<String, String>) -> String {
+    env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")
 }

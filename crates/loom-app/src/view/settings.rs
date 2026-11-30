@@ -1,6 +1,6 @@
 //! Project settings: General / Memory / Environment / Usage / Advanced, as a full-window page.
 
-use crate::state::{Confirm, SETTINGS_TABS, Screen, SettingsTab, UiState};
+use crate::state::{Confirm, SETTINGS_TABS, Screen, SettingField, SettingsTab, UiState};
 use crate::theme;
 use crate::trunc;
 use loom_core::hub::{Command, ProjectPatch};
@@ -8,7 +8,7 @@ use loom_core::model::*;
 use loom_core::usage;
 use rune::{Cx, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, spacer, text};
 use rune_kit::shell::Page;
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Progress, SegmentedControl, Select, Switch, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Select, Switch, TextArea, TextInput};
 
 const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -18,6 +18,65 @@ fn patch(s: &mut UiState, patch: ProjectPatch) {
     if let Some(slug) = s.current.clone() {
         s.send(Command::UpdateProject { slug, patch });
     }
+}
+
+/// A picker or switch applies at once: send it and say "Saved" beside it.
+fn apply(s: &mut UiState, key: &str, p: ProjectPatch) {
+    patch(s, p);
+    s.mark_saved(key);
+}
+
+/// The brief "Saved" beside a setting that was just applied, when it is showing.
+fn saved_mark(s: &UiState, k: &Kit, key: &str) -> Option<El> {
+    s.saved_shown(key).then(|| theme::motion::appear(text("Saved").key(format!("settings-saved:{key}")).font(k.ty.text_xsmall_medium).color(k.c.success.icon).nowrap(), theme::motion::CARD))
+}
+
+/// A control with its "Saved" mark in front of it.
+fn with_saved(s: &UiState, k: &Kit, key: &str, control: El) -> El {
+    row().gap(8.0).center_y().children(saved_mark(s, k, key)).child(control)
+}
+
+/// A labelled text field: the label (with "Saved" at its end once the field commits), what the
+/// setting decides, then the field. Named by its label for screen readers, as the kit's Field is.
+fn field(s: &UiState, k: &Kit, label: &str, desc: &str, key: &str, control: El) -> El {
+    let head = row().w_full().min_h(16.0).gap(8.0).center_y().child(text(label.to_owned()).font(rune::TextStyle { line_height: 16.0, ..k.ty.ui_medium }).color(k.c.text_base)).child(spacer()).children(saved_mark(s, k, key)).a11y_hidden();
+    let mut c = col().role("group").label(label.to_owned()).gap(8.0).w_full().child(head);
+    if !desc.is_empty() {
+        c = c.description(desc.to_owned()).child(text(desc.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().a11y_hidden());
+    }
+    c.child(control)
+}
+
+/// Escape in a settings field puts back the saved value (and stays on the page); with nothing
+/// to put back it falls through to the page's own Escape (Back).
+fn escape_restores(f: SettingField) -> impl Fn(&mut UiState, &rune::KeyEvent, &mut Tx) -> bool + 'static {
+    move |s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| matches!(ev.key, rune::Key::Escape) && s.restore_setting(f)
+}
+
+/// The text input of a one-line setting: commits on blur and on Enter.
+fn line_input(current: &TextEdit, k: &Kit, f: SettingField, label: &str, placeholder: &str, edit: fn(&mut UiState) -> &mut TextEdit) -> El {
+    TextInput::new(current)
+        .label(label.to_owned())
+        .placeholder(placeholder.to_owned())
+        .width(None)
+        .on_edit(edit)
+        .on_submit(move |s: &mut UiState, _: &mut Tx| s.commit_setting(f))
+        .on_blur(move |s: &mut UiState, _: &mut Tx| s.commit_setting(f))
+        .on_key(escape_restores(f))
+        .build(k)
+        .key(f.key())
+}
+
+/// The text area of a multi-line setting: commits on blur and on Cmd+Enter.
+fn area_input(edit: &TextEdit, f: SettingField, label: &str, rows: usize, on_edit: fn(&mut UiState) -> &mut TextEdit) -> TextArea {
+    TextArea::new(edit)
+        .label(label.to_owned())
+        .width(None)
+        .rows(rows)
+        .on_edit(on_edit)
+        .on_submit(move |s: &mut UiState, _: &mut Tx| s.commit_setting(f))
+        .on_blur(move |s: &mut UiState, _: &mut Tx| s.commit_setting(f))
+        .on_key(escape_restores(f))
 }
 
 pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -34,7 +93,7 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> 
         SettingsTab::Advanced => advanced(s, k, p),
     };
     let body = col().key("settings").w_full().h_full().min_h(0.0).child(row().w_full().justify_center().py(12.0).child(tabs)).child(k.scroll_bar(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(col().w_full().items_center().px(24.0).pb(32.0).child(col().w_full().max_w(680.0).gap(18.0).child(content)))));
-    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.screen = Screen::Main).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-back");
+    let back = Button::new("Back").variant(ButtonVariant::Ghost).icon(&theme::BACK).on_press(|s: &mut UiState| s.leave_settings()).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-back");
     Page::new(body).title(format!("{} · Settings", p.name)).leading(back).titlebar_inset(cx.titlebar_inset()).frame_inset(8.0).toolbar_in_panel().build(k)
 }
 
@@ -73,38 +132,25 @@ fn select(s: &UiState, k: &Kit, layer: &mut Vec<El>, key: &'static str, options:
 }
 
 fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
-    let dirty_meta = s.name_edit.text.trim() != p.name || s.goal_edit.text.trim() != p.goal.trim();
-    let name = Field::new().label("Name").control(TextInput::new(&s.name_edit).label("Project name").width(None).on_edit(|s: &mut UiState| &mut s.name_edit).build(k).key("settings-name")).build(k);
-    let goal = Field::new().label("Goal").control(TextArea::new(&s.goal_edit).label("Project goal").width(None).rows(2).on_edit(|s: &mut UiState| &mut s.goal_edit).build(k).key("settings-goal")).build(k);
-    let save_meta = row().w_full().justify_end().child(
-        Button::new("Save")
-            .variant(ButtonVariant::Contrast)
-            .control_size(ControlSize::Small)
-            .disabled(!dirty_meta || s.name_edit.text.trim().is_empty())
-            .on_press(|s: &mut UiState| {
-                let (name, goal) = (s.name_edit.text.trim().to_owned(), s.goal_edit.text.trim().to_owned());
-                patch(s, ProjectPatch { name: Some(name), goal: Some(goal), ..ProjectPatch::default() });
-            })
-            .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-            .key("settings-meta-save"),
-    );
+    let name = field(s, k, "Name", "", SettingField::Name.key(), line_input(&s.name_edit, k, SettingField::Name, "Project name", "", |s| &mut s.name_edit));
+    let goal = field(s, k, "Goal", "What this project is for. The coordinator and every new thread read it.", SettingField::Goal.key(), area_input(&s.goal_edit, SettingField::Goal, "Project goal", 2, |s| &mut s.goal_edit).build(k).key(SettingField::Goal.key()));
 
     let (cm, ce) = (p.coordinator.clone(), p.coordinator.clone());
-    let coord_model = select(s, k, layer, "settings-coord-model", &MODELS, &p.coordinator.model, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { model: v.to_owned(), ..cm.clone() }), ..ProjectPatch::default() }));
-    let coord_effort = select(s, k, layer, "settings-coord-effort", &EFFORTS, &p.coordinator.effort, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { effort: v.to_owned(), ..ce.clone() }), ..ProjectPatch::default() }));
+    let coord_model = select(s, k, layer, "settings-coord-model", &MODELS, &p.coordinator.model, move |s, v| apply(s, "settings-coord-model", ProjectPatch { coordinator: Some(AgentChoice { model: v.to_owned(), ..cm.clone() }), ..ProjectPatch::default() }));
+    let coord_effort = select(s, k, layer, "settings-coord-effort", &EFFORTS, &p.coordinator.effort, move |s, v| apply(s, "settings-coord-effort", ProjectPatch { coordinator: Some(AgentChoice { effort: v.to_owned(), ..ce.clone() }), ..ProjectPatch::default() }));
     let cp = p.coordinator.clone();
     let usable: Vec<&str> = s.probes.iter().filter(|x| x.usable()).map(|x| x.provider.as_str()).collect();
     let coord_provider_opts: Vec<&str> = if usable.is_empty() { vec!["claude"] } else { usable };
-    let coord_provider = select(s, k, layer, "settings-coord-provider", &coord_provider_opts, &p.coordinator.provider, move |s, v| patch(s, ProjectPatch { coordinator: Some(AgentChoice { provider: v.to_owned(), ..cp.clone() }), ..ProjectPatch::default() }));
+    let coord_provider = select(s, k, layer, "settings-coord-provider", &coord_provider_opts, &p.coordinator.provider, move |s, v| apply(s, "settings-coord-provider", ProjectPatch { coordinator: Some(AgentChoice { provider: v.to_owned(), ..cp.clone() }), ..ProjectPatch::default() }));
     let (tm, te, tp) = (p.threads.clone(), p.threads.clone(), p.threads.clone());
-    let thread_model = select(s, k, layer, "settings-thread-model", &MODELS, &p.threads.model, move |s, v| patch(s, ProjectPatch { threads: Some(AgentChoice { model: v.to_owned(), ..tm.clone() }), ..ProjectPatch::default() }));
-    let thread_effort = select(s, k, layer, "settings-thread-effort", &EFFORTS, &p.threads.effort, move |s, v| patch(s, ProjectPatch { threads: Some(AgentChoice { effort: v.to_owned(), ..te.clone() }), ..ProjectPatch::default() }));
+    let thread_model = select(s, k, layer, "settings-thread-model", &MODELS, &p.threads.model, move |s, v| apply(s, "settings-thread-model", ProjectPatch { threads: Some(AgentChoice { model: v.to_owned(), ..tm.clone() }), ..ProjectPatch::default() }));
+    let thread_effort = select(s, k, layer, "settings-thread-effort", &EFFORTS, &p.threads.effort, move |s, v| apply(s, "settings-thread-effort", ProjectPatch { threads: Some(AgentChoice { effort: v.to_owned(), ..te.clone() }), ..ProjectPatch::default() }));
     let providers: Vec<&str> = s.probes.iter().filter(|x| x.usable()).map(|x| x.provider.as_str()).collect();
     let provider_opts: Vec<&str> = if providers.is_empty() { vec!["claude"] } else { providers };
-    let thread_provider = select(s, k, layer, "settings-thread-provider", &provider_opts, &p.threads.provider, move |s, v| patch(s, ProjectPatch { threads: Some(AgentChoice { provider: v.to_owned(), ..tp.clone() }), ..ProjectPatch::default() }));
-    let perm = select(s, k, layer, "settings-permission-mode", &PERMISSION_MODES, &p.permission_mode, |s, v| patch(s, ProjectPatch { permission_mode: Some(v.to_owned()), ..ProjectPatch::default() }));
+    let thread_provider = select(s, k, layer, "settings-thread-provider", &provider_opts, &p.threads.provider, move |s, v| apply(s, "settings-thread-provider", ProjectPatch { threads: Some(AgentChoice { provider: v.to_owned(), ..tp.clone() }), ..ProjectPatch::default() }));
+    let perm = select(s, k, layer, "settings-permission-mode", &PERMISSION_MODES, &p.permission_mode, |s, v| apply(s, "settings-permission-mode", ProjectPatch { permission_mode: Some(v.to_owned()), ..ProjectPatch::default() }));
     let cap_now = p.parallel_cap().to_string();
-    let cap = select(s, k, layer, "settings-max-parallel", &["1", "2"], &cap_now, |s, v| patch(s, ProjectPatch { max_parallel_threads: v.parse().ok(), ..ProjectPatch::default() }));
+    let cap = select(s, k, layer, "settings-max-parallel", &["1", "2"], &cap_now, |s, v| apply(s, "settings-max-parallel", ProjectPatch { max_parallel_threads: v.parse().ok(), ..ProjectPatch::default() }));
     let notify_now = match p.notifications {
         NotifyMode::Default => "when needed",
         NotifyMode::EveryTurn => "every turn",
@@ -116,76 +162,46 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
             "off" => NotifyMode::Off,
             _ => NotifyMode::Default,
         };
-        patch(s, ProjectPatch { notifications: Some(mode), ..ProjectPatch::default() })
+        apply(s, "settings-notifications", ProjectPatch { notifications: Some(mode), ..ProjectPatch::default() })
     });
     let (go, auto) = (p.require_go_ahead, p.auto_continue_on_limit);
+    let go_switch = Switch::new(go).label("Ask before starting threads").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-go-ahead", ProjectPatch { require_go_ahead: Some(!go), ..ProjectPatch::default() })).build(k).key("settings-go-ahead");
+    let auto_switch = Switch::new(auto).label("Continue when limits reset").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-auto-continue", ProjectPatch { auto_continue_on_limit: Some(!auto), ..ProjectPatch::default() })).build(k).key("settings-auto-continue");
 
-    // Instructions: a hard 16,000-character limit; Save is blocked past it.
-    let saved = s.view().map(|v| v.instructions.as_str()).unwrap_or("");
+    // Instructions: a hard 16,000-character limit; past it nothing is saved.
     let count = s.instr_edit.text.chars().count();
     let over = count > INSTRUCTIONS_LIMIT;
-    let dirty = s.instr_edit.text != saved;
     let counter = text(format!("{count} / {INSTRUCTIONS_LIMIT}")).key("settings-instructions-count").font(k.ty.text_xsmall).color(if over { k.c.danger.icon } else { k.c.text_faint });
-    let instructions = col().w_full().gap(8.0).child(TextArea::new(&s.instr_edit).label("Project instructions").placeholder("Standing instructions sent to the coordinator and to every new thread.").width(None).rows(8).max_height(320.0).scroll_bar(true).invalid(over).on_edit(|s: &mut UiState| &mut s.instr_edit).build(k).key("settings-instructions-input")).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(counter)
-            .children(over.then(|| text("Too long to save").key("settings-instructions-over").font(k.ty.text_xsmall).color(k.c.danger.icon)))
-            .child(spacer())
-            .child(
-                Button::new("Discard")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .disabled(!dirty)
-                    .on_press(|s: &mut UiState| {
-                        let saved = s.view().map(|v| v.instructions.clone()).unwrap_or_default();
-                        s.instr_edit = TextEdit::new(saved);
-                    })
-                    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-                    .key("settings-instructions-discard"),
-            )
-            .child(
-                Button::new("Save changes")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Small)
-                    .disabled(!dirty || over)
-                    .on_press(|s: &mut UiState| {
-                        if let Some(slug) = s.current.clone() {
-                            s.send(Command::SaveInstructions { slug, text: s.instr_edit.text.clone() });
-                        }
-                    })
-                    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-                    .key("settings-instructions-save"),
-            ),
-    );
+    let instructions = col()
+        .w_full()
+        .gap(8.0)
+        .child(area_input(&s.instr_edit, SettingField::Instructions, "Project instructions", 8, |s| &mut s.instr_edit).placeholder("Standing instructions sent to the coordinator and to every new thread.").max_height(320.0).scroll_bar(true).invalid(over).build(k).key(SettingField::Instructions.key()))
+        .child(row().w_full().gap(8.0).center_y().child(counter).children(over.then(|| text("Too long to save: shorten it to 16,000 characters").key("settings-instructions-over").font(k.ty.text_xsmall).color(k.c.danger.icon))));
 
+    let sv = |key: &str, control: El| with_saved(s, k, key, control);
     col()
         .key("settings-general")
         .w_full()
         .gap(10.0)
-        .child(section(k, "Project", ""))
+        .child(section(k, "Project", "Changes are saved as you make them."))
         .child(name)
         .child(goal)
-        .child(save_meta)
-        .child(Field::new().label("Icon").control(crate::icons::picker(k, p)).build(k))
-        .child(section(k, "Coordinator", "The project conversation. It routes work and answers quick questions; it never edits files."))
-        .child(setting(k, "Provider", "claude returns a structured reply; pi replies with a JSON block Loom parses.", coord_provider))
-        .child(setting(k, "Model", "", coord_model))
-        .child(setting(k, "Effort", "Low keeps routing fast and cheap.", coord_effort))
-        .child(section(k, "Threads", "Defaults for new threads. A running thread picks up changes the next time its process starts."))
-        .child(setting(k, "Provider", "Which signed-in CLI runs threads. pi threads run unattended: pi has no permission prompts.", thread_provider))
-        .child(setting(k, "Model", "", thread_model))
-        .child(setting(k, "Effort", "", thread_effort))
-        .child(setting(k, "Permission mode", "auto: the CLI's own classifier decides and rarely asks. acceptEdits or manual: commands and writes ask you, in the thread.", perm))
-        .child(setting(k, "Threads running at once", "Enforced by Loom. The ceiling is 2; a running fan-out's attempts may use up to 4.", cap))
-        .child(setting(k, "Ask before starting threads", "Claude proposes threads and waits for your go-ahead.", Switch::new(go).label("Ask before starting threads").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { require_go_ahead: Some(!go), ..ProjectPatch::default() })).build(k).key("settings-go-ahead")))
-        .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit continues at the reported reset time.", Switch::new(auto).label("Continue when limits reset").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { auto_continue_on_limit: Some(!auto), ..ProjectPatch::default() })).build(k).key("settings-auto-continue")))
-        .child(setting(k, "Notifications", "Claude posted, a thread hit an error, needs input or is parked on a usage limit.", notify))
+        .child(field(s, k, "Icon", "How this project looks in the sidebar and the Overview.", "settings-icon", crate::icons::picker(k, p)))
+        .child(section(k, "Coordinator", "The conversation you talk to. It decides which thread takes each piece of work and answers quick questions; it never edits files."))
+        .child(setting(k, "Provider", "Which of your signed-in CLIs runs the conversation. Its usage counts against that CLI's plan; either one routes work the same way.", sv("settings-coord-provider", coord_provider)))
+        .child(setting(k, "Model", "The model the conversation runs on.", sv("settings-coord-model", coord_model)))
+        .child(setting(k, "Effort", "How long it thinks before answering. Low keeps replies quick and cheap.", sv("settings-coord-effort", coord_effort)))
+        .child(section(k, "Threads", "What new threads start with. A running thread picks up a change the next time it starts."))
+        .child(setting(k, "Provider", "Which of your signed-in CLIs does the work. pi threads never stop to ask permission.", sv("settings-thread-provider", thread_provider)))
+        .child(setting(k, "Model", "The model new threads run on.", sv("settings-thread-model", thread_model)))
+        .child(setting(k, "Effort", "How long a thread thinks before it acts. Higher is slower and more thorough.", sv("settings-thread-effort", thread_effort)))
+        .child(setting(k, "Permission mode", "When a thread stops to ask you. auto: rarely; the CLI judges what is safe. acceptEdits: edits go ahead, commands ask. manual: edits and commands both ask. You answer in the thread.", sv("settings-permission-mode", perm)))
+        .child(setting(k, "Threads running at once", "How many threads work at the same time; the rest wait their turn. At most 2, or 4 for a fan-out's attempts.", sv("settings-max-parallel", cap)))
+        .child(setting(k, "Ask before starting threads", "The coordinator proposes threads and starts nothing until you say go.", sv("settings-go-ahead", go_switch)))
+        .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit carries on by itself when the limit resets. Off: you resume it.", sv("settings-auto-continue", auto_switch)))
+        .child(setting(k, "Notifications", "When Loom tells you something happened: when needed (a reply, an error, a question, a usage limit), after every turn, or never.", sv("settings-notifications", notify)))
         .child(test_notification(s, k))
-        .child(section(k, "Instructions", "Sent to the coordinator and to every new thread."))
-        .child(instructions)
+        .child(field(s, k, "Instructions", "Standing instructions you give the coordinator and every new thread. Cmd+Enter or leaving the field saves them.", SettingField::Instructions.key(), instructions))
         .child(text("Projects, threads and memory stay on this Mac. Prompts and project text are sent to the model provider through your own signed-in CLI; Loom holds no credentials.").key("settings-disclosure").font(k.ty.text_xsmall).color(k.c.text_faint).wrap())
 }
 
@@ -214,7 +230,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
     let Some(v) = s.view() else { return col() };
     let slug = p.slug.clone();
     let on = p.memory_enabled;
-    let toggle = setting(k, "Project memory", "Claude saves decisions, requirements and pitfalls as it works, and every new thread starts with them. Off: nothing is read or captured.", Switch::new(on).label("Project memory").hide_label().on_toggle(move |s: &mut UiState| patch(s, ProjectPatch { memory_enabled: Some(!on), ..ProjectPatch::default() })).build(k).key("settings-memory-enabled"));
+    let toggle = setting(k, "Project memory", "Claude saves decisions, requirements and pitfalls as it works, and every new thread starts with them. Off: nothing is read or captured.", with_saved(s, k, "settings-memory-enabled", Switch::new(on).label("Project memory").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-memory-enabled", ProjectPatch { memory_enabled: Some(!on), ..ProjectPatch::default() })).build(k).key("settings-memory-enabled")));
     let sl = slug.clone();
     let undo = Button::new(format!("Undo last change{}", if v.memory_history > 0 { format!(" ({})", v.memory_history) } else { String::new() })).variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(v.memory_history == 0).on_press(move |s: &mut UiState| s.send(Command::UndoMemory { slug: sl.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-memory-undo");
 
@@ -226,6 +242,7 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
         files = files.child(
             k.interactive(row().w_full().px(10.0).py(7.0).gap(8.0).center_y().radius(k.radius.md).fill(if selected { k.c.layer_02 } else { rune::Color::TRANSPARENT }).role("button").label(format!("Open {name}")).focusable(true).child(rune::icon(&rune_kit::glyphs::FILE_TEXT, 16.0).color(k.c.icon_muted)).child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).grow(1.0).shrink()).child(theme::faint(k, loom_core::words::plural_with(entries, "entry", "entries"))))
                 .on_press(move |s: &mut UiState| {
+                    s.commit_setting(SettingField::Memory);
                     s.memory_file = Some(n.clone());
                     s.memory_edit = TextEdit::new(b.clone());
                     s.memory_dirty = false;
@@ -239,44 +256,31 @@ fn memory(s: &UiState, k: &Kit, p: &Project) -> El {
 
     let mut out = col().key("settings-memory").w_full().gap(10.0).child(section(k, "Memory", "")).child(toggle).child(row().w_full().gap(12.0).items_end().child(col().grow(1.0).shrink().child(section(k, "Auto memory", "Files Claude keeps for this project. You can read, edit and delete them."))).child(undo)).child(files);
     if let Some(file) = &s.memory_file {
-        let (a, b) = (slug.clone(), slug.clone());
-        let (fa, fb) = (file.clone(), file.clone());
+        let a = slug.clone();
+        let fa = file.clone();
         out = out.child(
             col()
                 .key("settings-memory-editor")
                 .w_full()
                 .gap(8.0)
                 .child(text(file.clone()).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(TextArea::new(&s.memory_edit).label(format!("Edit {file}")).width(None).rows(10).max_height(360.0).scroll_bar(true).on_edit(|s: &mut UiState| &mut s.memory_edit).on_change(|s: &mut UiState, _: &mut Tx| s.memory_dirty = true).build(k).key("settings-memory-input"))
+                .child(row().w_full().gap(8.0).center_y().child(spacer()).children(saved_mark(s, k, SettingField::Memory.key())))
+                .child(area_input(&s.memory_edit, SettingField::Memory, &format!("Edit {file}"), 10, |s| &mut s.memory_edit).max_height(360.0).scroll_bar(true).on_change(|s: &mut UiState, _: &mut Tx| s.memory_dirty = true).build(k).key(SettingField::Memory.key()))
+                .child(theme::faint(k, "Saved when you leave the field or press Cmd+Enter. Escape puts back the saved text.").wrap())
                 .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(
-                            Button::new("Delete file")
-                                .variant(ButtonVariant::Ghost)
-                                .control_size(ControlSize::Small)
-                                .on_press(move |s: &mut UiState| {
-                                    s.send(Command::DeleteMemoryFile { slug: a.clone(), file: fa.clone() });
-                                    s.memory_file = None;
-                                    s.memory_dirty = false;
-                                })
-                                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-                                .key("settings-memory-delete"),
-                        )
-                        .child(spacer())
-                        .child(
-                            Button::new("Save")
-                                .variant(ButtonVariant::Contrast)
-                                .control_size(ControlSize::Small)
-                                .disabled(!s.memory_dirty)
-                                .on_press(move |s: &mut UiState| {
-                                    s.send(Command::SaveMemoryFile { slug: b.clone(), file: fb.clone(), text: s.memory_edit.text.clone() });
-                                    s.memory_dirty = false;
-                                })
-                                .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-                                .key("settings-memory-save"),
-                        ),
+                    row().w_full().gap(8.0).child(
+                        Button::new("Delete file")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut UiState| {
+                                s.send(Command::DeleteMemoryFile { slug: a.clone(), file: fa.clone() });
+                                s.memory_file = None;
+                                s.memory_dirty = false;
+                            })
+                            .build(k)
+                            .press_scale(crate::theme::motion::PRESS_SCALE)
+                            .key("settings-memory-delete"),
+                    ),
                 ),
         );
     }
@@ -301,13 +305,13 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
                         let said = format!("{} · base {}", trunc::display_path(&r.path, &[], &trunc::home(s.fixture)), if r.base.is_empty() { "(current branch)" } else { &r.base });
                         trunc::middle(theme::faint(k, said.clone()), format!("{} · base {}", r.path, if r.base.is_empty() { "(current branch)" } else { &r.base }))
                     }).children((!on).then(|| text("No worktree: threads edit this folder directly and can collide with each other and with you.").font(k.ty.text_xsmall).color(k.c.warning.icon).wrap())))
-                    .child(Switch::new(on).label("Use worktree").on_toggle(move |s: &mut UiState| {
+                    .child(with_saved(s, k, &format!("settings-repo-worktree:{}", r.name), Switch::new(on).label("Use worktree").on_toggle(move |s: &mut UiState| {
                         let mut repos = all_a.clone();
                         repos[i].use_worktree = !on;
-                        patch(s, ProjectPatch { repos: Some(repos), ..ProjectPatch::default() });
+                        apply(s, &format!("settings-repo-worktree:{}", all_a[i].name), ProjectPatch { repos: Some(repos), ..ProjectPatch::default() });
                     })
                     .build(k)
-                    .key(format!("settings-repo-worktree:{}", r.name)))
+                    .key(format!("settings-repo-worktree:{}", r.name))))
                     .child(Button::new("Remove").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| {
                         let mut repos = all_b.clone();
                         repos.remove(i);
@@ -340,33 +344,15 @@ fn environment(s: &UiState, k: &Kit, p: &Project) -> El {
     .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("settings-repo-add");
 
-    let saved_env = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
-    let saved_setup = p.repos.first().map(|r| r.setup_cmd.clone()).unwrap_or_default();
-    let dirty = s.env_edit.text.trim() != saved_env.trim() || s.setup_edit.text.trim() != saved_setup.trim();
-    let repos_now = p.repos.clone();
-    let save = Button::new("Save environment").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!dirty).on_press(move |s: &mut UiState| {
-        let env = s.env_edit.text.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect();
-        let mut repos = repos_now.clone();
-        if let Some(r) = repos.first_mut() {
-            r.setup_cmd = s.setup_edit.text.trim().to_owned();
-        }
-        patch(s, ProjectPatch { env: Some(env), repos: Some(repos), ..ProjectPatch::default() });
-    })
-    .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
-    .key("settings-env-save");
-
     col()
         .key("settings-environment")
         .w_full()
         .gap(10.0)
-        .child(section(k, "Repositories", "Local git checkouts. Each code thread gets its own worktree and branch; Loom never fetches or pushes."))
+        .child(section(k, "Repositories", "The local git checkouts threads work in. Each code thread gets its own worktree and branch; Loom never fetches or pushes."))
         .child(repos)
         .child(row().child(add))
-        .child(section(k, "Setup command", "Runs in each new worktree of the first repository before the thread starts (for example: npm ci)."))
-        .child(TextInput::new(&s.setup_edit).label("Setup command").placeholder("npm ci").width(None).on_edit(|s: &mut UiState| &mut s.setup_edit).build(k).key("settings-setup"))
-        .child(section(k, "Environment variables", "One KEY=VALUE per line, passed to every thread. Not for secrets: this is stored as plain text. Everything else is inherited from your shell."))
-        .child(TextArea::new(&s.env_edit).label("Environment variables").placeholder("TZ=UTC").width(None).rows(4).on_edit(|s: &mut UiState| &mut s.env_edit).build(k).key("settings-env"))
-        .child(row().w_full().justify_end().child(save))
+        .child(field(s, k, "Setup command", "What to run in each new worktree of the first repository before its thread starts (for example: npm ci).", SettingField::Setup.key(), line_input(&s.setup_edit, k, SettingField::Setup, "Setup command", "npm ci", |s| &mut s.setup_edit)))
+        .child(field(s, k, "Environment variables", "One KEY=VALUE per line, given to every thread; everything else comes from your shell. Stored as plain text, so not for secrets. Cmd+Enter or leaving the field saves them.", SettingField::Env.key(), area_input(&s.env_edit, SettingField::Env, "Environment variables", 4, |s| &mut s.env_edit).placeholder("TZ=UTC").build(k).key(SettingField::Env.key())))
 }
 
 fn usage_tab(s: &UiState, k: &Kit) -> El {
@@ -408,7 +394,7 @@ fn usage_tab(s: &UiState, k: &Kit) -> El {
         let pct = value.map(|v| if v > 1.0 { v / 100.0 } else { v }.clamp(0.0, 1.0));
         setting(k, label, &pct.map(|p| format!("{:.0}% used", p * 100.0)).unwrap_or_else(|| "Not reported yet".into()), col().w(180.0).child(Progress::new(Some(pct.unwrap_or(0.0))).build(k))).key(key.to_owned())
     };
-    let mut out = col().key("settings-usage").w_full().gap(10.0).child(section(k, "Usage", "Tokens by thread and by the conversation. Idle threads cost nothing: their processes are closed.")).child(table).child(text("* API-equivalent cost reported by the CLI, as per-turn deltas. A subscription is not billed this amount.").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
+    let mut out = col().key("settings-usage").w_full().gap(10.0).child(section(k, "Usage", "Tokens by thread and by the conversation. A thread costs nothing while it is not working: its process is closed.")).child(table).child(text("* API-equivalent cost reported by the CLI, as per-turn deltas. A subscription is not billed this amount.").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
     out = out.child(section(k, "Plan limits", "As last reported by the CLI.")).child(meter("Five-hour window", v.meters.five_hour, "settings-usage-5h")).child(meter("Seven-day window", v.meters.seven_day, "settings-usage-7d"));
     if let Some(t) = v.meters.resets_at {
         out = out.child(theme::faint(k, format!("Status {} · resets {}", v.meters.status, loom_core::schedule::format_local(t))));

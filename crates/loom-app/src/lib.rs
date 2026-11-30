@@ -67,6 +67,10 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.cancel_comment();
         return true;
     }
+    if matches!(ev.key, rune::Key::Escape) && s.screen == Screen::Settings {
+        s.leave_settings();
+        return true;
+    }
     if matches!(ev.key, rune::Key::Escape) && s.screen != Screen::Main {
         s.screen = Screen::Main;
         return true;

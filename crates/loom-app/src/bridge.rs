@@ -107,6 +107,15 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     if let Some(next) = s.toasts.iter().map(|t| t.due).reduce(f64::min) {
         tx.wake_at(next);
     }
+    // A setting's "Saved" mark goes after a moment.
+    match s.settings_saved {
+        Some((_, due)) if due <= clock => {
+            s.settings_saved = None;
+            changed = true;
+        }
+        Some((_, due)) => tx.wake_at(due),
+        None => {}
+    }
     changed |= strip_tick(s, clock, clock - before_clock, tx);
     // Remember layout and the open project, at most once a second and never mid-drag.
     if !s.fixture && s.hub.is_some() && s.probed && clock - s.prefs_saved_at >= 1.0 && !s.sidebar.is_resizing() && !s.inspector.is_resizing() {
