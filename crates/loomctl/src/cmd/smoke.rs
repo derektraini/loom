@@ -621,6 +621,63 @@ fn r18(s: &mut S) -> Check {
     handoff_check(s, "pi")
 }
 
+/// Q2: a real fan-out of 2 on a trivial task. Both attempts fork from one pinned commit, both are
+/// listed with their data, one is picked and merged, the other is archived (worktree removed,
+/// branch kept) and reopens with its files.
+fn r19(s: &mut S) -> Check {
+    let pinned = git(&s.repo, &["rev-parse", "main"]);
+    let prompt = "Create a file named greeting.txt whose only line is a short friendly greeting of your choice. Commit it with git (git add greeting.txt && git commit -m greeting). Do not touch any other file. Then report.";
+    s.hub.send(Command::FanOut { slug: "smoke".into(), title: "Greeting".into(), prompt: prompt.into(), count: 2, repo: None, entry: None });
+    s.wait("the group", 30, |s| s.store.fanouts("smoke").first().is_some_and(|g| g.members.len() == 2))?;
+    let g = s.store.fanouts("smoke")[0].clone();
+    if g.base_oid != pinned {
+        return Err(format!("the group pinned {} but main is at {pinned}", g.base_oid));
+    }
+    let (a, b) = (g.members[0].clone(), g.members[1].clone());
+    s.wait("both attempts", 300, |s| s.settled(&a) && s.settled(&b))?;
+    let mut lines = Vec::new();
+    for tid in [&a, &b] {
+        let t = s.thread(tid).ok_or("no thread")?;
+        let first = git(Path::new(&t.cwd), &["rev-list", "--max-parents=0", "--reverse", "HEAD"]);
+        let forked = git(Path::new(&t.cwd), &["merge-base", "HEAD", &pinned]);
+        if t.base_oid.as_deref() != Some(pinned.as_str()) || forked != pinned || first.is_empty() {
+            return Err(format!("{tid} did not fork from the pinned commit (base {:?}, merge-base {forked})", t.base_oid));
+        }
+        lines.push(format!("{tid} {:?} +{} commit(s)", t.state, t.git.ahead));
+    }
+    // The compare data, as the hub computes it.
+    s.events.clear();
+    s.hub.send(Command::LoadCompare { slug: "smoke".into(), group: g.id.clone() });
+    s.wait("the compare data", 30, |s| s.events.iter().any(|e| matches!(e, UiEvent::Compare { .. })))?;
+    let cands = s.events.iter().rev().find_map(|e| if let UiEvent::Compare { candidates, .. } = e { Some(candidates.clone()) } else { None }).unwrap_or_default();
+    if cands.len() != 2 {
+        return Err(format!("expected 2 candidates, got {}", cands.len()));
+    }
+    let listed: Vec<String> = cands.iter().map(|c| format!("{}: +{} -{} {:?} {} {}", c.tid, c.additions, c.deletions, c.files, loom_core::fanout::elapsed_words(c.elapsed_secs), loom_core::fanout::cost_words(c.cost_usd))).collect();
+    let Some(winner) = cands.iter().find(|c| c.pick_block.is_none() && !c.dirty && c.files.iter().any(|f| f == "greeting.txt")).map(|c| c.tid.clone()) else {
+        return Err(format!("BLOCKED neither attempt committed greeting.txt cleanly, so there is nothing to pick: {}", listed.join("; ")));
+    };
+    let loser = if winner == a { b.clone() } else { a.clone() };
+    let loser_files: Vec<String> = cands.iter().find(|c| c.tid == loser).map(|c| c.files.clone()).unwrap_or_default();
+    s.hub.send(Command::PickWinner { slug: "smoke".into(), group: g.id.clone(), tid: winner.clone() });
+    s.wait("the pick", 60, |s| s.store.fanouts("smoke")[0].status == "picked" && s.thread(&loser).is_some_and(|t| t.archived))?;
+    if !s.repo.join("greeting.txt").exists() {
+        return Err("the winner's greeting.txt is not on main after the merge".into());
+    }
+    let lt = s.thread(&loser).ok_or("no loser")?;
+    let branch = lt.branch.clone().unwrap_or_default();
+    if Path::new(&lt.cwd).exists() || git(&s.repo, &["branch", "--list", &branch]).is_empty() {
+        return Err(format!("the loser was not archived as promised: worktree exists {}, branch kept {}", Path::new(&lt.cwd).exists(), !git(&s.repo, &["branch", "--list", &branch]).is_empty()));
+    }
+    s.hub.send(Command::ReopenThread { slug: "smoke".into(), tid: loser.clone() });
+    s.wait("the reopen", 30, |s| s.thread(&loser).is_some_and(|t| !t.archived))?;
+    let back: Vec<String> = loser_files.iter().filter(|f| Path::new(&lt.cwd).join(f).exists()).cloned().collect();
+    if back.len() != loser_files.len() {
+        return Err(format!("the reopened attempt is missing files: had {loser_files:?}, has {back:?}"));
+    }
+    Ok(format!("2 attempts from {}: {}; compared [{}]; picked {winner}, merged into main; {loser} archived (worktree removed, branch {branch} kept) and reopened with its files {loser_files:?}", &pinned[..7], lines.join(", "), listed.join("; ")))
+}
+
 pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let base = PathBuf::from(std::env::var("LOOM_BUILD_ROOT").unwrap_or_else(|_| "/Volumes/Mini-External/Development/Builds/loom".into())).join("scratch/smoke-real");
     let home = args.opt("--home")?.map(PathBuf::from);
@@ -659,7 +716,8 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         "r16" => r16(&mut s),
         "r17" => r17(&mut s),
         "r18" => r18(&mut s),
-        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16 r17 r18)"),
+        "r19" => r19(&mut s),
+        _ => anyhow::bail!("unknown check `{id}` (r2 r3 r4 r5 r6 r7 r8a r8b r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r19)"),
     };
     s.hub.shutdown();
     match result {

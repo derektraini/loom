@@ -707,11 +707,11 @@ fn fan_base(s: &mut UiState) {
     v.candidates.insert("f-001".into(), c);
     v.running = 2;
     v.activity.push(act("t-0008", "running pnpm vitest run src/cart", 268, 12));
-    let mut card = conv(8, "fanout_card", "Exact cart totals");
+    let mut card = conv(9, "fanout_card", "Exact cart totals");
     card.thread = Some("f-001".into());
     card.status = "active".into();
     card.items = (7..=9).map(|n| Suggestion { title: format!("Attempt {}", n - 6), started: Some(format!("t-{n:04}")), ..Suggestion::default() }).collect();
-    v.conv.push(conv(7, "user", "Try a few ways to make cart totals exact and let me pick."));
+    v.conv.push(conv(8, "user", "Try a few ways to make cart totals exact and let me pick."));
     v.conv.push(card);
     settle_field(s);
 }

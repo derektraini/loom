@@ -267,6 +267,26 @@ CHECKS = [
     ("Q1.real.R17", Q1, "U1", "REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone", "real", "r17"),
     ("Q1.real.R18", Q1, "U1", "REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone", "real", "r18"),
     # ---- Q1 same-thread provider handoff (U1): end ----
+    ("Q2.fan-out", Q2, "U2", "A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout", "test", "-p loom-core --test hub_phase3 a_fan_out_of_three_runs_distinct"),
+    ("Q2.pinned-base", Q2, "U2", "Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared", "test", "-p loom-core --test hub_phase3 a_fan_out_of_three_runs_distinct"),
+    ("Q2.ceiling", Q2, "U2", "Ceiling, counted at every step: members of an active group may run while fewer than 4 run; a non-member queued during the fan-out waits until fewer than 2 run; after the group ends the ceiling is 2 again for its former members too", "test", "-p loom-core --test hub_phase3 the_ceiling_is_four_only_for_members"),
+    ("Q2.ceiling-two-projects", Q2, "U2", "Two projects' active fan-outs share one ceiling of 4: exceptions never stack past 4", "test", "-p loom-core --test hub_phase3 two_projects_cannot_stack"),
+    ("Q2.ceiling-unit", Q2, "U2", "The ceiling rule as a pure function: 2 for everyone, 4 only for members of an active group, never more", "test", "-p loom-core --lib fanout"),
+    ("Q2.compare", Q2, "U2", "Compare data per candidate (diff stat, files, final summary, elapsed time in turns, cost from its usage rows, state) matches what each candidate actually did", "test", "-p loom-core --test hub_phase3 a_fan_out_of_three_runs_distinct"),
+    ("Q2.refusals", Q2, "U2", "A fan-out is refused in words for a count outside 2..4, a project without a repository, a repository with worktrees off, and while another group is active in the project", "test", "-p loom-core --test hub_phase3 a_fan_out_is_refused_in_words"),
+    ("Q2.pick", Q2, "U2", "Picking a winner merges exactly that candidate through the guarded merge (Hub::merge), and only then archives the others", "test", "-p loom-core --test hub_phase3 picking_a_winner_merges_exactly_it"),
+    ("Q2.archive-lossless", Q2, "U2", "Archived candidates keep branch, transcript, checkpoints (an archive checkpoint with its own ref) and comments, lose their worktree, refuse messages and merges in words, and reopen as normal threads with exactly their files, uncommitted and untracked included", "test", "-p loom-core --test hub_phase3 picking_a_winner_merges_exactly_it"),
+    ("Q2.blocked", Q2, "U2", "A pick the guarded merge refuses (uncommitted winner), blocks (dirty main checkout) or that conflicts archives nothing, leaves the group active and says why", "test", "-p loom-core --test hub_phase3 a_refused_blocked_or_conflicting_pick"),
+    ("Q2.recovery", Q2, "U2", "A quit mid fan-out leaves the group whole and active (the exception still holds); a quit between merge and archive, or mid-archive, is finished at the next launch; a reopened loser is never archived again", "test", "-p loom-core --test hub_phase3 a_quit_mid_fan_out"),
+    ("Q2.suggest", Q2, "U2", "The coordinator's suggest_fanout only produces a card (count brought into 2..4, unknown repository refused); starting it is the ordinary FanOut and marks the card", "test", "-p loom-core --test hub_phase3 the_coordinator_can_only_suggest_a_fan_out"),
+    ("Q2.ui-flow", Q2, "U2", "UI: the Fan out dialog (prompt, 3 preselected, ceiling line, dirty-checkout line), the group in the Overview, the compare cards and their contents, a candidate's full diff with a comment on a line and Back to the comparison, picking a winner, an archived candidate and its Reopen", "test", "-p loom-app --test ui_phase3 fan_out_from_the_dialog"),
+    ("Q2.ui-suggestion", Q2, "U2", "UI: the coordinator's fan-out suggestion card with Fan out and Dismiss", "test", "-p loom-app --test ui_phase3 the_coordinators_fan_out_suggestion"),
+    ("Q2.scene.compare", Q2, "U2", "Scene: the compare view with three attempts in different states (finished, working, finished with uncommitted work)", "scene", "compare"),
+    ("Q2.scene.fanout-dialog", Q2, "U2", "Scene: the Fan out dialog with the ceiling and dirty-checkout lines", "scene", "fanout-dialog"),
+    ("Q2.scene.compare-picked", Q2, "U2", "Scene: a picked group: the winner merged, two attempts archived with Reopen", "scene", "compare-picked"),
+    ("Q2.scene.fanout-overview", Q2, "U2", "Scene: the fan-out in the Overview and its card in the conversation", "scene", "fanout-overview"),
+    ("Q2.scene.fanout-suggestion", Q2, "U2", "Scene: the coordinator's fan-out suggestion card", "scene", "fanout-suggestion"),
+    ("Q2.real.R19", Q2, "U2", "REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files", "real", "r19"),
     # ---- Q2 fan-out compare (U2): end ----
     # ---- Q3 session import (U3): end ----
     # ---- Q4 prompt library + merge-blocking todos (U4): end ----
@@ -309,6 +329,11 @@ SCENE_KEYS = {
     "handoff-unavailable": ["thread-handoff", "thread-handoff-reason", "thread-continue"],
     "handoff-suggestion": ["hsuggest:10", "hsuggest:10:continue", "hsuggest:10:dismiss"],
     # ---- Q1 scenes: end ----
+    "compare": ["compare", "compare-back", "compare-refresh", "compare-summary", "compare-close", "compare-card:t-0007", "compare-card:t-0007:stat", "compare-card:t-0007:files", "compare-card:t-0007:summary", "compare-card:t-0007:elapsed", "compare-card:t-0007:cost", "compare-card:t-0007:diff", "compare-card:t-0007:pick", "compare-card:t-0008", "compare-card:t-0009:merge-note"],
+    "fanout-dialog": ["fanout-prompt", "fanout-count", "fanout-ceiling", "fanout-dirty", "fanout-start", "fanout-cancel"],
+    "compare-picked": ["compare-card:t-0007:state", "compare-card:t-0008:reopen", "compare-card:t-0009:reopen", "compare-card:t-0009:note"],
+    "fanout-overview": ["overview-fanouts", "fanout:f-001", "fanout:f-001:compare", "fanout-card:f-001", "fanout-card:f-001:compare", "fanout-open"],
+    "fanout-suggestion": ["fsuggest:10", "fsuggest:10:start", "fsuggest:10:dismiss"],
     # ---- Q2 scenes: end ----
     # ---- Q3 scenes: end ----
     # ---- Q4 scenes: end ----

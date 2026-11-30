@@ -30,6 +30,7 @@ key list in `docs/design/PLAN-loom-fable.md` §2.7.
 | Dialogs | `confirm-cancel`, `confirm-delete`, `confirm-replace`, `confirm-worktrees`, `toast:<id>` |
 
 | Handoff (Q1) | `thread-menu-handoff` (Continue on the other provider), `thread-handoff` (on a parked thread, beside Resume now), `thread-handoff-reason`, `thread-trail` (provider trail in the header), `handoff:<n>` (the event in the transcript), `handoff:<n>:toggle` (Show packet), `handoff:<n>:packet`, `hsuggest:<n>`, `hsuggest:<n>:continue`, `hsuggest:<n>:dismiss`, `hsuggest:<n>:reason` |
+| Fan-out (Q2) | `fanout-open` (by the composer), `fanout-prompt`, `fanout-count`, `fanout-repo`, `fanout-ceiling`, `fanout-dirty`, `fanout-blocked`, `fanout-start`, `fanout-cancel`; Overview `overview-fanouts`, `fanout:<group>`, `fanout:<group>:compare`; conversation `fanout-card:<group>`, `fanout-card:<group>:compare`, `fsuggest:<n>`, `fsuggest:<n>:start`, `fsuggest:<n>:dismiss`, `fsuggest:<n>:reason`; compare page `compare`, `compare-back`, `compare-refresh`, `compare-summary`, `compare-prompt`, `compare-close`, `compare-cards`, `compare-card:<tid>` with `:state`, `:stat`, `:files`, `:summary`, `:elapsed`, `:cost`, `:merge-note`, `:note`, `:diff`, `:pick`, `:reopen`; archived thread `thread-archived`, `thread-archived-reopen` |
 
 <!-- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line -->
 
