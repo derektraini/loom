@@ -451,6 +451,9 @@ CHECKS = [
     ("R4.scene.checkpoints-details", R4, "V4", "Scene: a stopped revert with its Details open", "scene", "checkpoints-details"),
     ("R4.scene.picker-composer", R4, "V4", "Scene: the picker attached to the coordinator composer", "scene", "picker-composer"),
     ("R4.scene.picker-thread-composer", R4, "V4", "Scene: the picker attached to the thread composer", "scene", "picker-thread-composer"),
+    ("R4.windowed.composers", R4, "V4", "Windowed screenshots of both composers idle and mid-turn (labels on the send controls, no hint paragraph) are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r4-composers-idle.png -a -s evidence/phase4/windowed/r4-composers-midturn.png"),
+    ("R4.windowed.checkpoints", R4, "V4", "Windowed screenshots of the checkpoints tab (one Revert per checkpoint) and of its open menu are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r4-checkpoints.png -a -s evidence/phase4/windowed/r4-checkpoints-menu.png"),
+    ("R4.windowed.tooltip", R4, "V4", "Windowed screenshot showing a tooltip on an icon-only control, and one of the picker attached to its composer, are in evidence/phase4/windowed (recorded; not re-run here)", "cmd", "test -s evidence/phase4/windowed/r4-tooltip.png -a -s evidence/phase4/windowed/r4-prompt-picker.png"),
     # ---- R4 interaction rules (V4): end ----
     # ---- R5 language, settings, icons, light (V5): end ----
     # ---- R6 space and navigation (V6): end ----

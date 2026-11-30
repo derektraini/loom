@@ -188,6 +188,8 @@ pub(super) fn composer_idle(s: &mut UiState) {
 pub(super) fn composer_midturn(s: &mut UiState) {
     base(s);
     s.open_thread = Some("t-0002".into());
+    // The tool row carries the absolute path the CLI reports, inside this thread's worktree.
+    let cwd = s.thread("t-0002").map(|t| t.cwd.clone()).unwrap_or_default();
     let v = s.view_mut().unwrap();
     v.busy = true;
     v.conv.push(conv(8, "user", "Can you also check why the cart badge count lags behind?"));
@@ -197,7 +199,7 @@ pub(super) fn composer_midturn(s: &mut UiState) {
         vec![
             TranscriptItem { status: "sent".into(), ..item(1, "user", "Implement the Apple Pay button described in library/files/cart-spec.md behind the applePay flag.") },
             item(2, "assistant", "Adding the button component and wiring it into the cart footer."),
-            tool(3, "Edit", "/Users/you/Developer/storefront/.loom/worktrees/t-0002/src/cart/ApplePayButton.tsx", "running"),
+            tool(3, "Edit", &format!("{cwd}/src/cart/ApplePayButton.tsx"), "running"),
         ],
     );
     s.draft = TextEdit::new("And the badge on mobile too.");

@@ -311,6 +311,7 @@ milestone's verify, tags, and writes the report.
 | **R1** | Opus worker (5 commits, `21a70f0`..`1868fa4`: the strip's priority fit and coarse field, the one refusal prediction and compare shape, the single live permission card and mirror line, 3 scenes, 4 driven tests, 20 checks) | ACCEPTED, with three direct fixes by Fable (small, and the ladder was waiting). (1) The compare card said its file count twice once the diff summary landed ("· 4 files" on the stat line, "4 files changed" under it, and two "No files changed yet" lines for an empty attempt): the stat line now carries only the line counts and where they come from. (2) A real staleness bug the review loop caught: `Q2.ui-flow` failed about 1 run in 8 on this branch (0 of 14 on `main`) because a turn's usage row can land after its last state change, and an open compare page was only recomputed on state changes, so a card could keep saying "cost not reported" until Refresh. The hub now recomputes a fan-out's cards when a member's usage row is recorded, and the test waits for the cost instead of reading it in the same frame (16 of 16 after). (3) The R1 windowed checks, screenshots and `scripts/windowed_shot.sh`. Read in full: `strip.rs` (`fit`, the ranks), `view/strip.rs`, `fanout::pick_refusal` and the card, `approvals` / `mirror`, `permission`. Looked at: permission, permission-two, compare, compare-todos, strip-crowded at 1280 and 900, light and dark, and the four windowed shots. Checked specifically: no Allow / Deny key exists outside the thread panel; the mirror and the card are built from the same transcript item; Pick is disabled exactly when the prediction is `Some`, including blocking todos (phase 3 left that one enabled and let the hub refuse); the hub still refuses independently (`Q4.pick-guard` unchanged); `fit` never drops the first segment and the view never puts text under the fade. Re-pointed earlier checks: `P1.ui-strip` and `P1.scene.strip-waiting` (the approval card above the composer is now the mirror line; the test answers in the thread and asserts both close together), `Q2.ui-flow` (reason wording, and the wait above), `M9.visual` (rubric entries for the three new scenes, recorded by the worker after opening the renders). Noted for later milestones, not R1's: the strip still hard-clips titles at 36 characters (R2.4), and at 900 px the conversation pane's composer row and a system line overflow (R6). |
 | **R2** | Opus worker (3 commits, `45619af`, `3a99fb7`, `ec9407a`: `loom_core::words`, `trunc.rs` and every call site, `display_path`, the header meta, chips, the lint, 2 scenes, 5 driven tests, 20 checks) | ACCEPTED, with four direct fixes by Fable. (1) The worker applied relative paths to the permission card too. A permission request is a decision, not a record: the card now shows exactly what the CLI asked to run, absolute paths included (decision 14). (2) A tool row's tooltip was the shortened path; it is now the detail as the CLI reported it, so the full value really is one hover away. (3) The id line shared a row with the state pill and Review, which left the branch about twelve characters at 1280 ("loom/c…tests"); it now has its own row under the title and shows head and tail of the branch. (4) The demo fixtures' tool rows carried a made-up "/src/cart/total.ts"; they now carry the worktree's absolute path, as a real CLI does, and render relative. Also fixed: `R1.perm-mirror-tracks` (the R1 worker's test) counted a mirror line that was still playing its exit and failed once in a full run; it now waits for the one line it expects. Read in full: `trunc.rs`, `words.rs`, `check_truncation.py`, the thread header and tool rows; skimmed every call-site change. Looked at: long-values at 1280 and 900, long-values-dialog, import-list, overview-groups, light and dark. Checked specifically: the lint's allowlist is empty; `clip` survives only in loom-core's prompt assembly; a value that fits has no tooltip; the remove control of a chip keeps its size. Re-pointed earlier checks: `Q3.ui-list` (the import row shows its folder relative to the project; the absolute path appears only in the folder-difference warning). Not done in R2, by design order: the sidebar goal still ends with the kit's own ellipsis (the kit's row takes a string, not an element); R3 rebuilds that row and wraps the goal. |
 | **R3** | Opus worker (3 commits, `8de40d6`, `48b0ae0`, `b946acf`: the app-built sidebar project row, the conversation without its thinking row, dispatch-record cards with `ConvEntry.asked`, the handoff card's title and subline, 3 scenes, 2 driven tests, 15 checks) | ACCEPTED, with two direct fixes by Fable. (1) The worker retitled the card but kept the packet's own Markdown heading, "Handoff packet: <thread title>", because the packet is shown as sent. That heading is the line the critique quoted (the thread's name twice in 40 pixels), so the packet itself no longer has one: it opens with "This thread, \"<title>\", was running on claude and continues with you (pi) from here", which is still exactly what the agent receives (decision 18). (2) In the `handoff-packet` scene the open packet pushes the card's two lines above the panel's edge, so the acceptance could not be seen; added the `handoff-card` scene (packet closed), a check that reads it, and the windowed shot from it. Also by Fable: the R3 windowed checks and screenshots; two rubric notes that described the old surfaces (`strip-thinking`, `handoff-packet`) rewritten after re-viewing. Read in full: `project_row` in `view/sidebar.rs`, `thread_card`, the fan-out record, `handoff::card_lines` / `Author`. Looked at: say-once, dispatch-records, handoff-card, handoff-continued, strip-thinking, light and dark, and three windowed shots. Checked specifically: "Coordinator is thinking" is on screen once in the thinking state and the only dither field outside a thread panel is the strip's; the custom sidebar row keeps the kit row's keys, focus, selection and accessible name (`Q5.ui-icons` passes unchanged); a card written before this phase still opens its thread and simply has no "asked" line until the transcript is loaded. Re-pointed earlier checks: `P1.ui-strip` and `P1.scene.strip-thinking` (no `conv-stream` while nothing has streamed; the sentence once), `Q1.ui-handoff` and the `Q3` read-only-import test (the card's new title and subline; the packet's opening sentence), `Q1.packet` and the hub's handoff test (the packet's opening). |
+| **R4** | Opus worker (2 commits, `252e234`, `927c2d5`: `compose::SendControl`, both composers, the Revert menu and the banner's Details, `theme::help_look` / `icon_button` and every icon button, the anchored picker, `MATERIALIZE`, 6 scenes, driven tests, 27 checks, two lints) | ACCEPTED as delivered, with one fixture fix by Fable (the mid-turn scene's tool row carried a path outside the thread's worktree, so it could not render relative) and the R4 windowed checks and screenshots, including a real hover tooltip. Read in full: `compose.rs`, `theme::help_look` and `icon_button`, `check_tooltips.py`, the checkpoints view; skimmed the icon-button call sites. Looked at: composer-idle and composer-midturn at 1280 and 900, checkpoints, checkpoints-menu, checkpoints-details, the picker on each composer at 1280 and 900, light and dark, and six windowed shots. Checked specifically: the label is a function of the composer's state only and Enter sends the mode the label names (the unit test walks every state); nothing in either composer leaves it at 900x600; the Start checkpoint has no revert control; "Revert both" is the warning colour and an option that cannot apply is disabled with its reason; no motion token other than `MATERIALIZE` changed (`HELP_DELAY` and `HELP_SKIP` are new). Re-pointed earlier checks: `P3.hints`, `P3.ui-thread`, `P3.ui-coordinator`, `P3.scene.composer-queue` (the hint lines became the send control's label and tooltip), `P4.ui-checkpoints`, `P4.scene.thread-checkpoints` (three buttons became the one Revert menu), `P4.conflict` (gained the changed-files list), `M9.visual` (two notes rewritten, six entries added). Not done, with the reason: the kit's own Dialog and Toast close buttons have no tooltip; the kit builds them and offers no way to set one (they do carry an accessible label). |
 
 ### Phase 4: decisions taken without blocking
 
@@ -404,9 +405,61 @@ Numbering continues per phase, as before. Each names what was done; none stalled
     new (R3.9).** The strip says it and the composer shows Stop. Streamed reply text still
     appears as it arrives.
 
+22. **A read-only imported thread has no send control at all (R4.12).** The design's table
+    said "disabled, label unchanged" for a composer that refuses messages. Nothing can ever be
+    sent from a read-only import, so its composer card says why and offers "Continue as new
+    thread" instead of a dead Send (phase 3's check for this is unchanged). Paused and
+    archived composers do keep a disabled, labelled control whose tooltip is the reason.
+23. **The send control is disabled while the draft is empty, with the same label and tooltip
+    (R4.12).** The label never depends on whether text is typed.
+24. **Tooltip timing (R4.14).** 0.45 s before the first tooltip, then instant for 0.6 s while
+    the pointer moves along a row of controls; fade in with the popover token from the entrance
+    scale, out a little faster; a keyboard focus shows it at once. A truncated value's tooltip
+    (R2) uses the same look.
+25. **The Revert menu opens under its button, right edges aligned (R4.13)**, and enters with
+    the house appear from the corner beside the button (the kit's menu has no motion of its
+    own). "Before a revert" rows keep a Revert control: that row is the undo.
+26. **The prompt picker takes the width of the composer that summoned it (R4.15)**, attached
+    above it with a 6 point gap, in the same place whether opened by the button or by Cmd+P.
+
 ### Phase 4: tooltip inventory (R4.14)
 
-Filled in when R4 lands: every icon-only control, its key and its label.
+Every icon-only control in the app, its key and its label. The label is the tooltip unless a
+shorter tooltip is noted. `scripts/check_tooltips.py` (check `R4.tooltip-lint`) fails on an icon
+button built any other way than `theme::icon_button`, which sets both.
+
+| Control | Key | Label (= tooltip unless noted) |
+|---|---|---|
+| Overview toggle | `overview-toggle` | Show overview / Hide overview |
+| Project settings (sliders) | `settings-open` | Project settings |
+| Sidebar toggle (kit) | `sidebar-toggle` | Show sidebar / Hide sidebar (the kit's own tooltip) |
+| Prompt library, coordinator composer | `composer-library` | Prompt library (tooltip "Prompt library (Cmd+P)") |
+| Prompt library, thread composer | `thread-composer-library` | Prompt library (tooltip "Prompt library (Cmd+P)") |
+| Stop the coordinator's turn | `composer-stop` | Stop the coordinator's turn |
+| Remove queued message, coordinator | `cqueue:<id>:remove` | Remove queued message |
+| Remove queued message, thread | `tqueue:<n>:remove` | Remove queued message |
+| Back to threads | `thread-back` | Back to threads |
+| Thread actions (three dots) | `thread-menu` | Thread actions |
+| Start a suggested thread | `suggest:<n>:start:<i>` | Start: <title> |
+| Edit prompt (picker) | `picker-edit:<id>` | Edit <name> |
+| Delete prompt (picker) | `picker-delete:<id>` | Delete <name> |
+| Edit prompt (Settings) | `settings-prompt-edit:<id>` | Edit <name> |
+| Delete prompt (Settings) | `settings-prompt-delete:<id>` | Delete <name> |
+| Open library file | `context-open:<id>` | Open <name> (tooltip "Open") |
+| Reveal library file | `context-reveal:<id>` | Reveal <name> in Finder (tooltip "Reveal in Finder") |
+| Remove library file | `context-remove:<id>` | Remove <name> (tooltip "Remove from library") |
+| Delete schedule | `sched-delete:<id>` | Delete schedule |
+| Delete diff comment | `comment:<id>:delete` | Delete comment |
+| Delete todo | `todo:<id>:delete` | Delete todo <text> (tooltip "Delete todo") |
+| Remove context chip (New project) | `np-repo:<i>-remove`, `np-file:<i>-remove` | Remove repository / Remove file |
+| Project icon tile (Settings) | `settings-icon:<id>` | The icon's name |
+| Sidebar attention / unread dot | `status` inside `project:<slug>` | Something here is waiting on you / New activity since you last looked |
+| Strip field | `strip-field` | Its mode, for example "Activity: thinking" |
+| Strip "+N more" | `strip-more` | The sentences that did not fit |
+
+Not covered, and why: the close buttons of the kit's Dialog and Toast. The kit builds them and
+has no option for a tooltip; they have an accessible label ("Close"). Fixing it needs a change
+in the kit, which is outside this repository.
 
 ## On first launch (things only Derek can do)
 
