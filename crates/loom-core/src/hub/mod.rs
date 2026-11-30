@@ -15,6 +15,7 @@ mod comments;
 mod coord;
 mod maint;
 mod handoff;
+mod import;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -147,6 +148,12 @@ pub enum Command {
     Handoff { slug: String, tid: String, to: Option<String> },
     /// Dismiss an open conversation card (a handoff suggestion, or another card with a lifecycle).
     DismissCard { slug: String, entry: u64 },
+    /// List the CLI sessions that can be imported into this project (answered by `UiEvent::Imports`).
+    ListImports { slug: String },
+    /// Import one listed session as a thread bound to it. Nothing is sent.
+    ImportSession { slug: String, provider: String, session_id: String, file: PathBuf },
+    /// A read-only import: start a fresh thread seeded with a handoff packet built from it.
+    ContinueImport { slug: String, tid: String },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -206,6 +213,8 @@ pub enum UiEvent {
     Comments { slug: String, tid: String, items: Vec<crate::comments::DiffComment> },
     /// A revert was stopped before anything changed; `text` is the plain explanation.
     RevertBlocked { slug: String, tid: String, text: String },
+    /// The project's importable CLI sessions, newest first (`loading` while they are being read).
+    Imports { slug: String, rows: Vec<ImportRow>, loading: bool },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -223,6 +232,10 @@ pub(crate) enum HubMsg {
     Curated { slug: String, result: Result<TurnEnd, String> },
     /// The handoff summary one-shot answered; `n` is the handoff item it belongs to.
     HandoffSummary { slug: String, tid: String, n: u64, result: Result<TurnEnd, String> },
+    /// The import list was read off the hub thread (`seq` fences older listings).
+    ImportList { slug: String, seq: u64, rows: Vec<ImportRow> },
+    /// One session was read for import.
+    ImportRead { slug: String, session_id: String, result: Result<import::ImportReady, String> },
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -412,6 +425,11 @@ pub(crate) struct Proj {
     pub held: Vec<HeldMessage>,
     /// Handoffs whose summary is being written, by thread.
     pub handoffs: HashMap<String, handoff::HandoffRun>,
+    /// Import listings asked for (fences the answers), sessions being read for import, and the
+    /// packet a thread being created from a read-only import gets before anything is sent.
+    pub import_seq: u64,
+    pub importing: std::collections::HashSet<String>,
+    pub pending_seed: Option<String>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -509,6 +527,8 @@ impl Hub {
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
                 HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
                 HubMsg::HandoffSummary { slug, tid, n, result } => self.on_handoff_summary(&slug, &tid, n, result),
+                HubMsg::ImportList { slug, seq, rows } => self.on_import_list(&slug, seq, rows),
+                HubMsg::ImportRead { slug, session_id, result } => self.on_import_read(&slug, &session_id, result),
                 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
                 // ----
                 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -591,6 +611,9 @@ impl Hub {
             activity_sent: Vec::new(),
             held: store::read_json(&self.store.project_dir(slug).join("coordinator/held.json")).unwrap_or_default(),
             handoffs: HashMap::new(),
+            import_seq: 0,
+            importing: Default::default(),
+            pending_seed: None,
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -896,6 +919,9 @@ impl Hub {
             Command::RunSchedule { slug, id } => self.fire_schedule(&slug, &id),
             Command::Handoff { slug, tid, to } => self.start_handoff(&slug, &tid, to),
             Command::DismissCard { slug, entry } => self.dismiss_card(&slug, entry),
+            Command::ListImports { slug } => self.list_imports(&slug),
+            Command::ImportSession { slug, provider, session_id, file } => self.import_session(&slug, &provider, &session_id, &file),
+            Command::ContinueImport { slug, tid } => self.continue_import(&slug, &tid),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

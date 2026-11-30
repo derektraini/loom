@@ -536,6 +536,8 @@ fn with_role(env: &[(String, String)], role: &str) -> Vec<(String, String)> {
 #[derive(Clone, Debug)]
 pub struct Claude {
     bin: Option<Resolved>,
+    /// The session store's config dir, when not the CLI's default (tests).
+    store: Option<PathBuf>,
 }
 
 impl Claude {
@@ -546,12 +548,19 @@ impl Claude {
 
     /// Same, with an explicit path from the app's config ranked just below the env override.
     pub fn resolve_with_config(config_bin: Option<&Path>) -> Self {
-        Claude { bin: resolve::resolve_bin("claude", BIN_ENV, config_bin) }
+        Claude { bin: resolve::resolve_bin("claude", BIN_ENV, config_bin), store: None }
     }
 
     /// Use exactly this binary (tests).
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Claude { bin: Some(Resolved { path: path.into(), source: "config".into() }) }
+        Claude { bin: Some(Resolved { path: path.into(), source: "config".into() }), store: None }
+    }
+
+    /// Read sessions from this config dir instead of `CLAUDE_CONFIG_DIR` / `~/.claude` (tests;
+    /// the CLI itself must be pointed at the same dir with `CLAUDE_CONFIG_DIR`).
+    pub fn with_store(mut self, root: impl Into<PathBuf>) -> Self {
+        self.store = Some(root.into());
+        self
     }
 
     pub fn bin(&self) -> Option<&Resolved> {
@@ -708,6 +717,12 @@ impl Provider for Claude {
         let handler = Handler { parser: ClaudeParser::new(), shared: Some(shared.clone()), always_expect_turn: false };
         let reader = proc::pump(proc.clone(), stdout, stderr, Box::new(handler), sink);
         Ok(Box::new(ClaudeSession { proc, shared, reader: Some(reader) }))
+    }
+
+    fn session_store(&self) -> Option<crate::sessions::SessionStore> {
+        let root = self.store.clone().or_else(|| crate::sessions::default_root(crate::sessions::StoreKind::Claude))?;
+        // `--resume <id>` continues a stored session in place (the record grows; no fork).
+        Some(crate::sessions::SessionStore { kind: crate::sessions::StoreKind::Claude, root, resumes: true })
     }
 }
 

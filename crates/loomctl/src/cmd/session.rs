@@ -279,6 +279,7 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
         name: args.opt("--name")?.unwrap_or_default(),
         max_budget_usd: args.parsed("--max-budget-usd")?,
         env: Vec::new(),
+        session_file: None,
     };
     let rest = std::mem::replace(args, Args::new(Vec::new())).positionals()?;
     if !rest.is_empty() {

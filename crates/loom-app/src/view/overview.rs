@@ -30,7 +30,7 @@ pub fn pane(s: &UiState, k: &Kit, layer: &mut Vec<El>) -> El {
         .build(k)
         .key("overview-tabs");
     let body = match s.tab {
-        OverviewTab::Threads => threads(s, k, v),
+        OverviewTab::Threads => col().w_full().grow(1.0).min_h(0.0).child(super::import::entry(s, k)).child(threads(s, k, v)),
         OverviewTab::Context => super::context::tab(s, k, v),
         OverviewTab::Scheduled => super::scheduled::tab(s, k, v),
     };

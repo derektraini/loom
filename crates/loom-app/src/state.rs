@@ -157,6 +157,8 @@ pub struct ProjectView {
     pub comments: HashMap<String, Vec<loom_core::comments::DiffComment>>,
     /// The last revert that was stopped: the thread and the explanation, shown until the next try.
     pub revert_blocked: Option<(String, String)>,
+    /// The CLI sessions this project can import (Q3), as the hub last listed them.
+    pub imports: crate::view::import::ImportList,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -255,6 +257,10 @@ pub struct UiState {
     pub strip_shown: String,
     /// Handoff packets shown open in the thread view (`<tid>:<n>`).
     pub packets_open: std::collections::HashSet<String>,
+    /// The Import session list is open.
+    pub import_open: bool,
+    /// A session being imported from the list: its thread opens when it exists.
+    pub import_pending: Option<String>,
     // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
     // ----
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -324,6 +330,8 @@ impl UiState {
             strip_said: Vec::new(),
             strip_shown: String::new(),
             packets_open: std::collections::HashSet::new(),
+            import_open: false,
+            import_pending: None,
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
@@ -753,6 +761,7 @@ impl UiState {
                 self.views.entry(slug).or_default().comments.insert(tid, items);
                 self.sync_annotations();
             }
+            UiEvent::Imports { slug, rows, loading } => crate::view::import::on_imports(self, slug, rows, loading),
             // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
             // ----
             // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

@@ -578,6 +578,33 @@ impl Default for Config {
     }
 }
 
+/// A CLI session that can be brought into a project (Q3), as the "Import session" list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportRow {
+    /// `claude` or `pi`.
+    pub provider: String,
+    pub session_id: String,
+    /// The CLI's own record of the session.
+    pub file: String,
+    /// The session's working directory.
+    pub cwd: String,
+    pub first_prompt: String,
+    /// Unix seconds the record was last written.
+    pub last_active: i64,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The project repository the directory belongs to.
+    pub repo: String,
+    /// `main checkout`, `subfolder` or `linked worktree`.
+    pub place: String,
+    /// The directory is not the project folder (the repository's main checkout).
+    pub differs: bool,
+    /// Importing resumes the CLI session itself; otherwise it is a read-only import.
+    pub resumable: bool,
+    /// The kind in words: "resumes the claude session" or "read-only: <why>".
+    pub kind: String,
+}
+
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

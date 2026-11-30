@@ -216,6 +216,7 @@ impl Hub {
         p.threads.insert(tid.clone(), meta);
         self.save_project(slug);
         self.save_thread(slug, &tid);
+        self.take_pending_seed(slug, &tid);
         self.conv_push(slug, "thread_card", title, |e| e.thread = Some(tid.clone()));
         // The first prompt is persisted as a pending message, then delivered when a slot is free.
         let n = self.tr_push(slug, &tid, "user", prompt.trim(), |i| i.status = "pending".into());
@@ -340,6 +341,9 @@ impl Hub {
         };
         if text.is_empty() {
             return;
+        }
+        if let Some(why) = self.import_refusal(slug, tid) {
+            return self.toast(format!("Not sent. {why}"));
         }
         if t.state == ThreadState::Resolved {
             self.set_state(slug, tid, &Ev::Woken);
@@ -629,7 +633,9 @@ impl Hub {
             env,
             name: format!("{}/{} {}", p.meta.name, tid, t.title),
             max_budget_usd: self.cfg.max_budget_usd,
+            session_file: None,
         };
+        let spec = super::import::adjust_spec(&t, spec);
         let tx = self.tx.clone();
         let (s, th) = (slug.to_owned(), tid.to_owned());
         let session = provider.open(&spec, Box::new(move |ev| drop(tx.send(HubMsg::Agent { slug: s.clone(), tid: th.clone(), run, ev }))))?;

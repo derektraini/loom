@@ -438,7 +438,7 @@ impl Hub {
         // Checkpoints are pruned with the project (the thread branches are kept, as before).
         self.prune_checkpoints(slug, &repos);
         let mut manifest = Vec::new();
-        for t in threads.iter().filter(|t| t.branch.is_some()) {
+        for t in threads.iter().filter(|t| t.branch.is_some() && t.imported.is_none()) {
             let wt = PathBuf::from(&t.cwd);
             if !wt.exists() {
                 continue;

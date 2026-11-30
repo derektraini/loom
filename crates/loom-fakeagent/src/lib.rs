@@ -4,6 +4,8 @@
 //! other crates add `loom-fakeagent` as a dev-dependency and call [`bin_path`], then point
 //! `LOOM_CLAUDE_BIN` (or `Claude::at`) at the result.
 
+pub mod native;
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

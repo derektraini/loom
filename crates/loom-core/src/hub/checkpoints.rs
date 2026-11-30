@@ -29,6 +29,9 @@ impl Hub {
 
     /// Where this thread's file snapshots live, or, in plain words, why it has none.
     fn snapshots(&self, slug: &str, t: &ThreadMeta) -> Result<Snapshots, String> {
+        if let Some(why) = super::import::no_snapshots(t) {
+            return Err(why);
+        }
         let cwd = std::path::Path::new(&t.cwd);
         match (&t.repo, &t.branch) {
             (Some(_), Some(_)) => {

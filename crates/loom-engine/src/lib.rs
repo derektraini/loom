@@ -12,6 +12,7 @@ pub mod proc;
 pub mod resolve;
 pub mod claude;
 pub mod pi;
+pub mod sessions;
 pub mod testing;
 
 use std::path::PathBuf;
@@ -83,6 +84,9 @@ pub struct SessionSpec {
     /// Display name for the provider's own session list.
     pub name: String,
     pub max_budget_usd: Option<f64>,
+    /// Continue the session stored in this record file instead of one found by `native_id`
+    /// (pi resumes an imported session by file: `--session <file>`).
+    pub session_file: Option<PathBuf>,
 }
 
 /// Receives every event of one run, from the reader thread. Must not block for long.
@@ -113,6 +117,10 @@ pub trait Provider: Send + Sync {
     fn oneshot(&self, spec: &Oneshot, sink: &mut dyn FnMut(AgentEvent), on_spawn: &mut dyn FnMut(std::sync::Arc<dyn Cancel>)) -> anyhow::Result<TurnEnd>;
     /// Spawn a long-lived session. Events (ending with `Exited`) arrive on the sink from a reader thread.
     fn open(&self, spec: &SessionSpec, sink: EventSink) -> anyhow::Result<Box<dyn Session>>;
+    /// The CLI's own session store (read-only for Loom), when it has one Loom can import from.
+    fn session_store(&self) -> Option<sessions::SessionStore> {
+        None
+    }
 }
 
 pub trait Session: Send {
