@@ -108,4 +108,8 @@ pub enum Decision {
     /// Allow and install the provider's session rule (`PermissionRequested::session_rule`).
     AllowSession { rule: Option<Value> },
     Deny { message: String },
+    /// Answer an `AskUserQuestion` request: allow it with the original input plus `answers`, an
+    /// object mapping each question's text to the chosen label(s) or the user's own words
+    /// (shape captured from 2.1.326, `fixtures/claude/*-s7-askuserquestion.stdin.jsonl`).
+    Answer { answers: Value },
 }

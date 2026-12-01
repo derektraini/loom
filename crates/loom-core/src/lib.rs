@@ -11,6 +11,7 @@ pub mod fanout;
 // ---- phase 3 lane A (Q1 handoff, Q2 fan-out, Q3 import): add above this line ----
 // ----
 pub mod prompts;
+pub mod questions;
 pub mod todos;
 pub mod icons;
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----

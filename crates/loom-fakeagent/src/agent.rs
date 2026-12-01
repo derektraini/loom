@@ -495,6 +495,8 @@ impl Agent {
         self.out.assistant(json!({"type": "tool_use", "id": id, "name": tool, "input": input}), false);
         self.out.message_end(0, Some("tool_use"));
 
+        // An answered AskUserQuestion's result carries the answers, worded like the real CLI.
+        let mut answered: Option<String> = None;
         if step["ask_permission"].as_bool() == Some(true) && !self.allowed.contains(tool) {
             let request_id = self.out.next_id("perm");
             self.out.permission_request(&request_id, tool, &input, &id);
@@ -528,6 +530,12 @@ impl Agent {
                 self.out.tool_result(&id, message, true);
                 return Flow::Continue;
             }
+            if tool == "AskUserQuestion" {
+                if let Some(a) = decision["updatedInput"]["answers"].as_object() {
+                    let parts: Vec<String> = a.iter().map(|(q, v)| format!("\"{q}\"=\"{}\"", v.as_str().unwrap_or(""))).collect();
+                    answered = Some(format!("Your questions have been answered: {}", parts.join(", ")));
+                }
+            }
         }
         // `run_ms`: the tool takes this long (interruptible), so a running tool can be observed.
         if let Some(ms) = step["run_ms"].as_u64() {
@@ -535,7 +543,8 @@ impl Agent {
                 return Flow::Stop(Outcome::Interrupted);
             }
         }
-        self.out.tool_result(&id, step["result"].as_str().unwrap_or("ok"), step["is_error"].as_bool().unwrap_or(false));
+        let result = answered.unwrap_or_else(|| step["result"].as_str().unwrap_or("ok").to_owned());
+        self.out.tool_result(&id, &result, step["is_error"].as_bool().unwrap_or(false));
         // A tool boundary: messages that arrived during the turn are taken into it now (a steer).
         // Without the replay flag they stay queued and run as the next turn (the old behaviour).
         if self.replay {

@@ -12,6 +12,8 @@ pub enum Ev {
     TurnStarted,
     PermissionAsked { tool: String },
     PermissionAnswered,
+    /// The worker asked the user a question mid-turn (`AskUserQuestion`); the turn waits on it.
+    QuestionAsked { question: String },
     /// The turn ended normally with this report.
     TurnCompleted { status: ReportStatus, question: Option<String>, has_changes: bool },
     TurnInterrupted,
@@ -51,6 +53,7 @@ pub fn step(state: ThreadState, ev: &Ev) -> (ThreadState, String) {
         Ev::Enqueued => (Queued, "Waiting for a free worker slot".into()),
         Ev::TurnStarted => keep(Working),
         Ev::PermissionAsked { tool } => (WaitingOnYou, format!("Needs permission: {tool}")),
+        Ev::QuestionAsked { question } => (WaitingOnYou, if question.trim().is_empty() { "Has a question for you".into() } else { question.clone() }),
         Ev::PermissionAnswered => match state {
             WaitingOnYou => keep(Working),
             s => keep(s),
@@ -133,6 +136,8 @@ mod tests {
     fn a_permission_answer_resumes_only_a_waiting_thread() {
         assert_eq!(step(WaitingOnYou, &Ev::PermissionAnswered).0, Working);
         assert_eq!(step(Idle, &Ev::PermissionAnswered).0, Idle);
+        assert_eq!(step(Working, &Ev::QuestionAsked { question: "Red or blue?".into() }), (WaitingOnYou, "Red or blue?".into()));
+        assert_eq!(step(WaitingOnYou, &Ev::PermissionAnswered).0, Working, "an answered question resumes the turn");
     }
 
     #[test]

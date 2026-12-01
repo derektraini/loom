@@ -118,6 +118,8 @@ pub enum Command {
     Revert { slug: String, tid: String, id: u64, what: crate::checkpoint::RevertWhat },
     OpenThread { slug: String, tid: String },
     AnswerPermission { slug: String, tid: String, req: String, choice: PermChoice },
+    /// Answer a thread's question card: (question text, answer) pairs, or `None` to skip it.
+    AnswerQuestion { slug: String, tid: String, req: String, answers: Option<Vec<(String, String)>> },
     StopThread { slug: String, tid: String },
     ResolveThread { slug: String, tid: String },
     ReopenThread { slug: String, tid: String },
@@ -859,7 +861,7 @@ impl Hub {
                 }
             }
             Command::SendThread { slug, tid, text } => {
-                if self.accepting(&slug) {
+                if self.accepting(&slug) && !self.answer_question_with_text(&slug, &tid, &text) {
                     self.send_to_thread(&slug, &tid, &text);
                 }
             }
@@ -888,6 +890,7 @@ impl Hub {
             Command::Revert { slug, tid, id, what } => self.revert(&slug, &tid, id, what),
             Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),
             Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
+            Command::AnswerQuestion { slug, tid, req, answers } => self.answer_question(&slug, &tid, &req, answers),
             Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),
             Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked done".into())),
             Command::ReopenThread { slug, tid } => self.reopen_thread(&slug, &tid),
