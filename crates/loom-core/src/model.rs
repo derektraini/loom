@@ -100,8 +100,13 @@ fn one() -> u32 {
 fn default_parallel() -> usize {
     HARD_MAX_PARALLEL
 }
+/// New projects' thread permission mode. `acceptEdits`: file edits go ahead, commands ask in the
+/// thread. `auto` stays an explicit per-project opt-in: in spike S6 its classifier ran an `rm -rf`
+/// outside the worktree without asking, and Loom cannot make it ask.
+pub const DEFAULT_PERMISSION_MODE: &str = "acceptEdits";
+
 fn default_permission_mode() -> String {
-    "auto".into()
+    DEFAULT_PERMISSION_MODE.into()
 }
 
 impl Project {
@@ -788,6 +793,17 @@ mod tests {
     fn clip_respects_char_boundaries() {
         assert_eq!(clip("héllo wörld", 6), "héllo…");
         assert_eq!(clip("short", 10), "short");
+    }
+
+    #[test]
+    fn a_project_saved_without_a_permission_mode_loads_as_accept_edits() {
+        let p: Project = serde_json::from_value(serde_json::json!({
+            "id":"x","slug":"x","name":"x","created":0,
+            "coordinator":{"provider":"claude","model":"opus","effort":"low"},
+            "threads":{"provider":"claude","model":"opus","effort":"medium"}
+        }))
+        .unwrap();
+        assert_eq!(p.permission_mode, "acceptEdits");
     }
 
     #[test]

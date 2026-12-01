@@ -226,3 +226,22 @@ fn limit_auto_continue_fires_once_and_never_for_a_reset_in_the_past() {
     assert!(h.transcript("t-0002").iter().any(|i| i.text.contains("manual resume only (it already resumed once for this limit")));
     assert!(h.thread("t-0002").unwrap().limit_park.is_some_and(|p| !p.auto), "the second park is manual");
 }
+
+#[test]
+fn new_projects_default_to_accept_edits_and_auto_is_opt_in() {
+    // Spike S6: `auto` ran an `rm -rf` outside the working directory without asking. New projects
+    // start in `acceptEdits` (commands ask in the thread); `auto` only by an explicit choice.
+    let rules = json!([coord("job", "Started.", json!([start("Job", "do job")])), quiet_reports(), thread_rule("do job", json!([{"report": {"status": "done", "summary": "done"}}]))]);
+    let mut h = H::new("perm-default", rules);
+    assert_eq!(h.project().permission_mode, "acceptEdits");
+    h.send("a job please");
+    h.wait("the worker ran", 15.0, |h| !h.thread_calls("t-0001").is_empty());
+    let argv: Vec<String> = h.thread_calls("t-0001")[0]["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    assert!(argv.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "acceptEdits"), "worker spawned with {argv:?}");
+    // auto is still available as an explicit opt-in.
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: ProjectPatch { permission_mode: Some("auto".into()), ..Default::default() } });
+    h.wait("auto saved", 5.0, |h| h.project().permission_mode == "auto");
+    // Anything unknown (bypass included) falls back to the safe default, never to auto.
+    h.cmd(Command::UpdateProject { slug: "demo".into(), patch: ProjectPatch { permission_mode: Some("bypassPermissions".into()), ..Default::default() } });
+    h.wait("fell back to acceptEdits", 5.0, |h| h.project().permission_mode == "acceptEdits");
+}
