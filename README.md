@@ -10,6 +10,25 @@ Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks 
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
 untouched. It never pushes, fetches, or sends anything anywhere itself.
 
+## Since phase 4 (branch `phase4/polish`, not merged)
+
+The design critique's fixes. What you will notice:
+
+- **One place for each thing.** A thread's permission request is answered in the thread; the
+  conversation shows a line that takes you there. "Coordinator is thinking" is said by the
+  strip at the bottom and nowhere else. The sidebar shows each project's goal.
+- **The send button says what Enter does**: Send, Queue (the coordinator is mid-turn) or Steer
+  (the thread is mid-turn). Hover it for the modifier keys. Every icon has a tooltip.
+- **Text is cut on purpose.** Branches and paths keep their head and tail, previews end with an
+  ellipsis and show the rest on hover, titles wrap. Paths read relative to the project.
+- **Seven states**: Waiting on you, Ready for review, Parked on limit, Working, Queued,
+  Merging, Done.
+- **Settings saves as you go**; there is no Save button. Escape restores a field.
+- **Compare tells the truth**: "Pick as winner" is disabled, with the reason, whenever the
+  merge would refuse. Each checkpoint has one Revert with a menu.
+- **Room where it is needed**: a wider thread panel, a hidden rail while a project has no
+  threads, and the same window chrome on every page.
+
 ## Since phase 3 (branch `phase3/tier2`)
 
 - **Provider handoff.** A thread can continue on the other provider in place ("Continue on pi" /
@@ -81,6 +100,7 @@ scripts/bundle.sh                  # release build + Loom.app (ad-hoc signed)
 scripts/verify.sh m3               # every check of milestones M0..M3
 scripts/verify.sh p2               # M0..M10 and phase-2 milestones P1..P2
 scripts/verify.sh q2               # ... and phase-3 milestones Q1..Q2
+scripts/verify.sh r2               # ... and phase-4 milestones R1..R2
 scripts/verify.sh all              # everything
 LOOM_REAL=1 scripts/verify.sh all  # also the real-CLI checks (haiku, low effort, capped budget)
 ```

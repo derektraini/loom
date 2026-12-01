@@ -5,11 +5,12 @@ Built 2026-11-29 between 00:03 and about 01:35 PT on the Mac mini, from the merg
 work to worker threads (your own signed-in `claude` or `pi` CLI sessions), with project
 instructions and memory, a Context library, and an Overview pane.
 
-- **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 44 MB; last rebuilt from `phase3/tier2` at the end of phase 3). `open` it, or copy it to `/Applications`.
-- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5`, phase 3 adds `q1` … `q5` on branch `phase3/tier2`).
+- **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 44 MB; last rebuilt from `phase4/polish` at tag `r6`, at the end of phase 4). `open` it, or copy it to `/Applications`.
+- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5`, phase 3 adds `q1` … `q5`; phase 4 adds `r1` … `r6` on branch `phase4/polish`, not merged to `main`).
 - **Data:** `~/Library/Application Support/Loom`. Nothing has been written there yet: every test and smoke run used a throwaway home.
 - **Status and decisions:** [STATUS.md](STATUS.md). **Unknowns answered:** [SPIKES.md](SPIKES.md).
-- **Phase 3 (Tier 2)** followed on branch `phase3/tier2` (worktree `~/Developer/Worktrees/loom/phase3-tier2`): provider handoff, fan-out compare, session import, the prompt library with merge-blocking todos, project icons and the test notification. Its report starts at [What phase 3 added](#what-phase-3-added). The scorecard just below covers all three phases.
+- **Phase 4 (design critique fixes)** is on branch `phase4/polish` (worktree `~/Developer/Worktrees/loom/phase4-polish`): every finding of the 2026-11-30 design critique, as a ladder R1-R6. Its report is the [last part of this file](#phase-4-design-critique-fixes). Where phase 4 changed something an earlier section says (the approval card above the composer, the hint lines, the three revert buttons, the Save button, the Landing / Idle / Resolved names), the phase 4 section is the current truth.
+- **Phase 3 (Tier 2)** followed on branch `phase3/tier2` (worktree `~/Developer/Worktrees/loom/phase3-tier2`): provider handoff, fan-out compare, session import, the prompt library with merge-blocking todos, project icons and the test notification. Its report starts at [What phase 3 added](#what-phase-3-added). The scorecard just below covers all four phases.
 - **Phase 2 (Tier 1)** was built later the same day on branch `phase2/tier1`; its report is the [last section of this file](#phase-2-tier-1). Where phase 2 changed something this first report says, the line says so.
 
 ## What works
@@ -45,7 +46,7 @@ Each line names the checks that prove it. "REAL" checks ran against the real `cl
 ## Scorecard
 
 <!-- SCORECARD:BEGIN -->
-Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 272 · FAIL 0 · BLOCKED 2 · DEFERRED 1**.
+Generated from `evidence/all/verify.json` (run 2026-11-30T16:17:19-0800, real-CLI checks on): **PASS 402 · FAIL 0 · BLOCKED 2 · DEFERRED 1**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
@@ -74,6 +75,12 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | U3 Phase 3 · Session import | 24 | 24 | 0 | 0 | 0 |
 | U4 Phase 3 · Prompt library and merge-blocking todos | 22 | 22 | 0 | 0 | 0 |
 | U5 Phase 3 · Project icons and notification path | 12 | 12 | 0 | 0 | 0 |
+| V1 Phase 4 · Truth on the surface | 23 | 23 | 0 | 0 | 0 |
+| V2 Phase 4 · Text integrity | 20 | 20 | 0 | 0 | 0 |
+| V3 Phase 4 · Say it once | 19 | 19 | 0 | 0 | 0 |
+| V4 Phase 4 · Interaction rules | 30 | 30 | 0 | 0 | 0 |
+| V5 Phase 4 · Language, settings, icons, light | 17 | 17 | 0 | 0 | 0 |
+| V6 Phase 4 · Space and navigation | 21 | 21 | 0 | 0 | 0 |
 
 | Check | Feature | Result | Detail |
 |---|---|---|---|
@@ -96,7 +103,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `M2.scene.empty` Scene: empty state | F1 | **PASS** |  |
 | `M2.scene.new-project` Scene: New project dialog with the hosted-inference disclosure | F1 | **PASS** |  |
 | `M2.scene.conversation` Scene: conversation with thread cards | F2 | **PASS** |  |
-| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.00069282) |
+| `M2.real.R2` REAL: 'What is 2+2?' answered in place, zero threads, usage > 0 tokens | F2 | **PASS** | answered in place ("4"), 0 threads, 6 in / 89 out tokens, cost Some(0.00161668) |
 | `M3.new-thread` New work becomes a thread with its own worktree and branch; the report returns to the coordinator | F3 | **PASS** |  |
 | `M3.follow-up` A follow-up reuses the thread and resumes the same native session; cost is a per-turn delta | F2 | **PASS** |  |
 | `M3.thread-composer` The thread composer bypasses the coordinator | F3 | **PASS** |  |
@@ -106,10 +113,10 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `M3.permission` Permission prompt parks the thread; allow / deny / allow-for-thread (survives respawn) | F3 | **PASS** |  |
 | `M3.stop` Stop interrupts the turn; the next message resumes the same session | F3 | **PASS** |  |
 | `M3.ui-thread` UI: message -> thread card -> open thread -> allow permission -> ready for review -> direct follow-up -> review -> merge | F3 | **PASS** |  |
-| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-and-commit, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt containing exactly 'hi' (2 bytes, no newline), committed as 1…" |
-| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session 09ebd2fa, turns 1 -> 2, bye.txt committed |
+| `M3.real.R3` REAL: 'create hello.txt and commit' -> one thread, commit on its branch, Ready for review | F3 | **PASS** | one thread on loom/smoke/t-0001-create-hello-txt-in-demo, commit has hello.txt=hi, state Ready for review, report: "Created hello.txt containing exactly 'hi' (2 bytes, no trailing newline), stage…" |
+| `M3.real.R4` REAL: follow-up routed with send_to_thread to the same native session | F2 | **PASS** | send_to_thread reused t-0001, same native session b0d495c7, turns 1 -> 2, bye.txt committed |
 | `M3.real.R6` REAL: manual mode permission request -> allow -> file exists | F3 | **PASS** | Write asked through the prompt channel, thread went Waiting on you, allow -> perm.txt written |
-| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session 8fb82d12 (reply "RESUMED") |
+| `M3.real.R7` REAL: interrupt within 5 s; next message resumes the same session | F3 | **PASS** | interrupted in 0.11s -> Idle; next message resumed session a4ca02d0 (reply "RESUMED") |
 | `M4.fsm` Thread state machine table (six groups) | F4 | **PASS** |  |
 | `M4.cap` Three tasks -> three threads; the hard ceiling of 2 queues the third until a slot frees | A1 | **PASS** |  |
 | `M4.suggestions` require_go_ahead -> suggestion cards -> Start all (each item starts once) | F2 | **PASS** |  |
@@ -119,16 +126,16 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `M4.uncertain-dispatch` An unconfirmed dispatch is reported after a crash and never retried | A1 | **PASS** |  |
 | `M4.resolve` Resolve, reopen, 7-day idle sweep, message reopens a resolved thread | F4 | **PASS** |  |
 | `M4.needs-input` needs_input parks the thread with its question and notifies | F4 | **PASS** |  |
-| `M4.scene.overview-groups` Scene: Overview with all six groups | F4 | **PASS** |  |
+| `M4.scene.overview-groups` Scene: Overview with its groups (R5.17: grouped by display state; Merging and Done replace Landing, Idle and Resolved, Queued is its own group) | F4 | **PASS** |  |
 | `M4.scene.suggestions` Scene: suggestion and proposal cards | F2 | **PASS** |  |
 | `M4.scene.thread-open` Scene: thread open in the Overview pane | F3 | **PASS** |  |
 | `M4.scene.permission` Scene: permission card | F3 | **PASS** |  |
 | `M4.real.R8` REAL: kill mid-turn, restart -> thread Idle, orphan reaped, resume works | A1 | **PASS** | after a kill mid-turn the thread came back Idle with a "nothing was re-sent" note; the orphaned worker group was reaped, and a message resumed the same session |
-| `M4.real.R9` REAL: two threads on one repository -> distinct worktrees and branches, no cross-talk | F3 | **PASS** | two threads, distinct worktrees and branches (loom/smoke/t-0001-create-a-txt-with-a-and-comm / loom/smoke/t-0002-create-b-txt-with-b-and-comm), each with only its own file |
+| `M4.real.R9` REAL: two threads on one repository -> distinct worktrees and branches, no cross-talk | F3 | **PASS** | two threads, distinct worktrees and branches (loom/smoke/t-0001-create-a-txt / loom/smoke/t-0002-create-b-txt), each with only its own file |
 | `M5.memory-unit` Memory writer: sections, index, history, undo, tombstones, safe file names | F5 | **PASS** |  |
 | `M5.memory-flow` Memory: three inlets, curation, brief injection, memory_update, forget, undo, off switch | F5 | **PASS** |  |
 | `M5.instructions` Instruction proposals need a click; the 16,000 limit holds in the store | F5 | **PASS** |  |
-| `M5.ui-settings` UI: instructions editor (save, limit blocks Save, discard), every Settings tab, Pause | F5 | **PASS** |  |
+| `M5.ui-settings` UI: instructions editor (R5.18: saves on Cmd+Enter with Saved shown, no Save button; past the limit nothing is saved on Cmd+Enter or blur; Escape restores the saved text), every Settings tab, Pause | F5 | **PASS** |  |
 | `M5.scene.settings-general` Scene: Settings > General | F7 | **PASS** |  |
 | `M5.scene.settings-memory` Scene: Settings > Memory | F5 | **PASS** |  |
 | `M5.real.R5` REAL: 'remember the release moved to Friday' -> memory file + index; next thread's brief has it | F5 | **PASS** | remembered in decisions.md with an index line; new thread t-0001's brief contains it |
@@ -178,7 +185,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `M8.pi-parser` pi adapter: RPC record mapping, argv, usage summed per turn, cumulative cost seeded across resume | F7 | **PASS** |  |
 | `M8.pi-engine` pi adapter end to end against fake pi: session, abort, crash, resume, one-shot fenced envelope | F7 | **PASS** |  |
 | `M8.pi-hub` pi threads and a pi coordinator through the same hub; per-task provider override | F7 | **PASS** |  |
-| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 385 out tokens (cost Some(0.001391025)), follow-up resumed the session and recalled BANANA |
+| `M8.real.R10` REAL: a pi thread streams text, records usage, and resumes its session | F7 | **PASS** | pi 1.7.0 thread streamed PONG, usage 4 in / 301 out tokens (cost Some(0.001349025)), follow-up resumed the session and recalled BANANA |
 | `M9.cron` Cron parser and next-fire computation | F10 | **PASS** |  |
 | `M9.schedule` A schedule fires once under the fake clock, routes like a request, and is skipped while paused | F10 | **PASS** |  |
 | `M9.scene.scheduled` Scene: Scheduled tab | F10 | **PASS** |  |
@@ -196,7 +203,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `P1.activity-stream` Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences | T1 | **PASS** |  |
 | `P1.strip-model` Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished) | T1 | **PASS** |  |
 | `P1.dither-field` Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight | T1 | **PASS** |  |
-| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer | T1 | **PASS** |  |
+| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is mirrored above the coordinator composer and answered in the thread (re-pointed by R1) | T1 | **PASS** |  |
 | `P1.ui-launch` UI: the launch letter-mark is gone within 300 ms and a key or press skips it | T1 | **PASS** |  |
 | `P1.ui-first-project` UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration | T1 | **PASS** |  |
 | `P1.no-text-glyph-visuals` Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources | T1 | **PASS** |  |
@@ -204,7 +211,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `P1.scene.strip-quiet` Scene: strip, quiet | T1 | **PASS** |  |
 | `P1.scene.strip-thinking` Scene: strip, coordinator thinking | T1 | **PASS** |  |
 | `P1.scene.strip-tool` Scene: strip, tool running + queued | T1 | **PASS** |  |
-| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the approval above the composer | T1 | **PASS** |  |
+| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the mirror line above the composer (re-pointed by R1) | T1 | **PASS** |  |
 | `P1.scene.strip-parked` Scene: strip, parked on a limit | T1 | **PASS** |  |
 | `P1.scene.strip-finished` Scene: strip, finished | T1 | **PASS** |  |
 | `P1.windowed` Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here) | T1 | **PASS** |  |
@@ -216,7 +223,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
 | `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
 | `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
-| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 56% (resets in 198 min) and 7d 46% (resets in 3.7 d), status allowed; persisted to limits.json |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 5% (resets in 271 min) and 7d 57% (resets in 2.8 d), status allowed; persisted to limits.json |
 | `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
 | `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
 | `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
@@ -225,11 +232,11 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `P3.queue-held` Queued messages are not sent by a stop or at launch: they stay queued across a restart and can be sent by hand | T3 | **PASS** |  |
 | `P3.coordinator` Coordinator composer: its one-shot turn cannot be steered, so Enter and Option+Enter queue while it is busy (listed, removable, in order); Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
 | `P3.pi` pi parity: Enter uses pi's own steering channel mid-run; Option+Enter is held by Loom and sent as a plain prompt after the run | T3 | **PASS** |  |
-| `P3.hints` The modifier picks the mode, and the hint line says what Enter does right now (send / steer / queue-because-it-cannot-steer) and names the other two | T3 | **PASS** |  |
-| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
-| `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
-| `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
-| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA The sleep command finished with no output. I r…" |
+| `P3.hints` The modifier picks the mode, and the send control says what Enter does right now (R4.12: its label Send / Steer / Queue, queue-because-it-cannot-steer named in its tooltip with the other modes); every state's label is the mode Enter sends | T3 | **PASS** |  |
+| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the send control's label and tooltip follow the thread's state (R4.12, was the hint line); each message reaches the CLI once | T3 | **PASS** |  |
+| `P3.ui-coordinator` UI: coordinator composer: the send control says Queue while busy and its tooltip why (R4.12, was the hint line), Stop beside it, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.scene.composer-queue` Scene: both composers with queued messages and their state-aware send controls (R4.12: the hint lines are gone) | T3 | **PASS** |  |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  The 90-second sleep ran in the foreground and exited …" |
 | `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
 | `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
 | `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
@@ -237,7 +244,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `P4.conflict` A files revert stops with a plain explanation when the worktree changed outside the thread (no force, no checkpoint written, chat revert still available) and nothing is reverted under a running turn; a stopped turn is checkpointed too | T4 | **PASS** |  |
 | `P4.no-worktree` A thread that works in the shared repository says in place that its files are not checkpointed; a files revert is refused with that reason | T4 | **PASS** |  |
 | `P4.merge-prune` Checkpoints are excluded from the in-app merge (no checkpoint commit on the base branch), kept across the merge and a pause, and pruned when the project is deleted; a research thread keeps its own in a private repository | T4 | **PASS** |  |
-| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with three revert actions; revert files and undo from the list; a conflict is explained in place and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
+| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with its revert actions (R4.13: one Revert control opening files / chat / both, none on Start); revert files and undo from the list; a conflict is explained in place (one sentence, the hub's explanation behind Details) and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
 | `P4.scene.thread-checkpoints` Scene: checkpoint list with a stopped revert's explanation | T4 | **PASS** |  |
 | `P4.windowed` Windowed screenshot of the checkpoint list is in evidence/phase2/windowed (recorded; not re-run here) | T4 | **PASS** |  |
 | `P4.real.R15` REAL: a real claude thread is checkpointed (hidden refs, untracked file in the snapshot); files revert and undo; a chat revert continues on a fresh real session | T4 | **PASS** | 2 hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered "NO NO" when asked whether it had created a file |
@@ -270,8 +277,8 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `Q1.scene.parked-handoff` Scene: a parked thread offering Continue on pi beside Resume now | U1 | **PASS** |  |
 | `Q1.scene.handoff-unavailable` Scene: the handoff control disabled with its reason when pi is missing | U1 | **PASS** |  |
 | `Q1.scene.handoff-suggestion` Scene: the coordinator's handoff suggestion card | U1 | **PASS** |  |
-| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9928 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-9928 ORCHID-9928"; usage rows by provider: claude 1, pi 2 |
-| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9937 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-9937 Answered the code-word question from the handof…"; usage rows by provider: pi 1, claude 2 |
+| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-84032 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-84032 Answered the code-word question without using …"; usage rows by provider: claude 1, pi 2 |
+| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-84040 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-84040 ORCHID-84040"; usage rows by provider: pi 1, claude 2 |
 | `Q1.windowed` Windowed screenshot of the handoff event with its packet open is in evidence/phase3/windowed (recorded; not re-run here) | U1 | **PASS** |  |
 | `Q2.fan-out` A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout | U2 | **PASS** |  |
 | `Q2.pinned-base` Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared | U2 | **PASS** |  |
@@ -292,7 +299,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `Q2.scene.compare-picked` Scene: a picked group: the winner merged, two attempts archived with Reopen | U2 | **PASS** |  |
 | `Q2.scene.fanout-overview` Scene: the fan-out in the Overview and its card in the conversation | U2 | **PASS** |  |
 | `Q2.scene.fanout-suggestion` Scene: the coordinator's fan-out suggestion card | U2 | **PASS** |  |
-| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 0dea513: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 8s $0.01; t-0002: +1 -0 ["greeting.txt"] 8s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
+| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 89fd353: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 7s $0.01; t-0002: +1 -0 ["greeting.txt"] 5s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
 | `Q2.windowed` Windowed screenshot of the fan-out compare view is in evidence/phase3/windowed (recorded; not re-run here) | U2 | **PASS** |  |
 | `Q3.engine-list` Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated | U3 | **PASS** |  |
 | `Q3.engine-parse` A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from | U3 | **PASS** |  |
@@ -315,8 +322,8 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `Q3.scene.import-list` Scene: the import list with claude and pi, same and different folders, resumable and read-only | U3 | **PASS** |  |
 | `Q3.scene.import-thread` Scene: an imported thread with its imported transcript and Loom's first turn | U3 | **PASS** |  |
 | `Q3.scene.import-readonly` Scene: a read-only import with Continue as new thread | U3 | **PASS** |  |
-| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 56c0fc96-5663-4cb9-8cba-3eadade4ffc3 told MAGNOLIA-10038 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10038 MAGNOLIA-10038"; the record grew 25 ->  |
-| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22a8a-73bc-76bb-91ce-32302116bc08 told MAGNOLIA-10046 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10046 MAGNOLIA-10046"; the record grew 6 -> 9 lin |
+| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 7df5f6f6-9e28-4280-b85d-5c1d4da96a08 told MAGNOLIA-84142 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-84142 MAGNOLIA-84142"; the record grew 25 ->  |
+| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22ef5-2bdd-72cb-b2a4-8772c5716535 told MAGNOLIA-84149 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-84149 MAGNOLIA-84149"; the record grew 6 -> 9 lin |
 | `Q3.windowed` Windowed screenshot of the import list is in evidence/phase3/windowed (recorded; not re-run here) | U3 | **PASS** |  |
 | `Q4.fuzzy` Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties | U4 | **PASS** |  |
 | `Q4.todo-logic` Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence | U4 | **PASS** |  |
@@ -341,7 +348,7 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `Q4.pick-guard` Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off | U4 | **PASS** |  |
 | `Q4.windowed` Windowed screenshots of the prompt picker and of a merge refused by a blocking todo are in evidence/phase3/windowed (recorded; not re-run here) | U4 | **PASS** |  |
 | `Q5.icon-set` Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark) | U5 | **PASS** |  |
-| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps | U5 | **PASS** |  |
+| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles differ in structure and density at sidebar size (R5.19: was distinct Bayer patterns), the letter-marks keep their hues | U5 | **PASS** |  |
 | `Q5.icon-hub` Hub: UpdateProject stores a chosen icon in project.json, refuses an unknown id (falls back to the default), leaves it alone on other edits, and the restarted hub reports it; nothing reaches the CLI | U5 | **PASS** |  |
 | `Q5.ui-icons` UI: a new project shows the default letter-mark in its sidebar row and the Overview; the Settings picker offers every icon as a named radio; choosing a teal letter-mark, then a dither tile, shows in the sidebar and the Overview without changing the row height, and survives a relaunch | U5 | **PASS** |  |
 | `Q5.ui-test-notification` UI: Send test notification posts one labelled test through the poster seam even with Loom in front; unbundled (the real path in this test binary) and unavailable it says so in words and posts nothing; a real park posts only when Loom is not in front, an ordinary turn does not | U5 | **PASS** |  |
@@ -352,6 +359,136 @@ Generated from `evidence/all/verify.json` (run 2026-11-29T19:41:17-0800, real-CL
 | `Q5.scene.sidebar-icons` Scene: the sidebar with projects carrying different icons (the default included) beside the selected, working, waiting and unread row states | U5 | **PASS** |  |
 | `Q5.scene.settings-notify` Scene: Settings with the Send test notification button and what it says when notifications are unavailable | U5 | **PASS** |  |
 | `Q5.windowed` Windowed screenshot of the project icon picker is in evidence/phase3/windowed (recorded; not re-run here) | U5 | **PASS** |  |
+| `R1.perm-one-card` One live permission card: with the thread open, perm:req-1:allow once, no cperm: key, the mirror line in the conversation, Allow once on screen once | V1 | **PASS** |  |
+| `R1.perm-two-requests` Two open requests, one thread open: two mirror lines, one live card (the open thread's), no decision buttons for the other thread anywhere | V1 | **PASS** |  |
+| `R1.perm-live-look` The live card differs in kind: the raised surface with its shadow and a solid warning rule on its leading edge; the mirror line is lighter (no fill, no shadow) | V1 | **PASS** |  |
+| `R1.perm-mirror-tracks` UI: the mirror and the live card are one request: the mirror opens the thread, answering there closes both in the same update, a second request brings both back with its own id (fake CLI) | V1 | **PASS** |  |
+| `R1.pick-refusal-unit` One refusal prediction (Option<reason>): still working, merging, the hub's block, uncommitted changes, blocking todos (counted, plural), the checkout blocker; a stale mid-turn block yields to the live state | V1 | **PASS** |  |
+| `R1.diff-summary-unit` The card's one-line diff summary: count, then the file with the most lines changed and its +a -b; the count alone without per-file numbers | V1 | **PASS** |  |
+| `R1.compare-honest` Compare, 3 attempts: the uncommitted and the working attempt have Pick disabled with the cause directly above it; the clean one is enabled with no reason line; a diff summary per card | V1 | **PASS** |  |
+| `R1.compare-shape` Compare cards size to their content: no card taller than 1.4x the extent of its children (tree assertion) | V1 | **PASS** |  |
+| `R1.compare-todos` Blocking todos refuse every pick and say so at the button ('2 blocking todos unchecked') | V1 | **PASS** |  |
+| `R1.pick-follows-prediction` UI: an enabled Pick is only ever shown when the prediction is None, and the reason line exactly when it is not, as the candidate, the live state and the todos change | V1 | **PASS** |  |
+| `R1.compare-sizes` UI: compare cards measured headless: height at most 1.4x their content, and each carries its diff summary | V1 | **PASS** |  |
+| `R1.strip-fit-unit` The strip's pure priority fit: order (waiting, parked, stall, working, coordinator, queued), the waiting segment never drops, the summary counts what dropped, the exact-fit edge, a lone segment squeezed | V1 | **PASS** |  |
+| `R1.strip-1280` Crowded strip at 1280: every segment and the summary lie inside strip-line; waiting on you is shown | V1 | **PASS** |  |
+| `R1.strip-900` Crowded strip at 900x600: '+N more' present, every shown segment inside strip-line, waiting on you kept | V1 | **PASS** |  |
+| `R1.strip-no-cut` UI: in the fitted strip no text is cut (text_cut) or reaches under the right-edge fade, at 1280 and 900; every segment is shown or counted | V1 | **PASS** |  |
+| `R1.strip-field-blocks` At strip size the field draws coarse density blocks (a quarter of the cells, each at least two pitches): density reads, waiting is an even tone, same lit fraction as the dot field | V1 | **PASS** |  |
+| `R1.no-text-glyph-visuals` Hard rule holds with the mirror line, the reason line and the strip summary | V1 | **PASS** |  |
+| `R1.scene.permission-two` Scene: two open requests, one live card and two mirror lines | V1 | **PASS** |  |
+| `R1.scene.compare-todos` Scene: compare with every kind of refused pick | V1 | **PASS** |  |
+| `R1.scene.strip-crowded` Scene: the strip with seven segments at once | V1 | **PASS** |  |
+| `R1.windowed.permission` Windowed screenshot of a pending permission with its buttons in exactly one place is in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R1.windowed.compare` Windowed screenshot of the 3-attempt compare with a refusal-predicted attempt disabled and its reason is in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R1.windowed.strip` Windowed screenshots of the crowded strip at standard width and at 900 px, dropped segments summarised and nothing cut, are in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R2.trunc-unit` The one truncation component: exactly three modes; display_path makes a path relative to the deepest root holding it (a named root prefixes its name), abbreviates home to ~ outside every root, rewrites paths inside tool details and leaves the rest | V2 | **PASS** |  |
+| `R2.lint` Lint: no .truncate*(), .max_lines( or clip( in crates/loom-app/src outside trunc.rs (empty allowlist) | V2 | **PASS** |  |
+| `R2.middle-mode` UI: middle mode keeps head and tail (the header's 60-character branch, a deep tool path, a path outside the roots), the whole value as tooltip; the id and model never shrink | V2 | **PASS** |  |
+| `R2.end-mode` UI: end mode cuts the long prompt description at the end with the whole text as tooltip; a preview that fits has no tooltip | V2 | **PASS** |  |
+| `R2.wrap-mode` UI: wrap mode: the 90-character title occupies two lines in the thread header; longer still it stays at two lines, cut, with the tooltip; a short title is one line | V2 | **PASS** |  |
+| `R2.chips` UI: context chips are at most their max width, cut the path in the middle with the whole path as tooltip, and keep the remove control whole and full size | V2 | **PASS** |  |
+| `R2.header-meta` Thread header meta: t-0001 · opus · <branch>, the repository dropped, the branch middle-cut with its tooltip, the title in the header whole on two lines | V2 | **PASS** |  |
+| `R2.paths-thread` Tool rows: a path in the worktree reads relative to it, one outside reads from ~, no /Users/you path on screen | V2 | **PASS** |  |
+| `R2.paths-import` Import list: directories relative to the project root (~ outside it); an absolute path only in a folder-difference warning, middle-cut | V2 | **PASS** |  |
+| `R2.chips-scene` New project dialog with long chips: every chip at most 420 pt wide, each remove control inside its chip | V2 | **PASS** |  |
+| `R2.system-line-900` At 900x600 with a thread open, the conversation's system line ('Saved to memory: ...') wraps inside the column (failed before R2) | V2 | **PASS** |  |
+| `R2.toolbar-title` At 900x600 the toolbar's project title is cut with the whole name as tooltip (R6: the scene's project has a long name, since the coordinator pane now keeps 316 pt at 900 and the short name fits) | V2 | **PASS** |  |
+| `R2.group-header` Overview group headers: the count is its own element, the header reads as words ('Waiting on you, 1 thread') | V2 | **PASS** |  |
+| `R2.counts-unit` One counting helper: plural, irregular plural and counted phrases read right at 0, 1, 2, 100 and past 999 | V2 | **PASS** |  |
+| `R2.counts-strip` Strip counts at 0, 1, 2 and 100: waiting on you, the coordinator's 'waiting on n threads', queued messages | V2 | **PASS** |  |
+| `R2.strip-whole-titles` The strip model passes thread titles whole (no character clipping); the view cuts them to the room there is | V2 | **PASS** |  |
+| `R2.counts-ui` UI: generated counts 0, 1, 2 and 100 rendered: group headers (label, count element, words), the strip's waiting and coordinator counts, the checkpoint files-changed pill | V2 | **PASS** |  |
+| `R2.no-text-glyph-visuals` Hard rule holds with the truncation component and the meta separators | V2 | **PASS** |  |
+| `R2.scene.long-values` Scene: long values on every surface that cuts text (each truncation mode) | V2 | **PASS** |  |
+| `R2.scene.long-values-dialog` Scene: the New project dialog with long context chips | V2 | **PASS** |  |
+| `R3.thinking-once` Thinking state: 'Coordinator is thinking' is on screen exactly once (the strip); no conversation live row before text streams; the only dither field outside a thread panel is strip-field (the open thread's own status field stays) | V3 | **PASS** |  |
+| `R3.strip-thinking` The phase 2 thinking scene says it once too: the sentence only in the strip, no conversation live row (P1.scene.strip-thinking's key list re-pointed from conv-stream) | V3 | **PASS** |  |
+| `R3.sidebar-goal` Sidebar: a busy project's row shows its goal, never activity text or a busy mark; a project without a goal shows its open-thread count; Paused is a word beside the name with the goal kept; every project row has the same height | V3 | **PASS** |  |
+| `R3.ui-once` UI: through a real run (fake CLI) the thinking sentence is on screen once, with no conversation live row and no second dither field, and the sidebar row keeps its line; the thread card that lands shows title, id and what was asked with no state or branch, the rail row carries the live state, one press opens the thread | V3 | **PASS** |  |
+| `R3.ui-sidebar-wrap` UI: the sidebar goal wraps to two lines, cut past them with the whole goal as tooltip (none when it fits); rows of one height; the row is a list item with the name and goal as its name and Paused in its description; a press selects the project | V3 | **PASS** |  |
+| `R3.dispatch-card` Conversation thread cards are dispatch records: thread-card:t-0002 shows no state label while thread:t-0002 in the rail carries Working; the card shows its id and what was asked | V3 | **PASS** |  |
+| `R3.fanout-record` The conversation's fan-out card is the record plus Compare: no per-attempt live counts or dots (the rail has them) | V3 | **PASS** |  |
+| `R3.handoff-card` The handoff card is titled 'Handoff packet' with the subline 'From claude to pi · written by pi (haiku), one call, no tools' (the thread's name is not repeated on the card) | V3 | **PASS** |  |
+| `R3.handoff-continued` The 'Continued as a new thread' variant keeps its own wording in the same two-line shape | V3 | **PASS** |  |
+| `R3.handoff-unit` The handoff event's author sentence reads back (written, assembled from the record, unrecognised), and the card's two lines are assembled from the event's fields, honest about a summary assembled from the record | V3 | **PASS** |  |
+| `R3.no-text-glyph-visuals` Hard rule holds with the rebuilt project row and cards | V3 | **PASS** |  |
+| `R3.lint` Truncation lint holds: the sidebar goal is cut by the one component | V3 | **PASS** |  |
+| `R3.scene.say-once` Scene: the coordinator thinking said once (the strip), with a thread working in its panel and the sidebar's goals | V3 | **PASS** |  |
+| `R3.scene.dispatch-records` Scene: thread cards and a fan-out card as dispatch records beside the rail | V3 | **PASS** |  |
+| `R3.scene.handoff-continued` Scene: the handoff card's 'Continued as a new thread' variant | V3 | **PASS** |  |
+| `R3.scene.handoff-card` Scene: the handoff card with its packet closed: 'Handoff packet' over 'From claude to pi · written by …', the thread's name nowhere on the card | V3 | **PASS** |  |
+| `R3.handoff-card-shown` The handoff card in view: its title says 'Handoff packet', its subline 'From claude to pi', and the thread's name appears once in the thread panel (its header) | V3 | **PASS** |  |
+| `R3.windowed.thinking` Windowed screenshot of the thinking state with the sentence in exactly one place is in evidence/phase4/windowed (recorded; not re-run here) | V3 | **PASS** |  |
+| `R3.windowed.records` Windowed screenshots of the dispatch-record cards beside the rail and of the handoff packet card are in evidence/phase4/windowed (recorded; not re-run here) | V3 | **PASS** |  |
+| `R4.send-unit` Every state of both composers: the send control's label is the mode Enter sends (Send idle, Queue mid-turn for the coordinator, Steer mid-turn for a thread, Queue for a provider that cannot steer), the tooltip says what Enter and the modifiers do, a refusing state keeps its label and gives the reason | V4 | **PASS** |  |
+| `R4.composers-idle` Both composers idle: 'Send' on each send control, its tooltip the Enter rule, no hint paragraph, no inline 'Goes straight to this thread', no Stop | V4 | **PASS** |  |
+| `R4.composers-midturn` Both composers mid-turn: 'Queue' with Stop beside it (both visible, Stop with its tooltip), 'Steer' on the thread, tooltips naming Cmd+Enter and Option+Enter, no hint paragraph | V4 | **PASS** |  |
+| `R4.composer-fits-900` At 900x600, idle and mid-turn (Stop, Queue and Fan out in the row), nothing in either composer leaves its composer (failed before R4: the last control crossed the border) | V4 | **PASS** |  |
+| `R4.readonly-card` A read-only import says why inside its composer card (no hint line under it, no send control) | V4 | **PASS** |  |
+| `R4.ui-send` UI: through a run (fake CLI) the coordinator's control says Send, then Queue mid-turn with Stop beside it; pressing it queues; Stop ends the turn and Send returns; the thread's says Steer while its turn runs and Send after; no hint paragraph anywhere | V4 | **PASS** |  |
+| `R4.checkpoints-four` Checkpoints tab with Start and four checkpoints: exactly four Revert controls, none on the Start row, no three-button rows; the stopped revert is one sentence plus Details | V4 | **PASS** |  |
+| `R4.checkpoints-menu` The open Revert menu: Revert files, Revert chat, Revert both under its trigger (right edges aligned), Revert both as its own label (its warning colour is asserted in R4.ui-revert-menu: the tree JSON carries no colours) | V4 | **PASS** |  |
+| `R4.checkpoints-details` Details opens the hub's full explanation (Nothing was reverted, the file names) under the one sentence | V4 | **PASS** |  |
+| `R4.ui-revert-menu` UI: four Revert controls and none on Start; the menu enters with the house motion (faded and scaled just after the press), sits under its trigger with right edges aligned, Revert both in the warning colour; while the thread works every option is disabled with its reason and does nothing | V4 | **PASS** |  |
+| `R4.blocked-unit` The hub's stopped revert carries the files changed outside the thread (so the banner can be one sentence with the names behind Details); other refusals carry none | V4 | **PASS** |  |
+| `R4.tooltip-lint` Lint: no bare IconButton::new( in crates/loom-app/src outside theme::icon_button, which sets the label and the tooltip | V4 | **PASS** |  |
+| `R4.tooltips-main` Main screen: every icon-only control has a tooltip (toolbar settings and Overview toggle, sidebar toggle, library button, strip field) | V4 | **PASS** |  |
+| `R4.tooltips-thread` Thread panel and composers: back, thread actions, library, Stop and the queued messages' remove controls have tooltips | V4 | **PASS** |  |
+| `R4.tooltips-cards` Cards and lists: suggestion Start, prompt edit and delete (picker and Settings), library open / reveal / remove, schedule delete, comment delete, todo delete, chip remove, icon tiles and the sidebar's dots all have tooltips | V4 | **PASS** |  |
+| `R4.ui-tooltip-timing` UI: the house tooltip waits a short delay before showing an icon's label, then shows the next icon's label along the toolbar at once | V4 | **PASS** |  |
+| `R4.picker-anchored` The picker opened by each composer's library button: its bottom edge meets the composer's top edge (within the gap) and it shares the composer's horizontal extent, at 1280 and at 900x600 (it spilled over the neighbouring pane at 460 pt before R4) | V4 | **PASS** |  |
+| `R4.ui-picker` UI: the picker opened by the button is attached to its composer's top edge at its width and enters with the appear motion, for both composers at 900 and 1280; opened by Cmd+P it is in the same place with no entrance | V4 | **PASS** |  |
+| `R4.materialize` MATERIALIZE is 0.5 s with its ease unchanged; the motion token test covers it and the tooltip timing | V4 | **PASS** |  |
+| `R4.no-text-glyph-visuals` Hard rule holds with the labelled send controls, the Revert menu and the tooltips | V4 | **PASS** |  |
+| `R4.lint` Truncation lint holds: the composer's model line and the stopped revert's file names are cut by the one component | V4 | **PASS** |  |
+| `R4.scene.composer-idle` Scene: both composers idle, each send control labelled Send | V4 | **PASS** |  |
+| `R4.scene.composer-midturn` Scene: both composers mid-turn: Stop beside Queue, Steer on the thread | V4 | **PASS** |  |
+| `R4.scene.checkpoints-menu` Scene: the checkpoints tab with one Revert menu open | V4 | **PASS** |  |
+| `R4.scene.checkpoints-details` Scene: a stopped revert with its Details open | V4 | **PASS** |  |
+| `R4.scene.picker-composer` Scene: the picker attached to the coordinator composer | V4 | **PASS** |  |
+| `R4.scene.picker-thread-composer` Scene: the picker attached to the thread composer | V4 | **PASS** |  |
+| `R4.windowed.composers` Windowed screenshots of both composers idle and mid-turn (labels on the send controls, no hint paragraph) are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R4.windowed.checkpoints` Windowed screenshots of the checkpoints tab (one Revert per checkpoint) and of its open menu are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R4.windowed.tooltip` Windowed screenshot showing a tooltip on an icon-only control, and one of the picker attached to its composer, are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R5.display-unit` One mapping from the engine's states to seven display states (Waiting on you, Ready for review, Parked on limit, Working, Queued, Merging, Done): a limit park (auto or manual) is Parked, Landing is Merging, Idle and Resolved are Done; seven labels and group keys, none of them Landing / Idle / Resolved; ThreadMeta::display_state reads the park | V5 | **PASS** |  |
+| `R5.prompt-states` The coordinator's thread table names states as the user sees them (Done, Merging, Queued, Parked on limit (reason), Ready for review), never landing / idle / (queued); the system prompt says neither Landing nor Idle; set_thread_state keeps its identifiers so an old-vocabulary reply still works | V5 | **PASS** |  |
+| `R5.state-names-lint` Lint: no string literal in crates/loom-app/src or in the coordinator prompt contains Landing or Idle as a state name (the one allowed match is set_thread_state's quoted identifier list) | V5 | **PASS** |  |
+| `R5.overview-states` Overview rail with all seven display states: groups in the table's order, the manual park in its own group (not Waiting on you), idle and resolved both under Done, Merging for the landing thread, no Landing / Idle / Resolved on screen, at most four dot colours by construction (theme::state_color) | V5 | **PASS** |  |
+| `R5.ui-overview-groups` UI: the rail groups by display state in order with their labels; the parked thread is outside Waiting on you; what counts as waiting on you (the strip) is unchanged | V5 | **PASS** |  |
+| `R5.settings-general` Settings General: no Save or Discard control anywhere, the copy in the user's terms (the coordinator Provider says what the choice means: whose plan it uses; nothing about structured replies or JSON blocks) | V5 | **PASS** |  |
+| `R5.ui-settings` UI: edit the name, leave the field: the hub stores it and Saved shows beside it, then goes; Escape restores the saved value and stays on the page; Enter commits; a switch applies at once with Saved; leaving the page commits a half-typed goal; with nothing to restore Escape still leaves | V5 | **PASS** |  |
+| `R5.tiles-pairwise` The four dither tiles rendered at the sidebar's 16 pt to coverage grids: every pair differs by at least 0.12 mean coverage per pixel at 2x and 0.06 at a 4x4 glance; the diagonal is sparse, the gradient dense, the ring hollow | V5 | **PASS** |  |
+| `R5.letter-colours` The letter-marks keep their hues with chroma pulled toward the accent family (at most three quarters of before and six tenths of the accent's) | V5 | **PASS** |  |
+| `R5.sidebar-icons` Every built-in icon in the sidebar at its own 16 pt, light and dark | V5 | **PASS** |  |
+| `R5.light-theme` Measured: in light, base / muted / faint text contrast on the page and on a card, the page-sidebar, page-card and card-raised lightness steps and a card border against the page are each at least dark's (light pass only; dark untouched) | V5 | **PASS** |  |
+| `R5.banner` Merge-refused banner spans the content width; every todo row has the same two lines (file:line and thread, or 'no file reference' in the same slot); every checkbox is at least the kit's 24 pt control size | V5 | **PASS** |  |
+| `R5.no-text-glyph-visuals` Hard rule holds with the redesigned tiles and the Saved marks | V5 | **PASS** |  |
+| `R5.lint` Truncation lint holds with the banner's reference slot and the Settings fields | V5 | **PASS** |  |
+| `R5.scene.overview-states` Scene: the Overview rail with all seven display states | V5 | **PASS** |  |
+| `R5.scene.sidebar-icons-all` Scene: every built-in icon in the sidebar | V5 | **PASS** |  |
+| `R5.banner-says-once` The merge-refused banner gives the count and what to do; each blocking todo is named once, by its row | V5 | **PASS** |  |
+| `R6.rail-unit` Pane widths at a window width: at 1280 every pane keeps its width (rail 440); the coordinator yields first to its minimum (316), then the rail to its minimum (384), then the sidebar; the empty-project rule (hide once per entry, restore what it hid, a first thread opens the rail unless it was closed by hand, the saved layout keeps the user's open rail) | V6 | **PASS** |  |
+| `R6.prose-unit` Inline code wraps whole: every break opportunity inside a code span is closed (word joiners, no-break spaces), prose and fenced code are untouched, copying gives back exactly what was written | V6 | **PASS** |  |
+| `R6.chars-per-line` UI: in thread-open at 1280x800 every full line of a known paragraph of thread prose holds at least 45 characters (the panel opens at 440 pt); narrowed by hand to its minimum it still averages 44 or more | V6 | **PASS** |  |
+| `R6.yield-order` UI: at 1000x700 the coordinator pane is at its minimum and the thread panel has given only the rest; at 900x560 the panel is at its minimum, the coordinator at its own and the sidebar has given the remainder | V6 | **PASS** |  |
+| `R6.code-whole` UI: in code-wrap the inline code span that falls at a line end is one fragment, one line tall, starting a line (it moved down whole) | V6 | **PASS** |  |
+| `R6.code-whole-scene` code-wrap at 1280x800: the code span is one mark, one line tall, inside the thread panel | V6 | **PASS** |  |
+| `R6.no-overflow-900` UI: at 900x560 (the app's minimum) no element crosses its container horizontally in fifteen main scenes (conversation, thread open, Overview, permission, composers mid-turn, Context, Scheduled, long values, code-wrap, both empty-rail scenes, Compare, Review, Settings, the crowded strip); the composer's action row fits | V6 | **PASS** |  |
+| `R6.composer-900` thread-open at 900x560: the coordinator composer's actions lie inside the composer (failed before R6) and the thread panel is at its 384 pt minimum | V6 | **PASS** |  |
+| `R6.rail-empty` rail-empty: a fresh project with no threads has the rail hidden and the conversation using the width; the toggle is there | V6 | **PASS** |  |
+| `R6.rail-empty-opened` rail-empty-opened: opened by hand, the rail shows the empty Threads tab with Context and Scheduled beside it | V6 | **PASS** |  |
+| `R6.ui-rail` UI: a fresh project opens with the rail hidden and the width given to the conversation; the toggle still opens it; untouched, the first thread opens it by itself; closed by hand in the session, it stays closed (fake CLI) | V6 | **PASS** |  |
+| `R6.chrome` UI: Compare, Review and Settings keep the main screen's titlebar row (no key in it the main screen lacks; the project's name in the middle; no Back); Back and the surface's title share the content header below it; Escape goes back from each | V6 | **PASS** |  |
+| `R6.chrome-scenes` compare, review and settings-general: Back is below the titlebar inset, inside the page header with the title, and the toolbar's title is the project's name | V6 | **PASS** |  |
+| `R6.no-text-glyph-visuals` Hard rule holds with the page header and the code chips | V6 | **PASS** |  |
+| `R6.lint` Truncation lint holds with the page header's title | V6 | **PASS** |  |
+| `R6.tooltips` Tooltip lint holds | V6 | **PASS** |  |
+| `R6.scene.rail-empty` Scene: a fresh project, rail hidden | V6 | **PASS** |  |
+| `R6.scene.rail-empty-opened` Scene: a fresh project, rail opened by hand | V6 | **PASS** |  |
+| `R6.scene.code-wrap` Scene: inline code at a line end in the thread panel | V6 | **PASS** |  |
+| `R6.windowed.fresh-project` Windowed screenshot of a fresh project using the width the hidden rail gives back is in evidence/phase4/windowed (recorded; not re-run here) | V6 | **PASS** |  |
+| `R6.windowed.panel-chrome` Windowed screenshots of the wider thread panel (standard and 900 px) and of Compare and Settings with Back in the content header are in evidence/phase4/windowed (recorded; not re-run here) | V6 | **PASS** |  |
 <!-- SCORECARD:END -->
 
 ## Blocked or deferred, and why
@@ -444,7 +581,7 @@ ladder, phase 1 included, is in the first scorecard of this file: PASS 167 · FA
 DEFERRED 3.
 
 <!-- PHASE2-SCORECARD:BEGIN -->
-Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0**.
+Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (2026-11-30T16:17:19-0800, real-CLI checks on): **PASS 56 · FAIL 0 · BLOCKED 1 · DEFERRED 0**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
@@ -460,7 +597,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P1.activity-stream` Hub: the activity stream names each real tool event, a permission wait, and empties when the turn ends; coordinator outcomes are sentences | T1 | **PASS** |  |
 | `P1.strip-model` Strip: one truth per subject (All quiet, coordinator, per-thread chip with action + elapsed, queued, waiting pinned + counted, stall named, park countdown, finished) | T1 | **PASS** |  |
 | `P1.dither-field` Dither field: real Bayer matrix; quiet still, thinking wave, tool density, waiting freeze, park refill, finished band; density continuous and retargetable mid-flight | T1 | **PASS** |  |
-| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is answered above the coordinator composer | T1 | **PASS** |  |
+| `P1.ui-strip` UI: the strip follows a real run (quiet -> thinking -> outcome -> waiting with Dock count -> tool with elapsed -> finished -> quiet); a worker's approval is mirrored above the coordinator composer and answered in the thread (re-pointed by R1) | T1 | **PASS** |  |
 | `P1.ui-launch` UI: the launch letter-mark is gone within 300 ms and a key or press skips it | T1 | **PASS** |  |
 | `P1.ui-first-project` UI: the first project's name materialises through a dither veil once (not for a second project, not after relaunch); the empty state carries the still halftone illustration | T1 | **PASS** |  |
 | `P1.no-text-glyph-visuals` Hard rule: no ASCII or text glyphs as visuals (no spinner/loader component, no glyph-art characters) anywhere in the app's sources | T1 | **PASS** |  |
@@ -468,7 +605,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P1.scene.strip-quiet` Scene: strip, quiet | T1 | **PASS** |  |
 | `P1.scene.strip-thinking` Scene: strip, coordinator thinking | T1 | **PASS** |  |
 | `P1.scene.strip-tool` Scene: strip, tool running + queued | T1 | **PASS** |  |
-| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the approval above the composer | T1 | **PASS** |  |
+| `P1.scene.strip-waiting` Scene: strip, waiting on you, with the mirror line above the composer (re-pointed by R1) | T1 | **PASS** |  |
 | `P1.scene.strip-parked` Scene: strip, parked on a limit | T1 | **PASS** |  |
 | `P1.scene.strip-finished` Scene: strip, finished | T1 | **PASS** |  |
 | `P1.windowed` Windowed screenshots of the strip in each state (quiet, thinking, tool, waiting, parked, finished) are in evidence/phase2/windowed (recorded; not re-run here) | T1 | **PASS** |  |
@@ -480,7 +617,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P2.ui-park` UI: a park is a strip countdown (not 'waiting on you'), the thread says when it resumes, the Overview shows 5h and 7d bars with reset countdowns, and the resume is named on the strip and in the thread | T2 | **PASS** |  |
 | `P2.ui-manual` UI: a limit with no reset time is counted as waiting on you, the thread says 'manual resume only', it does not resume by itself, and Resume now resumes it | T2 | **PASS** |  |
 | `P2.scene.thread-parked` Scene: a parked thread with its park line and Resume now | T2 | **PASS** |  |
-| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 56% (resets in 198 min) and 7d 46% (resets in 3.7 d), status allowed; persisted to limits.json |
+| `P2.real.R12` REAL: a real claude turn reports both windows with their own reset times; the limits strip's data is live and persisted | T2 | **PASS** | claude reported 5h 5% (resets in 271 min) and 7d 57% (resets in 2.8 d), status allowed; persisted to limits.json |
 | `P2.limit-real` REAL: a genuine usage-limit stop parks and resumes a thread | T2 | **BLOCKED** | a real usage-limit stop cannot be provoked on purpose without exhausting Derek's plan (the brief forbids it). Park, restart-survival, reset + grace resume, manual-only and the no-re-send rule are proved against the fake CLI (P2.park-resume, P2.manual-only, P2.ui-park, P2.ui-manual); what a real stop looks like on the wire is still the S8 heuristic (M7.limit-real). |
 | `P3.engine-replay` Engine: the CLI's replay of a user message tells a mid-turn steer from the start of a turn (a live capture of a real steer, and its shapes) | T3 | **PASS** |  |
 | `P3.steer` Enter while a turn runs steers it: the message is folded into the running turn (one turn, marked steered, no slot held for a turn that never comes); with no tool step left it runs as its own turn and does not claim otherwise | T3 | **PASS** |  |
@@ -489,11 +626,11 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P3.queue-held` Queued messages are not sent by a stop or at launch: they stay queued across a restart and can be sent by hand | T3 | **PASS** |  |
 | `P3.coordinator` Coordinator composer: its one-shot turn cannot be steered, so Enter and Option+Enter queue while it is busy (listed, removable, in order); Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
 | `P3.pi` pi parity: Enter uses pi's own steering channel mid-run; Option+Enter is held by Loom and sent as a plain prompt after the run | T3 | **PASS** |  |
-| `P3.hints` The modifier picks the mode, and the hint line says what Enter does right now (send / steer / queue-because-it-cannot-steer) and names the other two | T3 | **PASS** |  |
-| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the hint follows the thread's state; each message reaches the CLI once | T3 | **PASS** |  |
-| `P3.ui-coordinator` UI: coordinator composer: the hint says Enter queues while busy and why, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
-| `P3.scene.composer-queue` Scene: both composers with queued messages and hint lines | T3 | **PASS** |  |
-| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  BANANA The sleep command finished with no output. I r…" |
+| `P3.hints` The modifier picks the mode, and the send control says what Enter does right now (R4.12: its label Send / Steer / Queue, queue-because-it-cannot-steer named in its tooltip with the other modes); every state's label is the mode Enter sends | T3 | **PASS** |  |
+| `P3.ui-thread` UI: thread composer: Enter steers (transcript says steered), Option+Enter lists queued messages with remove controls and the strip says queued, Cmd+Enter interrupts and sends; the send control's label and tooltip follow the thread's state (R4.12, was the hint line); each message reaches the CLI once | T3 | **PASS** |  |
+| `P3.ui-coordinator` UI: coordinator composer: the send control says Queue while busy and its tooltip why (R4.12, was the hint line), Stop beside it, queued messages are listed and removable, Cmd+Enter stops the turn and sends | T3 | **PASS** |  |
+| `P3.scene.composer-queue` Scene: both composers with queued messages and their state-aware send controls (R4.12: the hint lines are gone) | T3 | **PASS** |  |
+| `P3.real.R13` REAL: a message sent while a real claude turn runs is taken into that turn (acknowledged mid-turn, one turn) and shapes the reply | T3 | **PASS** | a message sent mid-turn was acknowledged by the CLI inside the running turn (1 turn, marked steered) and shaped the reply: "DONE  The 90-second sleep ran in the foreground and exited …" |
 | `P3.real.R14` REAL: a real pi run accepts a mid-run steer on its steering channel (one settled run, reply shows it) | T3 | **PASS** | pi 1.7.0 accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it |
 | `P4.git` Checkpoint plumbing: a snapshot holds tracked, staged and untracked files through a temporary index and moves nothing; restore writes files back, removes new ones, leaves HEAD alone and is undoable; an outside change is detected; a plain folder gets a private repository | T4 | **PASS** |  |
 | `P4.every-turn` Every ended turn writes a checkpoint: full worktree state incl. untracked files in refs/loom/checkpoints/<project>/<thread>/<turn>, with summary, files-changed count, transcript position and session alongside; hidden from branches and the worktree | T4 | **PASS** |  |
@@ -501,7 +638,7 @@ Phase 2 checks only (P1-P5), from the same run of `evidence/all/verify.json` (20
 | `P4.conflict` A files revert stops with a plain explanation when the worktree changed outside the thread (no force, no checkpoint written, chat revert still available) and nothing is reverted under a running turn; a stopped turn is checkpointed too | T4 | **PASS** |  |
 | `P4.no-worktree` A thread that works in the shared repository says in place that its files are not checkpointed; a files revert is refused with that reason | T4 | **PASS** |  |
 | `P4.merge-prune` Checkpoints are excluded from the in-app merge (no checkpoint commit on the base branch), kept across the merge and a pause, and pruned when the project is deleted; a research thread keeps its own in a private repository | T4 | **PASS** |  |
-| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with three revert actions; revert files and undo from the list; a conflict is explained in place and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
+| `P4.ui-checkpoints` UI: the checkpoint list shows each turn (time, summary, files changed) with its revert actions (R4.13: one Revert control opening files / chat / both, none on Start); revert files and undo from the list; a conflict is explained in place (one sentence, the hub's explanation behind Details) and forces nothing; chat revert rewinds the conversation | T4 | **PASS** |  |
 | `P4.scene.thread-checkpoints` Scene: checkpoint list with a stopped revert's explanation | T4 | **PASS** |  |
 | `P4.windowed` Windowed screenshot of the checkpoint list is in evidence/phase2/windowed (recorded; not re-run here) | T4 | **PASS** |  |
 | `P4.real.R15` REAL: a real claude thread is checkpointed (hidden refs, untracked file in the snapshot); files revert and undo; a chat revert continues on a fresh real session | T4 | **PASS** | 2 hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered "NO NO" when asked whether it had created a file |
@@ -586,7 +723,7 @@ DEFERRED 1. Phase 3's own checks: PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0.
 `M10.report` was run once more by itself against the finished report (`LOOM_ONLY='^M10\.report$' scripts/verify.sh all`).
 
 <!-- PHASE3-SCORECARD:BEGIN -->
-Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (2026-11-29T19:41:17-0800, real-CLI checks on): **PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0**.
+Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (2026-11-30T16:17:19-0800, real-CLI checks on): **PASS 103 · FAIL 0 · BLOCKED 0 · DEFERRED 0**.
 
 | Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
 |---|---|---|---|---|---|
@@ -619,8 +756,8 @@ Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (20
 | `Q1.scene.parked-handoff` Scene: a parked thread offering Continue on pi beside Resume now | U1 | **PASS** |  |
 | `Q1.scene.handoff-unavailable` Scene: the handoff control disabled with its reason when pi is missing | U1 | **PASS** |  |
 | `Q1.scene.handoff-suggestion` Scene: the coordinator's handoff suggestion card | U1 | **PASS** |  |
-| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9928 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-9928 ORCHID-9928"; usage rows by provider: claude 1, pi 2 |
-| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-9937 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-9937 Answered the code-word question from the handof…"; usage rows by provider: pi 1, claude 2 |
+| `Q1.real.R17` REAL: a real claude thread told a code word continues on real pi, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-84032 on claude was handed off to pi (a summary written by the receiving provider's one-shot); the fresh pi session answered "ORCHID-84032 Answered the code-word question without using …"; usage rows by provider: claude 1, pi 2 |
+| `Q1.real.R18` REAL: a real pi thread told a code word continues on real claude, which answers the code word from the packet alone | U1 | **PASS** | a thread told ORCHID-84040 on pi was handed off to claude (a summary written by the receiving provider's one-shot); the fresh claude session answered "ORCHID-84040 ORCHID-84040"; usage rows by provider: pi 1, claude 2 |
 | `Q1.windowed` Windowed screenshot of the handoff event with its packet open is in evidence/phase3/windowed (recorded; not re-run here) | U1 | **PASS** |  |
 | `Q2.fan-out` A fan-out of 3 starts three code threads with distinct outcomes (different files, different summaries, one with uncommitted and untracked work), each in its own worktree, one card in the conversation, nothing written to the main checkout | U2 | **PASS** |  |
 | `Q2.pinned-base` Every attempt forks from the one commit pinned when the group is created, even when the base branch moves before the last attempt is prepared | U2 | **PASS** |  |
@@ -641,7 +778,7 @@ Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (20
 | `Q2.scene.compare-picked` Scene: a picked group: the winner merged, two attempts archived with Reopen | U2 | **PASS** |  |
 | `Q2.scene.fanout-overview` Scene: the fan-out in the Overview and its card in the conversation | U2 | **PASS** |  |
 | `Q2.scene.fanout-suggestion` Scene: the coordinator's fan-out suggestion card | U2 | **PASS** |  |
-| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 0dea513: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 8s $0.01; t-0002: +1 -0 ["greeting.txt"] 8s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
+| `Q2.real.R19` REAL: a real fan-out of 2 on a trivial task: both from one pinned commit, both compared, one picked and merged, the other archived and reopened with its files | U2 | **PASS** | 2 attempts from 89fd353: t-0001 ReadyForReview +1 commit(s), t-0002 ReadyForReview +1 commit(s); compared [t-0001: +1 -0 ["greeting.txt"] 7s $0.01; t-0002: +1 -0 ["greeting.txt"] 5s $0.01]; picked t-0001, merged into main; t-0002 archived (worktree removed, branch loom/smoke/t-0002-greeting-2-of-2 k |
 | `Q2.windowed` Windowed screenshot of the fan-out compare view is in evidence/phase3/windowed (recorded; not re-run here) | U2 | **PASS** |  |
 | `Q3.engine-list` Both CLI stores are listed from fixture directories in their real formats: newest first, first-prompt preview, last active, cwd; other folders and look-alike siblings left out; a subfolder and a linked worktree included; bookkeeping-only, empty, torn and sidechain records tolerated | U3 | **PASS** |  |
 | `Q3.engine-parse` A stored claude or pi session parses into Loom's item kinds (user, assistant, tool with its result), with the cumulative cost a resume continues from | U3 | **PASS** |  |
@@ -664,8 +801,8 @@ Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (20
 | `Q3.scene.import-list` Scene: the import list with claude and pi, same and different folders, resumable and read-only | U3 | **PASS** |  |
 | `Q3.scene.import-thread` Scene: an imported thread with its imported transcript and Loom's first turn | U3 | **PASS** |  |
 | `Q3.scene.import-readonly` Scene: a read-only import with Continue as new thread | U3 | **PASS** |  |
-| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 56c0fc96-5663-4cb9-8cba-3eadade4ffc3 told MAGNOLIA-10038 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10038 MAGNOLIA-10038"; the record grew 25 ->  |
-| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22a8a-73bc-76bb-91ce-32302116bc08 told MAGNOLIA-10046 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-10046 MAGNOLIA-10046"; the record grew 6 -> 9 lin |
+| `Q3.real.R20` REAL: a real claude session made in a scratch repository is imported; a turn from Loom recalls its code word; the CLI's record for that id grew with Loom's message; no other session file appeared | U3 | **PASS** | a real claude session 7df5f6f6-9e28-4280-b85d-5c1d4da96a08 told MAGNOLIA-84142 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r20/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-84142 MAGNOLIA-84142"; the record grew 25 ->  |
+| `Q3.real.R21` REAL: the same for a real pi session (pi resumes by file) | U3 | **PASS** | a real pi session 01a22ef5-2bdd-72cb-b2a4-8772c5716535 told MAGNOLIA-84149 in /Volumes/Mini-External/Development/Builds/loom/scratch/smoke-real/r21/demo was imported as t-0001 (native id = the session's); a Loom turn resumed it and answered "MAGNOLIA-84149 MAGNOLIA-84149"; the record grew 6 -> 9 lin |
 | `Q3.windowed` Windowed screenshot of the import list is in evidence/phase3/windowed (recorded; not re-run here) | U3 | **PASS** |  |
 | `Q4.fuzzy` Fuzzy matcher: every query word is an ordered subsequence of the name, description or body (ignoring case, not too spread out); contiguous, word-start and name matches rank first, project prompts win ties | U4 | **PASS** |  |
 | `Q4.todo-logic` Todos: only unchecked blocking todos refuse, the refusal names each one; a comment's todo keeps its file:line reference (ranges, removed lines); one-line bounded text; count sentence | U4 | **PASS** |  |
@@ -690,7 +827,7 @@ Phase 3 checks only (Q1-Q5), from the same run of `evidence/all/verify.json` (20
 | `Q4.pick-guard` Integration with fan-out: an unchecked blocking todo refuses Pick as winner too (it is a merge), the compare card says so beforehand, the refusal names the todo, nothing is archived, and the same pick goes through after the check-off | U4 | **PASS** |  |
 | `Q4.windowed` Windowed screenshots of the prompt picker and of a merge refused by a blocking todo are in evidence/phase3/windowed (recorded; not re-run here) | U4 | **PASS** |  |
 | `Q5.icon-set` Icon set: ten built-in icons (letter-mark in six colors, four dither tiles), unique ids with spoken names; an empty or unknown id resolves to the default letter-mark; the hub stores only known ids; the letter is the name's first letter or digit (accents folded, other scripts draw Loom's woven mark) | U5 | **PASS** |  |
-| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles are distinct Bayer patterns with ink and gaps | U5 | **PASS** |  |
+| `Q5.icon-drawing` Icons are drawn, not typed: every letter and digit has a distinct 5x7 dot matrix, every id has a look, the four dither tiles differ in structure and density at sidebar size (R5.19: was distinct Bayer patterns), the letter-marks keep their hues | U5 | **PASS** |  |
 | `Q5.icon-hub` Hub: UpdateProject stores a chosen icon in project.json, refuses an unknown id (falls back to the default), leaves it alone on other edits, and the restarted hub reports it; nothing reaches the CLI | U5 | **PASS** |  |
 | `Q5.ui-icons` UI: a new project shows the default letter-mark in its sidebar row and the Overview; the Settings picker offers every icon as a named radio; choosing a teal letter-mark, then a dither tile, shows in the sidebar and the Overview without changing the row height, and survives a relaunch | U5 | **PASS** |  |
 | `Q5.ui-test-notification` UI: Send test notification posts one labelled test through the poster seam even with Loom in front; unbundled (the real path in this test binary) and unavailable it says so in words and posts nothing; a real park posts only when Loom is not in front, an ordinary turn does not | U5 | **PASS** |  |
@@ -745,4 +882,266 @@ scripts/verify.sh q5                 # the ladder up to Q5; earlier milestones' 
 scripts/verify.sh all                # everything; real-CLI verdicts carried from the last full real run
 LOOM_REAL=1 scripts/verify.sh all    # reruns every real-CLI check (haiku, low effort, capped)
 python3 scripts/scorecard.py --check # the three scorecards in this file match evidence/all/verify.json
+```
+
+# Phase 4: design critique fixes
+
+On 2026-11-30 Derek commissioned a harsh design critique of the shipped app and directed that
+every finding be addressed. Phase 4 is that work: a ladder R1-R6 on branch `phase4/polish`,
+tags `r1` … `r6`, on top of phase 3. Nothing here is merged to `main`. How the work was
+organised (Fable as orchestrator and reviewer, each milestone implemented by an Opus worker,
+one at a time), the review verdict on each milestone, the numbered decisions and the tooltip
+inventory are in [STATUS.md](STATUS.md). The design each milestone was built to is
+[docs/design/PHASE4-polish.md](docs/design/PHASE4-polish.md).
+
+The critique's verdict was that the screens "spend their budget saying the same thing three
+times while cutting off the things worth reading", and that the fix is subtraction. That is
+what this phase is: one live decision instead of two, one sentence instead of three, one
+truncation component instead of several, one Enter rule per composer, one Revert control per
+checkpoint, one save model, seven state names instead of eight.
+
+## What phase 4 changed
+
+Each line names the checks that prove it.
+
+- **R1 · Truth on the surface.** A thread's permission request has one live card, in the thread panel, drawn differently in kind (the raised surface and a solid warning rule); the coordinator conversation shows a read-only mirror line that opens the thread, with no Allow or Deny anywhere else (`R1.perm-one-card`, `R1.perm-two-requests`, `R1.perm-live-look`, `R1.perm-mirror-tracks`). On the compare page one prediction of a refused pick drives both the reason and the button: "Pick as winner" is disabled with the cause directly above it whenever the merge would refuse (uncommitted changes, blocking todos, still working), cards size to their content, and each carries a one-line diff summary (`R1.pick-refusal-unit`, `R1.compare-honest`, `R1.compare-shape`, `R1.compare-todos`, `R1.pick-follows-prediction`, `R1.compare-sizes`, `R1.diff-summary-unit`). The activity strip fits whole segments in priority order (waiting on you, parked, working, coordinator, queued) and replaces what does not fit with one "+N more" that opens the Overview; no text is cut at 1280 or at 900, and the strip's dither field draws coarse density blocks instead of a texture that read as a QR code (`R1.strip-fit-unit`, `R1.strip-1280`, `R1.strip-900`, `R1.strip-no-cut`, `R1.strip-field-blocks`).
+- **R2 · Text integrity.** One truncation component with exactly three modes: middle for values that differ at the end, end for previews, wrap for identity text in its own surface; a truncated value's tooltip is its whole value, shown only while it is cut; a lint with an empty allowlist keeps every text cut going through it (`R2.trunc-unit`, `R2.lint`, `R2.middle-mode`, `R2.end-mode`, `R2.wrap-mode`). Paths read relative to the project root in tool rows, the import list and context chips, with the home folder as `~` outside every root; a permission card stays verbatim (`R2.paths-thread`, `R2.paths-import`). The thread header is the title on up to two lines, then "t-0002 · opus · branch" on its own row with the branch cut in the middle (`R2.header-meta`). Context chips in the New project dialog are capped and keep their remove control whole (`R2.chips`, `R2.chips-scene`). Every counted phrase goes through one helper, with generated tests at 0, 1, 2 and 100 (`R2.counts-unit`, `R2.counts-strip`, `R2.counts-ui`, `R2.group-header`).
+- **R3 · Say it once.** The strip is the one activity surface: in the thinking state "Coordinator is thinking…" is on screen once; the sidebar row shows the project's goal on two lines with no busy mark, and the conversation has no status line or dither field of its own (`R3.thinking-once`, `R3.ui-once`, `R3.strip-thinking`, `R3.sidebar-goal`, `R3.ui-sidebar-wrap` and the re-pointed `P1.ui-strip`). Conversation thread cards are dispatch records (title, id, what was asked) with live state in the rail only (`R3.dispatch-card`, `R3.fanout-record`). The handoff card is titled "Handoff packet" with a "From claude to pi · written by pi (haiku), one call, no tools" subline, and the packet itself no longer opens with a heading that repeats the thread's name (`R3.handoff-unit`, `R3.handoff-card`, `R3.handoff-card-shown`, `R3.handoff-continued`).
+- **R4 · Interaction rules.** Each composer's send control is a labelled button that says what Enter does in the composer's current state (Send, Queue, Steer), with the modifiers in its tooltip; both hint paragraphs are gone; mid-turn the coordinator shows Stop beside Queue; a unit test walks every state and checks the label against the mode that is sent (`R4.send-unit`, `R4.blocked-unit`, `R4.ui-send`, `R4.composers-idle`, `R4.composers-midturn`, `R4.composer-fits-900`, `R4.readonly-card` and the re-pointed `P3.*`). Each checkpoint has one Revert control opening a menu (files, chat, both; "both" in the warning colour), the Start checkpoint has none, and the outside-changes banner is one sentence with Details (`R4.checkpoints-four`, `R4.checkpoints-menu`, `R4.checkpoints-details`, `R4.ui-revert-menu` and the re-pointed `P4.ui-checkpoints`). Every icon-only control has a tooltip in one house look, kept by a lint; the inventory is in STATUS.md (`R4.tooltip-lint`, `R4.tooltips-main`, `R4.tooltips-thread`, `R4.tooltips-cards`, `R4.ui-tooltip-timing`). The prompt picker is attached to the composer that summoned it, at its width (`R4.picker-anchored`, `R4.ui-picker`). `MATERIALIZE` is 0.5 s (`R4.materialize`).
+- **R5 · Language, settings, icons, light.** Seven user-facing states with four dot colours: Waiting on you, Ready for review, Parked on limit, Working, Queued, Merging, Done. It is a display mapping (`DisplayState` in `loom-core`) shared by the app and the coordinator's prompt; the engine's states and everything on disk are unchanged, and a lint keeps "Landing" and "Idle" out of UI strings (`R5.display-unit`, `R5.prompt-states`, `R5.state-names-lint`, `R5.overview-states`, `R5.ui-overview-groups`). Settings saves as you go: fields commit on blur or Enter with an inline "Saved", Escape restores, there is no Save button, and the copy says what you decide (`R5.ui-settings`, `R5.settings-general`). The four dither tiles are redrawn to differ in structure at sidebar size, held by a pairwise test, and the letter-mark colours are muted toward the accent (`R5.tiles-pairwise`, `R5.letter-colours`, `R5.sidebar-icons`). The light theme is measured against dark: text tiers, pane separation and card borders meet or beat dark's numbers (`R5.light-theme`). The merge-refused banner spans the content width, every todo row has one shape, and each blocker is named once (`R5.banner`, `R5.banner-says-once`).
+- **R6 · Space and navigation.** The thread panel opens at 440 points (minimum 384): its prose measures 57 to 61 characters per line at the standard window, and when the window narrows the coordinator pane yields first, then the rail, then the sidebar (`R6.rail-unit`, `R6.chars-per-line`, `R6.yield-order`). An inline code span wraps whole instead of splitting across lines, in the thread and in the conversation (`R6.prose-unit`, `R6.code-whole`, `R6.code-whole-scene`). At the app's minimum window, 900x560, a tree check over fifteen scenes finds nothing crossing its container (`R6.no-overflow-900`, `R6.composer-900`). A project with no threads opens with the right rail hidden and the conversation using the width; the toolbar toggle still opens it, and the project's first thread brings it back unless you closed it by hand (`R6.rail-empty`, `R6.rail-empty-opened`, `R6.ui-rail`). Compare, Review and Settings share one content header (Back, the title, the surface's own actions) under the standard titlebar row, so nothing sits beside the traffic lights on any surface (`R6.chrome`, `R6.chrome-scenes`).
+
+The load-bearing rules of the earlier phases were left as they were and are still in the ladder: the 2-worker ceiling outside a fan-out, dispatch idempotency, persist-first, the serialized spawns, no text glyphs as visuals, and the motion tokens (only `MATERIALIZE` changed; two tooltip timings were added).
+
+## Phase 4 scorecard
+
+The final run (2026-11-30T16:17:19-0800) re-ran every check, including all the real-CLI ones (nothing carried). The whole
+ladder, phases 1 to 3 included, is in the first scorecard of this file: PASS 402 · FAIL 0 · BLOCKED 2 ·
+DEFERRED 1. The checks of phases 1 to 3 alone: PASS 272 · FAIL 0 · BLOCKED 2 · DEFERRED 1
+(the 272 baseline, intact). Phase 4's own checks: PASS 130 · FAIL 0 · BLOCKED 0 · DEFERRED 0.
+After the scorecards were written from that run, `M10.report` was run once more by itself against the finished
+report (`LOOM_ONLY='^M10\.report$' scripts/verify.sh all`), and `scripts/scorecard.py --check` passes.
+
+<!-- PHASE4-SCORECARD:BEGIN -->
+Phase 4 checks only (R1-R6), from the same run of `evidence/all/verify.json` (2026-11-30T16:17:19-0800, real-CLI checks on): **PASS 130 · FAIL 0 · BLOCKED 0 · DEFERRED 0**.
+
+| Feature | Checks | PASS | FAIL | BLOCKED | DEFERRED |
+|---|---|---|---|---|---|
+| V1 Phase 4 · Truth on the surface | 23 | 23 | 0 | 0 | 0 |
+| V2 Phase 4 · Text integrity | 20 | 20 | 0 | 0 | 0 |
+| V3 Phase 4 · Say it once | 19 | 19 | 0 | 0 | 0 |
+| V4 Phase 4 · Interaction rules | 30 | 30 | 0 | 0 | 0 |
+| V5 Phase 4 · Language, settings, icons, light | 17 | 17 | 0 | 0 | 0 |
+| V6 Phase 4 · Space and navigation | 21 | 21 | 0 | 0 | 0 |
+
+| Check | Feature | Result | Detail |
+|---|---|---|---|
+| `R1.perm-one-card` One live permission card: with the thread open, perm:req-1:allow once, no cperm: key, the mirror line in the conversation, Allow once on screen once | V1 | **PASS** |  |
+| `R1.perm-two-requests` Two open requests, one thread open: two mirror lines, one live card (the open thread's), no decision buttons for the other thread anywhere | V1 | **PASS** |  |
+| `R1.perm-live-look` The live card differs in kind: the raised surface with its shadow and a solid warning rule on its leading edge; the mirror line is lighter (no fill, no shadow) | V1 | **PASS** |  |
+| `R1.perm-mirror-tracks` UI: the mirror and the live card are one request: the mirror opens the thread, answering there closes both in the same update, a second request brings both back with its own id (fake CLI) | V1 | **PASS** |  |
+| `R1.pick-refusal-unit` One refusal prediction (Option<reason>): still working, merging, the hub's block, uncommitted changes, blocking todos (counted, plural), the checkout blocker; a stale mid-turn block yields to the live state | V1 | **PASS** |  |
+| `R1.diff-summary-unit` The card's one-line diff summary: count, then the file with the most lines changed and its +a -b; the count alone without per-file numbers | V1 | **PASS** |  |
+| `R1.compare-honest` Compare, 3 attempts: the uncommitted and the working attempt have Pick disabled with the cause directly above it; the clean one is enabled with no reason line; a diff summary per card | V1 | **PASS** |  |
+| `R1.compare-shape` Compare cards size to their content: no card taller than 1.4x the extent of its children (tree assertion) | V1 | **PASS** |  |
+| `R1.compare-todos` Blocking todos refuse every pick and say so at the button ('2 blocking todos unchecked') | V1 | **PASS** |  |
+| `R1.pick-follows-prediction` UI: an enabled Pick is only ever shown when the prediction is None, and the reason line exactly when it is not, as the candidate, the live state and the todos change | V1 | **PASS** |  |
+| `R1.compare-sizes` UI: compare cards measured headless: height at most 1.4x their content, and each carries its diff summary | V1 | **PASS** |  |
+| `R1.strip-fit-unit` The strip's pure priority fit: order (waiting, parked, stall, working, coordinator, queued), the waiting segment never drops, the summary counts what dropped, the exact-fit edge, a lone segment squeezed | V1 | **PASS** |  |
+| `R1.strip-1280` Crowded strip at 1280: every segment and the summary lie inside strip-line; waiting on you is shown | V1 | **PASS** |  |
+| `R1.strip-900` Crowded strip at 900x600: '+N more' present, every shown segment inside strip-line, waiting on you kept | V1 | **PASS** |  |
+| `R1.strip-no-cut` UI: in the fitted strip no text is cut (text_cut) or reaches under the right-edge fade, at 1280 and 900; every segment is shown or counted | V1 | **PASS** |  |
+| `R1.strip-field-blocks` At strip size the field draws coarse density blocks (a quarter of the cells, each at least two pitches): density reads, waiting is an even tone, same lit fraction as the dot field | V1 | **PASS** |  |
+| `R1.no-text-glyph-visuals` Hard rule holds with the mirror line, the reason line and the strip summary | V1 | **PASS** |  |
+| `R1.scene.permission-two` Scene: two open requests, one live card and two mirror lines | V1 | **PASS** |  |
+| `R1.scene.compare-todos` Scene: compare with every kind of refused pick | V1 | **PASS** |  |
+| `R1.scene.strip-crowded` Scene: the strip with seven segments at once | V1 | **PASS** |  |
+| `R1.windowed.permission` Windowed screenshot of a pending permission with its buttons in exactly one place is in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R1.windowed.compare` Windowed screenshot of the 3-attempt compare with a refusal-predicted attempt disabled and its reason is in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R1.windowed.strip` Windowed screenshots of the crowded strip at standard width and at 900 px, dropped segments summarised and nothing cut, are in evidence/phase4/windowed (recorded; not re-run here) | V1 | **PASS** |  |
+| `R2.trunc-unit` The one truncation component: exactly three modes; display_path makes a path relative to the deepest root holding it (a named root prefixes its name), abbreviates home to ~ outside every root, rewrites paths inside tool details and leaves the rest | V2 | **PASS** |  |
+| `R2.lint` Lint: no .truncate*(), .max_lines( or clip( in crates/loom-app/src outside trunc.rs (empty allowlist) | V2 | **PASS** |  |
+| `R2.middle-mode` UI: middle mode keeps head and tail (the header's 60-character branch, a deep tool path, a path outside the roots), the whole value as tooltip; the id and model never shrink | V2 | **PASS** |  |
+| `R2.end-mode` UI: end mode cuts the long prompt description at the end with the whole text as tooltip; a preview that fits has no tooltip | V2 | **PASS** |  |
+| `R2.wrap-mode` UI: wrap mode: the 90-character title occupies two lines in the thread header; longer still it stays at two lines, cut, with the tooltip; a short title is one line | V2 | **PASS** |  |
+| `R2.chips` UI: context chips are at most their max width, cut the path in the middle with the whole path as tooltip, and keep the remove control whole and full size | V2 | **PASS** |  |
+| `R2.header-meta` Thread header meta: t-0001 · opus · <branch>, the repository dropped, the branch middle-cut with its tooltip, the title in the header whole on two lines | V2 | **PASS** |  |
+| `R2.paths-thread` Tool rows: a path in the worktree reads relative to it, one outside reads from ~, no /Users/you path on screen | V2 | **PASS** |  |
+| `R2.paths-import` Import list: directories relative to the project root (~ outside it); an absolute path only in a folder-difference warning, middle-cut | V2 | **PASS** |  |
+| `R2.chips-scene` New project dialog with long chips: every chip at most 420 pt wide, each remove control inside its chip | V2 | **PASS** |  |
+| `R2.system-line-900` At 900x600 with a thread open, the conversation's system line ('Saved to memory: ...') wraps inside the column (failed before R2) | V2 | **PASS** |  |
+| `R2.toolbar-title` At 900x600 the toolbar's project title is cut with the whole name as tooltip (R6: the scene's project has a long name, since the coordinator pane now keeps 316 pt at 900 and the short name fits) | V2 | **PASS** |  |
+| `R2.group-header` Overview group headers: the count is its own element, the header reads as words ('Waiting on you, 1 thread') | V2 | **PASS** |  |
+| `R2.counts-unit` One counting helper: plural, irregular plural and counted phrases read right at 0, 1, 2, 100 and past 999 | V2 | **PASS** |  |
+| `R2.counts-strip` Strip counts at 0, 1, 2 and 100: waiting on you, the coordinator's 'waiting on n threads', queued messages | V2 | **PASS** |  |
+| `R2.strip-whole-titles` The strip model passes thread titles whole (no character clipping); the view cuts them to the room there is | V2 | **PASS** |  |
+| `R2.counts-ui` UI: generated counts 0, 1, 2 and 100 rendered: group headers (label, count element, words), the strip's waiting and coordinator counts, the checkpoint files-changed pill | V2 | **PASS** |  |
+| `R2.no-text-glyph-visuals` Hard rule holds with the truncation component and the meta separators | V2 | **PASS** |  |
+| `R2.scene.long-values` Scene: long values on every surface that cuts text (each truncation mode) | V2 | **PASS** |  |
+| `R2.scene.long-values-dialog` Scene: the New project dialog with long context chips | V2 | **PASS** |  |
+| `R3.thinking-once` Thinking state: 'Coordinator is thinking' is on screen exactly once (the strip); no conversation live row before text streams; the only dither field outside a thread panel is strip-field (the open thread's own status field stays) | V3 | **PASS** |  |
+| `R3.strip-thinking` The phase 2 thinking scene says it once too: the sentence only in the strip, no conversation live row (P1.scene.strip-thinking's key list re-pointed from conv-stream) | V3 | **PASS** |  |
+| `R3.sidebar-goal` Sidebar: a busy project's row shows its goal, never activity text or a busy mark; a project without a goal shows its open-thread count; Paused is a word beside the name with the goal kept; every project row has the same height | V3 | **PASS** |  |
+| `R3.ui-once` UI: through a real run (fake CLI) the thinking sentence is on screen once, with no conversation live row and no second dither field, and the sidebar row keeps its line; the thread card that lands shows title, id and what was asked with no state or branch, the rail row carries the live state, one press opens the thread | V3 | **PASS** |  |
+| `R3.ui-sidebar-wrap` UI: the sidebar goal wraps to two lines, cut past them with the whole goal as tooltip (none when it fits); rows of one height; the row is a list item with the name and goal as its name and Paused in its description; a press selects the project | V3 | **PASS** |  |
+| `R3.dispatch-card` Conversation thread cards are dispatch records: thread-card:t-0002 shows no state label while thread:t-0002 in the rail carries Working; the card shows its id and what was asked | V3 | **PASS** |  |
+| `R3.fanout-record` The conversation's fan-out card is the record plus Compare: no per-attempt live counts or dots (the rail has them) | V3 | **PASS** |  |
+| `R3.handoff-card` The handoff card is titled 'Handoff packet' with the subline 'From claude to pi · written by pi (haiku), one call, no tools' (the thread's name is not repeated on the card) | V3 | **PASS** |  |
+| `R3.handoff-continued` The 'Continued as a new thread' variant keeps its own wording in the same two-line shape | V3 | **PASS** |  |
+| `R3.handoff-unit` The handoff event's author sentence reads back (written, assembled from the record, unrecognised), and the card's two lines are assembled from the event's fields, honest about a summary assembled from the record | V3 | **PASS** |  |
+| `R3.no-text-glyph-visuals` Hard rule holds with the rebuilt project row and cards | V3 | **PASS** |  |
+| `R3.lint` Truncation lint holds: the sidebar goal is cut by the one component | V3 | **PASS** |  |
+| `R3.scene.say-once` Scene: the coordinator thinking said once (the strip), with a thread working in its panel and the sidebar's goals | V3 | **PASS** |  |
+| `R3.scene.dispatch-records` Scene: thread cards and a fan-out card as dispatch records beside the rail | V3 | **PASS** |  |
+| `R3.scene.handoff-continued` Scene: the handoff card's 'Continued as a new thread' variant | V3 | **PASS** |  |
+| `R3.scene.handoff-card` Scene: the handoff card with its packet closed: 'Handoff packet' over 'From claude to pi · written by …', the thread's name nowhere on the card | V3 | **PASS** |  |
+| `R3.handoff-card-shown` The handoff card in view: its title says 'Handoff packet', its subline 'From claude to pi', and the thread's name appears once in the thread panel (its header) | V3 | **PASS** |  |
+| `R3.windowed.thinking` Windowed screenshot of the thinking state with the sentence in exactly one place is in evidence/phase4/windowed (recorded; not re-run here) | V3 | **PASS** |  |
+| `R3.windowed.records` Windowed screenshots of the dispatch-record cards beside the rail and of the handoff packet card are in evidence/phase4/windowed (recorded; not re-run here) | V3 | **PASS** |  |
+| `R4.send-unit` Every state of both composers: the send control's label is the mode Enter sends (Send idle, Queue mid-turn for the coordinator, Steer mid-turn for a thread, Queue for a provider that cannot steer), the tooltip says what Enter and the modifiers do, a refusing state keeps its label and gives the reason | V4 | **PASS** |  |
+| `R4.composers-idle` Both composers idle: 'Send' on each send control, its tooltip the Enter rule, no hint paragraph, no inline 'Goes straight to this thread', no Stop | V4 | **PASS** |  |
+| `R4.composers-midturn` Both composers mid-turn: 'Queue' with Stop beside it (both visible, Stop with its tooltip), 'Steer' on the thread, tooltips naming Cmd+Enter and Option+Enter, no hint paragraph | V4 | **PASS** |  |
+| `R4.composer-fits-900` At 900x600, idle and mid-turn (Stop, Queue and Fan out in the row), nothing in either composer leaves its composer (failed before R4: the last control crossed the border) | V4 | **PASS** |  |
+| `R4.readonly-card` A read-only import says why inside its composer card (no hint line under it, no send control) | V4 | **PASS** |  |
+| `R4.ui-send` UI: through a run (fake CLI) the coordinator's control says Send, then Queue mid-turn with Stop beside it; pressing it queues; Stop ends the turn and Send returns; the thread's says Steer while its turn runs and Send after; no hint paragraph anywhere | V4 | **PASS** |  |
+| `R4.checkpoints-four` Checkpoints tab with Start and four checkpoints: exactly four Revert controls, none on the Start row, no three-button rows; the stopped revert is one sentence plus Details | V4 | **PASS** |  |
+| `R4.checkpoints-menu` The open Revert menu: Revert files, Revert chat, Revert both under its trigger (right edges aligned), Revert both as its own label (its warning colour is asserted in R4.ui-revert-menu: the tree JSON carries no colours) | V4 | **PASS** |  |
+| `R4.checkpoints-details` Details opens the hub's full explanation (Nothing was reverted, the file names) under the one sentence | V4 | **PASS** |  |
+| `R4.ui-revert-menu` UI: four Revert controls and none on Start; the menu enters with the house motion (faded and scaled just after the press), sits under its trigger with right edges aligned, Revert both in the warning colour; while the thread works every option is disabled with its reason and does nothing | V4 | **PASS** |  |
+| `R4.blocked-unit` The hub's stopped revert carries the files changed outside the thread (so the banner can be one sentence with the names behind Details); other refusals carry none | V4 | **PASS** |  |
+| `R4.tooltip-lint` Lint: no bare IconButton::new( in crates/loom-app/src outside theme::icon_button, which sets the label and the tooltip | V4 | **PASS** |  |
+| `R4.tooltips-main` Main screen: every icon-only control has a tooltip (toolbar settings and Overview toggle, sidebar toggle, library button, strip field) | V4 | **PASS** |  |
+| `R4.tooltips-thread` Thread panel and composers: back, thread actions, library, Stop and the queued messages' remove controls have tooltips | V4 | **PASS** |  |
+| `R4.tooltips-cards` Cards and lists: suggestion Start, prompt edit and delete (picker and Settings), library open / reveal / remove, schedule delete, comment delete, todo delete, chip remove, icon tiles and the sidebar's dots all have tooltips | V4 | **PASS** |  |
+| `R4.ui-tooltip-timing` UI: the house tooltip waits a short delay before showing an icon's label, then shows the next icon's label along the toolbar at once | V4 | **PASS** |  |
+| `R4.picker-anchored` The picker opened by each composer's library button: its bottom edge meets the composer's top edge (within the gap) and it shares the composer's horizontal extent, at 1280 and at 900x600 (it spilled over the neighbouring pane at 460 pt before R4) | V4 | **PASS** |  |
+| `R4.ui-picker` UI: the picker opened by the button is attached to its composer's top edge at its width and enters with the appear motion, for both composers at 900 and 1280; opened by Cmd+P it is in the same place with no entrance | V4 | **PASS** |  |
+| `R4.materialize` MATERIALIZE is 0.5 s with its ease unchanged; the motion token test covers it and the tooltip timing | V4 | **PASS** |  |
+| `R4.no-text-glyph-visuals` Hard rule holds with the labelled send controls, the Revert menu and the tooltips | V4 | **PASS** |  |
+| `R4.lint` Truncation lint holds: the composer's model line and the stopped revert's file names are cut by the one component | V4 | **PASS** |  |
+| `R4.scene.composer-idle` Scene: both composers idle, each send control labelled Send | V4 | **PASS** |  |
+| `R4.scene.composer-midturn` Scene: both composers mid-turn: Stop beside Queue, Steer on the thread | V4 | **PASS** |  |
+| `R4.scene.checkpoints-menu` Scene: the checkpoints tab with one Revert menu open | V4 | **PASS** |  |
+| `R4.scene.checkpoints-details` Scene: a stopped revert with its Details open | V4 | **PASS** |  |
+| `R4.scene.picker-composer` Scene: the picker attached to the coordinator composer | V4 | **PASS** |  |
+| `R4.scene.picker-thread-composer` Scene: the picker attached to the thread composer | V4 | **PASS** |  |
+| `R4.windowed.composers` Windowed screenshots of both composers idle and mid-turn (labels on the send controls, no hint paragraph) are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R4.windowed.checkpoints` Windowed screenshots of the checkpoints tab (one Revert per checkpoint) and of its open menu are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R4.windowed.tooltip` Windowed screenshot showing a tooltip on an icon-only control, and one of the picker attached to its composer, are in evidence/phase4/windowed (recorded; not re-run here) | V4 | **PASS** |  |
+| `R5.display-unit` One mapping from the engine's states to seven display states (Waiting on you, Ready for review, Parked on limit, Working, Queued, Merging, Done): a limit park (auto or manual) is Parked, Landing is Merging, Idle and Resolved are Done; seven labels and group keys, none of them Landing / Idle / Resolved; ThreadMeta::display_state reads the park | V5 | **PASS** |  |
+| `R5.prompt-states` The coordinator's thread table names states as the user sees them (Done, Merging, Queued, Parked on limit (reason), Ready for review), never landing / idle / (queued); the system prompt says neither Landing nor Idle; set_thread_state keeps its identifiers so an old-vocabulary reply still works | V5 | **PASS** |  |
+| `R5.state-names-lint` Lint: no string literal in crates/loom-app/src or in the coordinator prompt contains Landing or Idle as a state name (the one allowed match is set_thread_state's quoted identifier list) | V5 | **PASS** |  |
+| `R5.overview-states` Overview rail with all seven display states: groups in the table's order, the manual park in its own group (not Waiting on you), idle and resolved both under Done, Merging for the landing thread, no Landing / Idle / Resolved on screen, at most four dot colours by construction (theme::state_color) | V5 | **PASS** |  |
+| `R5.ui-overview-groups` UI: the rail groups by display state in order with their labels; the parked thread is outside Waiting on you; what counts as waiting on you (the strip) is unchanged | V5 | **PASS** |  |
+| `R5.settings-general` Settings General: no Save or Discard control anywhere, the copy in the user's terms (the coordinator Provider says what the choice means: whose plan it uses; nothing about structured replies or JSON blocks) | V5 | **PASS** |  |
+| `R5.ui-settings` UI: edit the name, leave the field: the hub stores it and Saved shows beside it, then goes; Escape restores the saved value and stays on the page; Enter commits; a switch applies at once with Saved; leaving the page commits a half-typed goal; with nothing to restore Escape still leaves | V5 | **PASS** |  |
+| `R5.tiles-pairwise` The four dither tiles rendered at the sidebar's 16 pt to coverage grids: every pair differs by at least 0.12 mean coverage per pixel at 2x and 0.06 at a 4x4 glance; the diagonal is sparse, the gradient dense, the ring hollow | V5 | **PASS** |  |
+| `R5.letter-colours` The letter-marks keep their hues with chroma pulled toward the accent family (at most three quarters of before and six tenths of the accent's) | V5 | **PASS** |  |
+| `R5.sidebar-icons` Every built-in icon in the sidebar at its own 16 pt, light and dark | V5 | **PASS** |  |
+| `R5.light-theme` Measured: in light, base / muted / faint text contrast on the page and on a card, the page-sidebar, page-card and card-raised lightness steps and a card border against the page are each at least dark's (light pass only; dark untouched) | V5 | **PASS** |  |
+| `R5.banner` Merge-refused banner spans the content width; every todo row has the same two lines (file:line and thread, or 'no file reference' in the same slot); every checkbox is at least the kit's 24 pt control size | V5 | **PASS** |  |
+| `R5.no-text-glyph-visuals` Hard rule holds with the redesigned tiles and the Saved marks | V5 | **PASS** |  |
+| `R5.lint` Truncation lint holds with the banner's reference slot and the Settings fields | V5 | **PASS** |  |
+| `R5.scene.overview-states` Scene: the Overview rail with all seven display states | V5 | **PASS** |  |
+| `R5.scene.sidebar-icons-all` Scene: every built-in icon in the sidebar | V5 | **PASS** |  |
+| `R5.banner-says-once` The merge-refused banner gives the count and what to do; each blocking todo is named once, by its row | V5 | **PASS** |  |
+| `R6.rail-unit` Pane widths at a window width: at 1280 every pane keeps its width (rail 440); the coordinator yields first to its minimum (316), then the rail to its minimum (384), then the sidebar; the empty-project rule (hide once per entry, restore what it hid, a first thread opens the rail unless it was closed by hand, the saved layout keeps the user's open rail) | V6 | **PASS** |  |
+| `R6.prose-unit` Inline code wraps whole: every break opportunity inside a code span is closed (word joiners, no-break spaces), prose and fenced code are untouched, copying gives back exactly what was written | V6 | **PASS** |  |
+| `R6.chars-per-line` UI: in thread-open at 1280x800 every full line of a known paragraph of thread prose holds at least 45 characters (the panel opens at 440 pt); narrowed by hand to its minimum it still averages 44 or more | V6 | **PASS** |  |
+| `R6.yield-order` UI: at 1000x700 the coordinator pane is at its minimum and the thread panel has given only the rest; at 900x560 the panel is at its minimum, the coordinator at its own and the sidebar has given the remainder | V6 | **PASS** |  |
+| `R6.code-whole` UI: in code-wrap the inline code span that falls at a line end is one fragment, one line tall, starting a line (it moved down whole) | V6 | **PASS** |  |
+| `R6.code-whole-scene` code-wrap at 1280x800: the code span is one mark, one line tall, inside the thread panel | V6 | **PASS** |  |
+| `R6.no-overflow-900` UI: at 900x560 (the app's minimum) no element crosses its container horizontally in fifteen main scenes (conversation, thread open, Overview, permission, composers mid-turn, Context, Scheduled, long values, code-wrap, both empty-rail scenes, Compare, Review, Settings, the crowded strip); the composer's action row fits | V6 | **PASS** |  |
+| `R6.composer-900` thread-open at 900x560: the coordinator composer's actions lie inside the composer (failed before R6) and the thread panel is at its 384 pt minimum | V6 | **PASS** |  |
+| `R6.rail-empty` rail-empty: a fresh project with no threads has the rail hidden and the conversation using the width; the toggle is there | V6 | **PASS** |  |
+| `R6.rail-empty-opened` rail-empty-opened: opened by hand, the rail shows the empty Threads tab with Context and Scheduled beside it | V6 | **PASS** |  |
+| `R6.ui-rail` UI: a fresh project opens with the rail hidden and the width given to the conversation; the toggle still opens it; untouched, the first thread opens it by itself; closed by hand in the session, it stays closed (fake CLI) | V6 | **PASS** |  |
+| `R6.chrome` UI: Compare, Review and Settings keep the main screen's titlebar row (no key in it the main screen lacks; the project's name in the middle; no Back); Back and the surface's title share the content header below it; Escape goes back from each | V6 | **PASS** |  |
+| `R6.chrome-scenes` compare, review and settings-general: Back is below the titlebar inset, inside the page header with the title, and the toolbar's title is the project's name | V6 | **PASS** |  |
+| `R6.no-text-glyph-visuals` Hard rule holds with the page header and the code chips | V6 | **PASS** |  |
+| `R6.lint` Truncation lint holds with the page header's title | V6 | **PASS** |  |
+| `R6.tooltips` Tooltip lint holds | V6 | **PASS** |  |
+| `R6.scene.rail-empty` Scene: a fresh project, rail hidden | V6 | **PASS** |  |
+| `R6.scene.rail-empty-opened` Scene: a fresh project, rail opened by hand | V6 | **PASS** |  |
+| `R6.scene.code-wrap` Scene: inline code at a line end in the thread panel | V6 | **PASS** |  |
+| `R6.windowed.fresh-project` Windowed screenshot of a fresh project using the width the hidden rail gives back is in evidence/phase4/windowed (recorded; not re-run here) | V6 | **PASS** |  |
+| `R6.windowed.panel-chrome` Windowed screenshots of the wider thread panel (standard and 900 px) and of Compare and Settings with Back in the content header are in evidence/phase4/windowed (recorded; not re-run here) | V6 | **PASS** |  |
+<!-- PHASE4-SCORECARD:END -->
+
+## Earlier checks that were re-pointed
+
+The 272 checks of phases 1 to 3 are all still in the ladder and all still pass. About thirty of
+them described a surface the brief deleted or renamed; each keeps its id and now proves the
+same thing about the new surface. They are listed per milestone in STATUS.md. In short: the
+approval card above the coordinator composer became the mirror line (`P1.ui-strip`,
+`P1.scene.strip-waiting`); the hint lines became the send control's label and tooltip
+(`P3.hints`, `P3.ui-thread`, `P3.ui-coordinator`, `P3.scene.composer-queue`); the three revert
+buttons became the one Revert menu (`P4.ui-checkpoints`, `P4.scene.thread-checkpoints`); the
+Save button became save-on-blur (`M5.ui-settings`, `M5.scene.settings-general`); the Landing,
+Idle and Resolved groups became Merging and Done (`M4.scene.overview-groups`,
+`M4.ui-suggestions`); the handoff card and packet changed their first lines (`Q1.ui-menu`,
+`Q1.packet-unit`, `Q1.both-ways`); the import row shows its folder relative to the project (`Q3.ui-list`); the
+tile test measures difference instead of pattern (`Q5.icon-drawing`).
+
+## Light and dark, side by side
+
+The light theme pass (R5.20) is measured by a test; these are the same scenes in both themes
+from the final run (`evidence/all/scenes/`).
+
+| Scene | Light | Dark |
+|---|---|---|
+| The project conversation (`conversation`) | ![conversation, light](evidence/all/scenes/conversation-light.png) | ![conversation, dark](evidence/all/scenes/conversation-dark.png) |
+| A thread open in the rail (`thread-open`) | ![thread-open, light](evidence/all/scenes/thread-open-light.png) | ![thread-open, dark](evidence/all/scenes/thread-open-dark.png) |
+| The Overview rail, grouped by state (`overview-groups`) | ![overview-groups, light](evidence/all/scenes/overview-groups-light.png) | ![overview-groups, dark](evidence/all/scenes/overview-groups-dark.png) |
+| Fan-out compare (`compare`) | ![compare, light](evidence/all/scenes/compare-light.png) | ![compare, dark](evidence/all/scenes/compare-dark.png) |
+| Review (`review`) | ![review, light](evidence/all/scenes/review-light.png) | ![review, dark](evidence/all/scenes/review-dark.png) |
+| Settings (`settings-general`) | ![settings-general, light](evidence/all/scenes/settings-general-light.png) | ![settings-general, dark](evidence/all/scenes/settings-general-dark.png) |
+| New project (`new-project`) | ![new-project, light](evidence/all/scenes/new-project-light.png) | ![new-project, dark](evidence/all/scenes/new-project-dark.png) |
+| A permission request (`permission`) | ![permission, light](evidence/all/scenes/permission-light.png) | ![permission, dark](evidence/all/scenes/permission-dark.png) |
+| A crowded strip (`strip-crowded`) | ![strip-crowded, light](evidence/all/scenes/strip-crowded-light.png) | ![strip-crowded, dark](evidence/all/scenes/strip-crowded-dark.png) |
+| The prompt picker (`prompt-picker`) | ![prompt-picker, light](evidence/all/scenes/prompt-picker-light.png) | ![prompt-picker, dark](evidence/all/scenes/prompt-picker-dark.png) |
+
+## Blocked or deferred after phase 4, and why
+
+- **`M7.limit-real` and `P2.limit-real` BLOCKED**, as before and by design: a real usage-limit stop cannot be provoked without exhausting your plan. Every limit flow touched in this phase (the Parked on limit group, the strip's parked segment) is proved against the fake CLI only.
+- **`M9.notify-delivery` DEFERRED**, as before: the macOS permission prompt is yours ("Send test notification" in Settings > General raises it).
+
+Nothing new is blocked or deferred in phase 4.
+
+## What phase 4 found, and fixed
+
+1. **An open compare page could keep saying "cost not reported".** A turn's usage row can land after its last state change, and the page was only recomputed on state changes. `Q2.ui-flow` exposed it by failing about 1 run in 8 on this branch. The hub now recomputes a fan-out's cards when a member's usage row is recorded.
+2. **The hub's echo of a saved instruction replaced the field while typing** (and moved the caret). Found by R5's save-on-blur test; the field is now replaced only when the text differs.
+3. **Three driven tests read the screen in the same frame an element was leaving or an event arriving** (`R1.perm-mirror-tracks`, `M9.a11y`, `Q2.ui-flow`). Each now waits for what it asserts on.
+4. **The demo fixtures' tool rows carried made-up paths** ("/src/cart/total.ts"), so relative-path rendering could not be seen. They now carry absolute worktree paths, as a real CLI does.
+5. **At 900 px several things overflowed their container**: the coordinator composer's action row, the prompt picker, a system line in the conversation. Each is fixed and held by a tree assertion.
+
+## Known gaps in phase 4 that are not checks
+
+- **Two critique findings had no ladder item and were addressed inside R1**: the strip's dither field (coarser cells at strip size) and "one grey weight" (the live permission card's treatment; the rest is R5's measured light pass). Dark-theme surface weights were otherwise left as they were.
+- **The strip drops whole segments only**, so a crowded strip can leave part of the line unused when the next segment in priority order does not fit (STATUS.md, decision 11).
+- **The kit's Dialog and Toast close buttons have no tooltip.** The kit builds them and has no option for one; they have an accessible label. It needs a change in Rune.
+- **The windowed screenshots are fixture scenes** in the branch's own build, captured from a real window at 1280x690 (this Mac's display is 1280x720) and 900x600; `evidence/phase4/windowed/README.md` says how. Live behaviour is what the driven tests and the real-CLI checks cover.
+- **Visual review is the orchestrator's** for every render named in STATUS.md's review verdicts; the workers also opened their own renders and recorded the rubric entries for new scenes (`evidence/visual-review.json`).
+- **The coordinator's prompt now names states as the user sees them.** That it still routes correctly is proved by the real-CLI checks of the final run, on haiku, on trivial tasks; nothing longer was run.
+- **Closing the rail by dragging its grip is not counted as closing it by hand** (the kit gives no signal for it), so a project's first thread opens it again (STATUS.md, decision 35).
+- **Thread prose keeps break-anywhere wrapping** for a single word longer than the line (a long path), which is the brief's own exception; the split code chip was fixed inside the code span instead (decision 34).
+
+## Evidence for phase 4
+
+- `evidence/r1` … `evidence/r6`: `scorecard.md`, `verify.json`, `logs/`, `scenes/` for each milestone run, and `evidence/all` for the final full run.
+- `evidence/phase4/scenes/`: renders with tree assertions (`scripts/scene_assert.py`), light and dark, including the long-value, crowded-strip and 900 px cases.
+- `evidence/phase4/windowed/`: real-window captures for R1, R3, R4 and R6, the phase 3 "before" captures, and a README saying how they were made.
+- `docs/design/PHASE4-polish.md`: the design each milestone was built to. The brief and the critique are at `~/loom-briefs/` on this Mac.
+- Tags `r1` … `r6` on `phase4/polish`.
+
+## How to check phase 4
+
+```sh
+cd ~/Developer/Worktrees/loom/phase4-polish
+scripts/verify.sh r6                 # the ladder up to R6; earlier milestones' real-CLI verdicts are carried and labelled
+scripts/verify.sh all                # everything; real-CLI verdicts carried from the last full real run
+LOOM_REAL=1 scripts/verify.sh all    # reruns every real-CLI check (haiku, low effort, capped)
+python3 scripts/scorecard.py --check # the four scorecards in this file match evidence/all/verify.json
+python3 scripts/check_truncation.py; python3 scripts/check_tooltips.py; python3 scripts/check_state_names.py
 ```

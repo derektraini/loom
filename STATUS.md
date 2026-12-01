@@ -287,6 +287,20 @@ The design every milestone is built to is
 [docs/design/PHASE4-polish.md](docs/design/PHASE4-polish.md). Merging this branch into `main`
 is Derek's call; nothing here touches `main`.
 
+**Final word for phase 4:** `evidence/all/` (run 2026-11-30 16:17 PT, every check re-run
+including all 22 real-CLI checks, nothing carried): whole ladder PASS 402 · FAIL 0 · BLOCKED 2 ·
+DEFERRED 1; the 272 checks of phases 1 to 3 all still pass (about thirty were re-pointed at a
+surface the brief changed, none removed); phase-4 checks alone PASS 130 · FAIL 0 · BLOCKED 0 ·
+DEFERRED 0. Not passing anywhere in the ladder, all as before and by design: `M7.limit-real` and
+`P2.limit-real` BLOCKED (a real usage-limit stop cannot be provoked without exhausting the
+plan; every limit flow is proved against the fake CLI only), `M9.notify-delivery` DEFERRED (the
+macOS permission prompt is yours). Nothing in the brief was deferred. Report: the "Phase 4"
+section of [REPORT.md](REPORT.md), with the machine-checked scorecard
+(`scripts/scorecard.py --check`). Loom.app at
+`/Volumes/Mini-External/Development/Builds/loom/Loom.app` is rebuilt from this branch at tag
+`r6` (release build, ad-hoc signed, `codesign --verify --deep --strict` passes). Windowed
+screenshots: `evidence/phase4/windowed/`. Tags `r1` … `r6` are on this branch.
+
 | Milestone | State | Evidence | Notes |
 |---|---|---|---|
 | R1 Truth on the surface | DONE | [scorecard](evidence/r1/scorecard.md) · [scenes](evidence/r1/scenes/) | R1 checks: PASS 23 · FAIL 0 · BLOCKED 0 · DEFERRED 0. Whole ladder at this tag: PASS 295 · FAIL 0 · BLOCKED 2 · DEFERRED 1. Truth on the surface: one live permission card in the thread with a read-only mirror line in the conversation; compare cards sized to content with one refusal prediction that disables Pick and says why, and a one-line diff summary; the strip's priority fit with a +N more summary and nothing cut, and coarse density blocks for the strip field. Implemented by an Opus worker; reviewed and integrated by Fable. |
@@ -471,6 +485,19 @@ Numbering continues per phase, as before. Each names what was done; none stalled
 36. **One content header for Compare, Review and Settings (R6.24):** Back, the surface's title
     and its own actions, under a titlebar row that carries the project's name and nothing
     else. The Settings title reads "Settings" (the project's name is in the titlebar).
+
+37. **Integration to `main` is yours.** Everything is on `phase4/polish` (tags `r1` … `r6`);
+    `main` was not touched and is an ancestor of the branch, so
+    `git merge --ff-only phase4/polish` on `main` picks it up when you want it.
+38. **Spend.** Workers ran no real CLI. The only real-CLI use in this phase is the final
+    `LOOM_REAL=1 scripts/verify.sh all`, which re-ran the 22 real checks of phases 1 to 3
+    through `loomctl` on haiku at low effort with the $0.25 cap per call, as in earlier phases.
+    No limit was provoked. Those checks are also the proof that the coordinator still routes
+    with the renamed states (decision 28) and that a handoff still works with the packet's new
+    opening (decision 18).
+39. **Windowed screenshots are from the branch's debug build at each milestone**, at 1280x690
+    (this Mac's display is 1280x720, so a 1280x800 window does not fit) and 900x600, in dark
+    appearance. The release bundle was rebuilt afterwards from the same code at `r6`.
 
 ### Phase 4: tooltip inventory (R4.14)
 
