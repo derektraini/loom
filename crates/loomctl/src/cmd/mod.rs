@@ -1,3 +1,4 @@
+pub mod background;
 pub mod doctor;
 pub mod oneshot;
 pub mod session;

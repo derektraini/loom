@@ -294,6 +294,8 @@ pub struct UiState {
     pub materialize: Option<(String, f64)>,
     /// Plan-limit meters per CLI that reports them (account-wide), for the Overview's limits strip.
     pub limits: Vec<RateMeters>,
+    /// Schedules also run while Loom is closed (the launchd agent is installed).
+    pub background_schedules: bool,
     /// The minute the limits strip's countdowns were last drawn for.
     pub limits_minute: i64,
     /// The count last put on the Dock badge.
@@ -403,6 +405,7 @@ impl UiState {
             welcomed: false,
             materialize: None,
             limits: Vec::new(),
+            background_schedules: false,
             limits_minute: 0,
             badge: 0,
             strip_said: Vec::new(),
@@ -924,6 +927,9 @@ impl UiState {
             }
             UiEvent::Activity { slug, items } => self.views.entry(slug).or_default().activity = items,
             UiEvent::Limits(limits) => self.limits = limits,
+            UiEvent::Background(on) => self.background_schedules = on,
+            // Only the background runner asks.
+            UiEvent::Idle(_) => {}
             UiEvent::Checkpoints { slug, tid, items, files_note } => {
                 self.views.entry(slug).or_default().checkpoints.insert(tid, CheckpointList { items, files_note });
             }

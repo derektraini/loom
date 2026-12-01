@@ -937,3 +937,22 @@ fn full_window_surfaces_keep_the_main_titlebar_row_and_back_sits_below_it() {
         pump_until(&mut rt, 5.0, "back on the main screen", |rt| rt.state.screen == Screen::Main);
     }
 }
+
+/// The Scheduled tab's switch asks the hub to run schedules while Loom is closed. In a test
+/// there is no `loomctl` beside the binary, so nothing is installed and the switch stays off.
+#[test]
+fn the_scheduled_tab_offers_running_while_closed() {
+    let fake = Fake::new("p4-background", json!([]));
+    let mut rt = fake.boot();
+    create_project(&mut rt, "Demo");
+    rt.update(|s, _| {
+        s.inspector.set_open(true);
+        s.tab = loom_app::state::OverviewTab::Scheduled;
+    });
+    pump_until(&mut rt, 5.0, "the background switch", |rt| has(rt, "sched-background"));
+    assert!(screen_text(&rt).contains("Runs only while Loom is open"));
+    click(&mut rt, "sched-background");
+    pump_until(&mut rt, 5.0, "the hub's answer", |rt| rt.state.toasts.iter().any(|t| t.text.contains("Background schedules were not turned on")));
+    assert!(!rt.state.background_schedules);
+    assert!(!loom_core::store::Store::new(&fake.home).load_config().background_schedules);
+}

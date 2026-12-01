@@ -1,4 +1,5 @@
-//! Local schedules: five-field cron in local time, evaluated only while Loom is open. A missed
+//! Local schedules: five-field cron in local time, evaluated by the hub (the app, or the background
+//! runner while Loom is closed when that is turned on; see `crate::background`). A missed
 //! window fires once (never a backlog).
 
 use anyhow::{Result, bail};
