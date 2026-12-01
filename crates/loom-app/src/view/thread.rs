@@ -118,6 +118,9 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
     }
+    if let Some(pr) = &t.pr {
+        meta = meta.child(super::review::pr_pill(k, pr).key("thread-pr"));
+    }
     if matches!(t.state, ThreadState::ReadyForReview) || (t.git.ahead > 0 && t.state != ThreadState::Resolved) {
         let (sl, th) = (slug.clone(), tid.to_owned());
         meta = meta.child(

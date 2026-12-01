@@ -81,6 +81,10 @@ pub struct Project {
     pub memory_enabled: bool,
     #[serde(default)]
     pub notifications: NotifyMode,
+    /// Offer "Open PR" on Review: push the thread's branch and open a pull request with `gh`.
+    /// Off by default; the local merge stays the default either way.
+    #[serde(default)]
+    pub pull_requests: bool,
     #[serde(default)]
     pub repos: Vec<Repo>,
     #[serde(default)]
@@ -338,6 +342,9 @@ pub struct ThreadMeta {
     /// The fan-out group this thread is a candidate of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fanout: Option<String>,
+    /// The pull request opened for this thread's branch (opt-in, see [`Project::pull_requests`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::pr::PullRequest>,
     /// A fan-out candidate that was not picked: its worktree is removed, its branch, transcript
     /// and checkpoints are kept, and it can be reopened as a normal thread.
     #[serde(default, skip_serializing_if = "is_false")]

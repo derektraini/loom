@@ -1,4 +1,5 @@
-//! Local git only. Loom never fetches, pushes, resets, prunes or deletes a branch.
+//! Local git only. Loom never fetches, resets, prunes or deletes a branch, and pushes only through
+//! the opt-in Open PR action (`crate::pr`), when a project turned pull requests on.
 //! Worktree creation disables hooks, pins the base to a commit OID once, and is serialized.
 //!
 //! The one forced operation is [`worktree_remove_archived`] (`git worktree remove --force`), used

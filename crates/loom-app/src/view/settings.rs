@@ -165,6 +165,8 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
     });
     let (go, auto) = (p.require_go_ahead, p.auto_continue_on_limit);
     let go_switch = Switch::new(go).label("Ask before starting threads").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-go-ahead", ProjectPatch { require_go_ahead: Some(!go), ..ProjectPatch::default() })).build(k).key("settings-go-ahead");
+    let prs = p.pull_requests;
+    let pr_switch = Switch::new(prs).label("Pull requests").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-pull-requests", ProjectPatch { pull_requests: Some(!prs), ..ProjectPatch::default() })).build(k).key("settings-pull-requests");
     let auto_switch = Switch::new(auto).label("Continue when limits reset").hide_label().on_toggle(move |s: &mut UiState| apply(s, "settings-auto-continue", ProjectPatch { auto_continue_on_limit: Some(!auto), ..ProjectPatch::default() })).build(k).key("settings-auto-continue");
 
     // Instructions: a hard 16,000-character limit; past it nothing is saved.
@@ -198,6 +200,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(setting(k, "Threads running at once", "How many threads work at the same time; the rest wait their turn. At most 2, or 4 for a fan-out's attempts.", sv("settings-max-parallel", cap)))
         .child(setting(k, "Ask before starting threads", "The coordinator proposes threads and starts nothing until you say go.", sv("settings-go-ahead", go_switch)))
         .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit carries on by itself when the limit resets. Off: you resume it.", sv("settings-auto-continue", auto_switch)))
+        .child(setting(k, "Pull requests", "Adds Open PR to Review: pushes the thread's branch to origin and opens a pull request with the GitHub CLI (gh), then shows its state on the thread. Off: Loom never pushes, and the local merge is the only way to land work.", sv("settings-pull-requests", pr_switch)))
         .child(setting(k, "Notifications", "When Loom tells you something happened: when needed (a reply, an error, a question, a usage limit), after every turn, or never.", sv("settings-notifications", notify)))
         .child(test_notification(s, k))
         .child(field(s, k, "Instructions", "Standing instructions you give the coordinator and every new thread. Cmd+Enter or leaving the field saves them.", SettingField::Instructions.key(), instructions))
