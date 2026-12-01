@@ -129,6 +129,11 @@ pub enum ThreadState {
     ReadyForReview,
     Landing,
     Idle,
+    /// The turn ended in an error or the worker died mid-turn. Resumable: a message, or Resume,
+    /// continues the same session.
+    Failed,
+    /// The turn was stopped on purpose (Stop, quit, pause). Resumable like `Failed`.
+    Stopped,
     Resolved,
 }
 
@@ -143,6 +148,8 @@ impl ThreadState {
             ThreadState::ReadyForReview => "ready_for_review",
             ThreadState::Landing => "landing",
             ThreadState::Idle => "idle",
+            ThreadState::Failed => "failed",
+            ThreadState::Stopped => "stopped",
             ThreadState::Resolved => "resolved",
         }
     }
@@ -154,13 +161,15 @@ impl ThreadState {
             "ready_for_review" => ThreadState::ReadyForReview,
             "landing" => ThreadState::Landing,
             "idle" => ThreadState::Idle,
+            "failed" => ThreadState::Failed,
+            "stopped" => ThreadState::Stopped,
             "resolved" => ThreadState::Resolved,
             _ => return None,
         })
     }
 }
 
-/// The state a user sees: seven of them, the one mapping from the engine's [`ThreadState`]
+/// The state a user sees: nine of them, the one mapping from the engine's [`ThreadState`]
 /// (plus the limit park) to words, Overview groups and the coordinator's prompt. The engine,
 /// its state machine and everything on disk keep [`ThreadState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +183,10 @@ pub enum DisplayState {
     Queued,
     /// The engine's `Landing`: the branch is being merged.
     Merging,
+    /// The turn errored or the worker died. Resume picks the session up again.
+    Failed,
+    /// Stopped by the user, a quit or a pause. Resume picks the session up again.
+    Stopped,
     /// The engine's `Idle` and `Resolved`: nothing is running and nothing is asked of the user.
     /// A resolved thread still offers Reopen and an idle one still takes a message.
     Done,
@@ -181,13 +194,15 @@ pub enum DisplayState {
 
 impl DisplayState {
     /// Every display state in Overview order (the parked one once, as auto).
-    pub const ALL: [DisplayState; 7] = [
+    pub const ALL: [DisplayState; 9] = [
         DisplayState::WaitingOnYou,
+        DisplayState::Failed,
         DisplayState::ReadyForReview,
         DisplayState::ParkedOnLimit { manual: false },
         DisplayState::Working,
         DisplayState::Queued,
         DisplayState::Merging,
+        DisplayState::Stopped,
         DisplayState::Done,
     ];
 
@@ -201,6 +216,8 @@ impl DisplayState {
             ThreadState::Working => DisplayState::Working,
             ThreadState::Queued => DisplayState::Queued,
             ThreadState::Landing => DisplayState::Merging,
+            ThreadState::Failed => DisplayState::Failed,
+            ThreadState::Stopped => DisplayState::Stopped,
             ThreadState::Idle | ThreadState::Resolved => DisplayState::Done,
         }
     }
@@ -214,6 +231,8 @@ impl DisplayState {
             DisplayState::Working => "working",
             DisplayState::Queued => "queued",
             DisplayState::Merging => "merging",
+            DisplayState::Failed => "failed",
+            DisplayState::Stopped => "stopped",
             DisplayState::Done => "done",
         }
     }
@@ -228,6 +247,8 @@ impl DisplayState {
             DisplayState::Working => "Working",
             DisplayState::Queued => "Queued",
             DisplayState::Merging => "Merging",
+            DisplayState::Failed => "Failed",
+            DisplayState::Stopped => "Stopped",
             DisplayState::Done => "Done",
         }
     }
@@ -806,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn display_states_collapse_the_engine_states_into_seven() {
+    fn display_states_collapse_the_engine_states_into_nine() {
         use DisplayState as D;
         use ThreadState as S;
         let auto = LimitPark { since: 0, resets_at: Some(10), auto: true };
@@ -819,6 +840,8 @@ mod tests {
             (S::Working, None, D::Working, "Working"),
             (S::Queued, None, D::Queued, "Queued"),
             (S::Landing, None, D::Merging, "Merging"),
+            (S::Failed, None, D::Failed, "Failed"),
+            (S::Stopped, None, D::Stopped, "Stopped"),
             (S::Idle, None, D::Done, "Done"),
             (S::Resolved, None, D::Done, "Done"),
         ];
@@ -829,17 +852,17 @@ mod tests {
         }
         // A park only matters while the thread is waiting: a stale park on a working thread is ignored.
         assert_eq!(D::of(S::Working, Some(&auto)), D::Working);
-        // Seven names, seven group keys, none of them the engine's internal words.
+        // Nine names, nine group keys, none of them the engine's internal words.
         let labels: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.label()).collect();
         let keys: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.key()).collect();
-        assert_eq!((labels.len(), keys.len()), (7, 7));
+        assert_eq!((labels.len(), keys.len()), (9, 9));
         for d in D::ALL {
             for word in ["Landing", "Idle", "Resolved", "landing", "idle", "resolved"] {
                 assert!(!d.label().contains(word) && !d.key().contains(word), "{d:?}");
             }
         }
-        assert_eq!(D::ALL.map(|d| d.key()), ["waiting_on_you", "ready_for_review", "parked_on_limit", "working", "queued", "merging", "done"]);
-        assert_eq!(D::ParkedOnLimit { manual: true }.rank(), 2);
+        assert_eq!(D::ALL.map(|d| d.key()), ["waiting_on_you", "failed", "ready_for_review", "parked_on_limit", "working", "queued", "merging", "stopped", "done"]);
+        assert_eq!(D::ParkedOnLimit { manual: true }.rank(), 3);
     }
 
     #[test]

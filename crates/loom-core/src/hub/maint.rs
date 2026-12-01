@@ -188,7 +188,7 @@ impl Hub {
                         let _ = store::write_jsonl(&path, &items);
                     }
                     self.tr_push(slug, &tid, "system", "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped.", |_| {});
-                    self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
+                    self.set_state(slug, &tid, &Ev::Halted("Interrupted when Loom quit".into()));
                     // Whatever the cut-off turn left in the worktree is part of the thread's history.
                     self.checkpoint(slug, &tid, "turn", "Interrupted when Loom quit");
                 }
@@ -201,7 +201,7 @@ impl Hub {
                             i.status = "expired".into();
                         }
                         let _ = store::write_jsonl(&path, &items);
-                        self.set_state(slug, &tid, &Ev::Lost("Interrupted when Loom quit".into()));
+                        self.set_state(slug, &tid, &Ev::Halted("Interrupted when Loom quit".into()));
                     }
                 }
                 _ => {}
@@ -362,7 +362,7 @@ impl Hub {
             } else if live.in_turn || live.pending_turns > 0 {
                 let why = if self.stopping { "Loom quit while this thread was working. Nothing was re-sent; send a message to continue from where it stopped." } else { "Stopped because the project was paused. Nothing will be re-sent on resume." };
                 self.tr_push(slug, &tid, "system", why, |_| {});
-                self.set_state(slug, &tid, &Ev::Lost(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));
+                self.set_state(slug, &tid, &Ev::Halted(if self.stopping { "Interrupted when Loom quit".into() } else { "Paused".into() }));
                 self.checkpoint(slug, &tid, "turn", if self.stopping { "Interrupted when Loom quit" } else { "Stopped: the project was paused" });
             }
         }
@@ -482,7 +482,7 @@ impl Hub {
             tm.git = facts.clone();
         }
         // Landing by observation: merged outside the app counts.
-        if facts.landed && matches!(t.state, ThreadState::ReadyForReview | ThreadState::Idle | ThreadState::Landing) {
+        if facts.landed && matches!(t.state, ThreadState::ReadyForReview | ThreadState::Idle | ThreadState::Failed | ThreadState::Stopped | ThreadState::Landing) {
             self.set_state(slug, tid, &Ev::Landed);
         } else {
             self.save_thread(slug, tid);

@@ -136,6 +136,8 @@ pub enum Command {
     Merge { slug: String, tid: String },
     AskRebase { slug: String, tid: String },
     ContinueAfterLimit { slug: String, tid: String },
+    /// Pick up a failed or stopped thread's session where it ended.
+    ResumeThread { slug: String, tid: String },
     Pause { slug: String },
     Resume { slug: String },
     Archive { slug: String },
@@ -409,6 +411,9 @@ pub(crate) struct ThreadRt {
     pub held: VecDeque<(u64, String)>,
     /// The turn in flight was interrupted to send what is in the outbox.
     pub after_interrupt: bool,
+    /// How deep in a thread-to-thread chain the latest message to this thread was: 0 when the
+    /// user or the coordinator sent it. Caps ping-pong between threads (not persisted).
+    pub peer_hops: u8,
 }
 
 pub(crate) struct QueuedEvent {
@@ -945,6 +950,11 @@ impl Hub {
             Command::ContinueAfterLimit { slug, tid } => {
                 if self.accepting(&slug) {
                     self.continue_after_limit(&slug, &tid, false);
+                }
+            }
+            Command::ResumeThread { slug, tid } => {
+                if self.accepting(&slug) {
+                    self.resume_thread(&slug, &tid);
                 }
             }
             Command::Pause { slug } => self.pause(&slug),

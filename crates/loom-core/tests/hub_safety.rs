@@ -143,7 +143,7 @@ fn a_message_caught_mid_send_is_uncertain_after_a_crash() {
     h.store.save_thread("demo", &t).unwrap();
     let before = h.thread_calls("t-0001").len();
     h.restart();
-    h.wait("recovered as idle", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("recovered as stopped", 10.0, |h| h.state("t-0001") == Some(Stopped));
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(h.thread_calls("t-0001").len(), before, "the prompt was not sent again");
     assert_eq!(h.transcript("t-0001")[0].status, "uncertain");
@@ -163,7 +163,7 @@ fn a_prompt_dies_with_its_turn_and_memory_candidates_survive_a_failed_report_tur
     h.wait("prompt open", 20.0, |h| h.transcript("t-0001").iter().any(|i| i.kind == "permission" && i.status == "open"));
     let req = h.transcript("t-0001").into_iter().find(|i| i.kind == "permission").unwrap().id;
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Stopped));
     h.wait("the card is no longer open", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.id == req && i.status == "expired"));
     h.cmd(Command::AnswerPermission { slug: "demo".into(), tid: "t-0001".into(), req, choice: PermChoice::AllowOnce });
     h.wait("answering it is refused", 5.0, |h| h.toasts().iter().any(|t| t.contains("already answered") || t.contains("no longer open")));

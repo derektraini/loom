@@ -296,7 +296,7 @@ fn a_handoff_is_refused_while_a_turn_runs_and_while_one_is_being_prepared() {
     assert!(handoff_item(&h, "t-0001").is_none() && summary_calls(&h).is_empty());
     assert_eq!(h.thread("t-0001").unwrap().provider, "claude");
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("stopped", 20.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped", 20.0, |h| h.state("t-0001") == Some(Stopped));
     // Already on that provider.
     h.cmd(Command::Handoff { slug: "demo".into(), tid: "t-0001".into(), to: Some("claude".into()) });
     h.wait("already there", 5.0, |h| h.toasts().iter().any(|t| t.contains("is already on claude")));
@@ -926,12 +926,12 @@ fn a_quit_mid_fan_out_and_between_merge_and_archive_leaves_a_consistent_group() 
     h.wait("the files written", 10.0, |h| wt(h, "t-0003").join("u.txt").exists() && wt(h, "t-0002").join("b.txt").exists());
     // Quit while all three work.
     h.restart();
-    h.wait("after restart", 10.0, |h| h.thread("t-0001").is_some_and(|t| t.state == Idle));
+    h.wait("after restart", 10.0, |h| h.thread("t-0001").is_some_and(|t| t.state == Stopped));
     let g = groups(&h)[0].clone();
     assert_eq!((g.status.as_str(), g.members.len()), ("active", 3), "the group is still whole and active");
     for tid in ["t-0001", "t-0002", "t-0003"] {
         let t = h.thread(tid).unwrap();
-        assert_eq!((t.state, t.fanout.as_deref(), t.archived), (Idle, Some("f-001"), false), "{tid}");
+        assert_eq!((t.state, t.fanout.as_deref(), t.archived), (Stopped, Some("f-001"), false), "{tid}");
         assert!(t.reason.contains("Interrupted when Loom quit"));
     }
     // Still a fan-out after the restart: all three may run again at once (the exception holds).
