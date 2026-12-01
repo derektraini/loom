@@ -70,7 +70,7 @@ impl Fx {
         store.save_config(&cfg).unwrap();
         let clock = Arc::new(AtomicI64::new(T0));
         let (hub, rx) = spawn(&home, &scenario, &log, &clock, &claude_root, &pi_root);
-        let mut h = H { home, repo: repo.clone(), log, scenario, store, hub, rx, events: Vec::new(), clock, slug: "demo".into() };
+        let mut h = H { home, repo: repo.clone(), log, scenario, store, hub, rx, events: Vec::new(), clock, slug: "demo".into(), input: None };
         h.hub.send(Command::CreateProject { name: "Demo".into(), goal: "Test goal".into(), repos: vec![repo], files: vec![], explore: false });
         h.wait("project created", 10.0, |h| h.store.load_project("demo").is_ok());
         Fx { h, claude_root, pi_root }

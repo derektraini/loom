@@ -26,6 +26,8 @@ pub struct H {
     pub events: Vec<UiEvent>,
     pub clock: Arc<AtomicI64>,
     pub slug: String,
+    /// With [`H::with_presence`]: the fake clock's time of the person's last input.
+    pub input: Option<Arc<AtomicI64>>,
 }
 
 pub fn temp_dir(tag: &str) -> PathBuf {
@@ -71,6 +73,28 @@ impl H {
     }
 
     pub fn with_config(tag: &str, rules: Value, tweak: impl FnOnce(&mut Config)) -> H {
+        Self::boot(tag, rules, tweak, None)
+    }
+
+    /// A hub with an idle probe: the person's last input was at `input` on the fake clock (T0 to
+    /// begin with). [`H::away`] and [`H::back`] move it.
+    pub fn with_presence(tag: &str, rules: Value, tweak: impl FnOnce(&mut Config)) -> H {
+        Self::boot(tag, rules, tweak, Some(Arc::new(AtomicI64::new(T0))))
+    }
+
+    /// The person leaves: the clock moves past the away threshold with no input.
+    pub fn away(&self, secs: i64) {
+        self.advance(secs);
+    }
+
+    /// The person is back: input now.
+    pub fn back(&self) {
+        if let Some(i) = &self.input {
+            i.store(self.clock.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    }
+
+    fn boot(tag: &str, rules: Value, tweak: impl FnOnce(&mut Config), input: Option<Arc<AtomicI64>>) -> H {
         let root = temp_dir(tag);
         let (home, repo, log, scenario) = (root.join("home"), root.join("demo"), root.join("fakelog"), root.join("scenario.json"));
         init_repo(&repo);
@@ -83,14 +107,14 @@ impl H {
         tweak(&mut cfg);
         store.save_config(&cfg).unwrap();
         let clock = Arc::new(AtomicI64::new(T0));
-        let (hub, rx) = Self::spawn(&home, &scenario, &log, &clock);
-        let mut h = H { home, repo: repo.clone(), log, scenario, store, hub, rx, events: Vec::new(), clock, slug: "demo".into() };
+        let (hub, rx) = Self::spawn(&home, &scenario, &log, &clock, input.as_ref());
+        let mut h = H { home, repo: repo.clone(), log, scenario, store, hub, rx, events: Vec::new(), clock, slug: "demo".into(), input };
         h.hub.send(Command::CreateProject { name: "Demo".into(), goal: "Test goal".into(), repos: vec![repo], files: vec![], explore: false });
         h.wait("project created", 10.0, |h| h.store.load_project("demo").is_ok());
         h
     }
 
-    fn spawn(home: &Path, scenario: &Path, log: &Path, clock: &Arc<AtomicI64>) -> (HubHandle, Receiver<UiEvent>) {
+    fn spawn(home: &Path, scenario: &Path, log: &Path, clock: &Arc<AtomicI64>, input: Option<&Arc<AtomicI64>>) -> (HubHandle, Receiver<UiEvent>) {
         let claude = Arc::new(loom_engine::claude::Claude::at(loom_fakeagent::bin_path()));
         let provider = Arc::new(WithEnv::new(claude, &[("FAKEAGENT_SCENARIO", &scenario.to_string_lossy()), ("FAKEAGENT_LOG", &log.to_string_lossy())]));
         let env = [("FAKEAGENT_SCENARIO", &*scenario.to_string_lossy()), ("FAKEAGENT_LOG", &*log.to_string_lossy())];
@@ -101,13 +125,17 @@ impl H {
         opts.tick = Duration::from_millis(20);
         let c = clock.clone();
         opts.clock = Some(Arc::new(move || c.load(Ordering::SeqCst)));
+        if let Some(input) = input {
+            let (c, i) = (clock.clone(), input.clone());
+            opts.idle = Some(Arc::new(move || Some((c.load(Ordering::SeqCst) - i.load(Ordering::SeqCst)).max(0) as u64)));
+        }
         (hub::spawn(opts), rx)
     }
 
     /// Stop the hub (as quitting the app does) and start a new one over the same home.
     pub fn restart(&mut self) {
         self.hub.shutdown();
-        let (hub, rx) = Self::spawn(&self.home, &self.scenario, &self.log, &self.clock);
+        let (hub, rx) = Self::spawn(&self.home, &self.scenario, &self.log, &self.clock, self.input.as_ref());
         self.hub = hub;
         self.rx = rx;
         self.events.clear();

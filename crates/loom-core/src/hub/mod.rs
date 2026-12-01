@@ -10,6 +10,7 @@
 //! - **Run fencing**: each spawned process has a run number; events from a stale run are dropped.
 //! - **Bounded fan-out**: report turns cannot start threads; a hard ceiling caps running workers.
 
+mod away;
 mod checkpoints;
 mod comments;
 mod coord;
@@ -24,6 +25,7 @@ mod library2;
 // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 mod threads;
 
+pub use away::{IdleProbe, system_idle};
 use crate::coordinator::prompt::Event;
 use crate::library::Library;
 use crate::memory::Memory;
@@ -304,11 +306,14 @@ pub struct HubOptions {
     pub providers: Option<Vec<Arc<dyn Provider>>>,
     /// Ticker period. 100 ms in the app.
     pub tick: Duration,
+    /// Seconds since the person's last input (the app passes [`system_idle`]). Without it nobody
+    /// is ever away and thread results are never held.
+    pub idle: Option<IdleProbe>,
 }
 
 impl HubOptions {
     pub fn new(home: impl Into<PathBuf>, sink: Sink) -> HubOptions {
-        HubOptions { home: home.into(), sink, clock: None, providers: None, tick: Duration::from_millis(100) }
+        HubOptions { home: home.into(), sink, clock: None, providers: None, tick: Duration::from_millis(100), idle: None }
     }
 }
 
@@ -464,6 +469,8 @@ pub(crate) struct Proj {
     /// Reports waiting to be batched into one `thread_reports` turn, and when the batch is due (ms).
     pub pending_reports: Vec<String>,
     pub reports_due: Option<Instant>,
+    /// When the batch started, whether it needs the person, and whether it is a catch-up.
+    pub batch: away::Batch,
     pub stuck: Option<String>,
     /// A memory-tidying one-shot is running (at most one at a time).
     pub curating: bool,
@@ -501,6 +508,8 @@ pub(crate) struct Hub {
     /// Plan-limit meters by provider, as last reported by that CLI. Account-wide, persisted in
     /// `limits.json` so the Overview can show them before the first turn of a launch.
     pub limits: BTreeMap<String, RateMeters>,
+    /// Whether the person is at the Mac (hold-while-away).
+    pub presence: away::Presence,
 }
 
 impl Hub {
@@ -543,6 +552,7 @@ impl Hub {
             last_sweep: 0,
             stopping: false,
             limits: BTreeMap::new(),
+            presence: away::Presence::new(opts.idle),
         }
     }
 
@@ -644,6 +654,9 @@ impl Hub {
         let conv = self.store.conversation(slug);
         let threads: BTreeMap<String, ThreadMeta> = self.store.list_threads(slug).into_iter().map(|t| (t.id.clone(), t)).collect();
         let turn_seq = std::fs::read_dir(self.store.project_dir(slug).join("coordinator/turns")).map(|r| r.count() as u64).unwrap_or(0);
+        // Results held while the person was away when Loom quit: they flush once it is safe.
+        let pending_reports = away::load_pending(&self.store, slug);
+        let reports_due = (!pending_reports.is_empty()).then(Instant::now);
         let proj = Proj {
             meta,
             conv,
@@ -655,8 +668,9 @@ impl Hub {
             epoch: 0,
             seq: 0,
             turn_seq,
-            pending_reports: Vec::new(),
-            reports_due: None,
+            pending_reports,
+            reports_due,
+            batch: away::Batch::default(),
             stuck: None,
             curating: false,
             last_curated: 0,

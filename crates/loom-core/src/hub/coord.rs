@@ -318,7 +318,7 @@ impl Hub {
             self.pump(slug);
             return;
         }
-        if run.q.attempt == 0 && (is_user || matches!(run.q.event, Event::ThreadReports { .. })) {
+        if run.q.attempt == 0 && (is_user || matches!(run.q.event, Event::ThreadReports { .. } | Event::CatchUp { .. })) {
             // A reply that was not an envelope gets a repair prompt; an error or timeout simply
             // gets the same event once more (nothing was dispatched, so this is not a replay).
             let invalid = problem.contains("not a valid envelope");
@@ -390,6 +390,7 @@ impl Hub {
         p.queue.clear();
         p.pending_reports.clear();
         p.reports_due = None;
+        p.batch = Default::default();
         p.stuck = None;
         if let Some(run) = p.coord.take() {
             if let Some(c) = run.cancel {
@@ -397,6 +398,7 @@ impl Hub {
             }
         }
         p.epoch += 1;
+        self.save_pending(slug);
         self.note(slug, if dropped > 0 { format!("Coordinator restarted. {dropped} queued event(s) were dropped; threads were not touched.") } else { "Coordinator restarted. Threads were not touched.".to_owned() });
         self.emit_coord(slug);
     }
@@ -544,7 +546,7 @@ impl Hub {
                 let original = match &q.event {
                     Event::UserMessage { text, .. } => text.clone(),
                     Event::ThreadDigest { original, .. } | Event::Repair { original, .. } => original.clone(),
-                    Event::ThreadReports { body } => body.clone(),
+                    Event::ThreadReports { body } | Event::CatchUp { body, .. } => body.clone(),
                     Event::ScheduleFired { prompt, .. } => prompt.clone(),
                     Event::ProjectCreated => String::new(),
                 };
@@ -649,7 +651,8 @@ impl Hub {
         self.conv_update(slug, entry, |e| e.status = if apply { "applied".into() } else { "dismissed".into() });
     }
 
-    /// Flush batched thread reports into one coordinator event (with any memory candidates).
+    /// Flush batched thread reports into one coordinator event (with any memory candidates): a
+    /// catch-up when the person has just come back, otherwise a `thread_reports` turn.
     pub(crate) fn flush_reports(&mut self, slug: &str) {
         let Some(p) = self.projects.get_mut(slug) else { return };
         if p.pending_reports.is_empty() || p.coord.is_some() {
@@ -657,6 +660,8 @@ impl Hub {
         }
         let mut body = std::mem::take(&mut p.pending_reports).join("\n\n");
         p.reports_due = None;
+        self.save_pending(slug);
+        let Some(p) = self.projects.get_mut(slug) else { return };
         let mut taken = 0;
         if p.meta.memory_enabled {
             // Candidates stay in the inbox until this turn succeeds; a dropped turn loses none.
@@ -669,7 +674,8 @@ impl Hub {
                 }
             }
         }
-        self.queue_push(slug, Event::ThreadReports { body }, None, 0, 0, Origin::App, taken);
+        let event = self.report_event(slug, body);
+        self.queue_push(slug, event, None, 0, 0, Origin::App, taken);
         self.pump(slug);
     }
 }

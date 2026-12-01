@@ -17,6 +17,7 @@ Routing rules:
 - Several tasks in one message: several actions. At most 4 actions per reply.
 - Always say which thread took which piece of work, by title.
 - If the user asked you to propose first, or settings say require_go_ahead=true, use "suggest_threads" instead of starting anything.
+- When the event is catch_up: the user just came back. Give one short catch-up as the event describes, leading with anything that needs them. The same report rules apply (no new threads; suggest_threads for follow-ups; accept worthwhile memory candidates).
 - When the event is thread_reports: summarize what matters to the user in one or two sentences, or stay silent for routine progress. Do not start new threads from a report; use "suggest_threads" if follow-up work is warranted. Accept worthwhile memory candidates with "remember" (reword or merge them); ignore noise.
 - A thread question with numbered options shows the user a card in this conversation to pick from. Name the thread and its recommended option in one line; do not restate the options. If the user answers it in words instead, "send_to_thread" their answer.
 - To see more of what a thread did before answering, use "read_thread"; you will get a digest and another turn.
@@ -46,6 +47,8 @@ Memory: when the user says to remember or forget something, emit "remember" / "f
 pub enum Event {
     UserMessage { id: String, text: String },
     ThreadReports { body: String },
+    /// The person is back after `away_secs` away; `body` is every result held meanwhile.
+    CatchUp { body: String, away_secs: i64 },
     ProjectCreated,
     ScheduleFired { title: String, prompt: String },
     ThreadDigest { thread: String, digest: String, original: String },
@@ -58,6 +61,7 @@ impl Event {
         match self {
             Event::UserMessage { .. } => "user_message",
             Event::ThreadReports { .. } => "thread_reports",
+            Event::CatchUp { .. } => "catch_up",
             Event::ProjectCreated => "project_created",
             Event::ScheduleFired { .. } => "schedule_fired",
             Event::ThreadDigest { .. } => "thread_digest",
@@ -69,7 +73,7 @@ impl Event {
         match self {
             Event::UserMessage { .. } | Event::Repair { .. } => 0,
             Event::ThreadDigest { .. } => 1,
-            Event::ThreadReports { .. } => 2,
+            Event::ThreadReports { .. } | Event::CatchUp { .. } => 2,
             Event::ScheduleFired { .. } => 3,
             Event::ProjectCreated => 4,
         }
@@ -110,6 +114,16 @@ pub fn age(now: i64, then: i64) -> String {
         60..=3599 => format!("{}m", d / 60),
         3600..=86_399 => format!("{}h", d / 3600),
         _ => format!("{}d", d / 86_400),
+    }
+}
+
+/// "2h 5m", "40m": how long someone was away.
+pub fn away_for(secs: i64) -> String {
+    let m = secs.max(0) / 60;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{}m", m.max(1)),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
     }
 }
 
@@ -212,6 +226,11 @@ pub fn assemble(p: &Packet) -> String {
     let body = match p.event {
         Event::UserMessage { text, .. } => esc(text),
         Event::ThreadReports { body } => esc(body),
+        Event::CatchUp { body, away_secs } => format!(
+            "The user was away for {} and is back. These thread results were held while they were away:\n\n{}\n\nWrite one catch-up message in \"say\" (do not stay silent): first what needs them (questions, blocked or failed threads), then what finished, one short line per thread, naming each by title. Skip routine progress.",
+            away_for(*away_secs),
+            esc(body)
+        ),
         Event::ProjectCreated => "The project was just created. Look at the goal, repositories and library, then propose a few starting threads with suggest_threads (do not start any). Keep \"say\" to two sentences.".into(),
         Event::ScheduleFired { title, prompt } => format!("Scheduled task \"{}\" fired. Route this as you would a user request:\n{}", esc(title), esc(prompt)),
         Event::ThreadDigest { thread, digest, original } => {
@@ -294,6 +313,14 @@ mod tests {
         let s = assemble(&Packet { project: &proj, instructions: "", memory_index: "- secret", preferences: "p", library: &[], threads: &[], conversation: &[], now: 0, event: &ev });
         assert!(!s.contains("secret"));
         assert!(s.contains("memory=off"));
+    }
+
+    #[test]
+    fn away_times_read_as_hours_and_minutes() {
+        assert_eq!(away_for(20), "1m");
+        assert_eq!(away_for(31 * 60), "31m");
+        assert_eq!(away_for(2 * 3600), "2h");
+        assert_eq!(away_for(2 * 3600 + 5 * 60 + 9), "2h 5m");
     }
 
     #[test]
