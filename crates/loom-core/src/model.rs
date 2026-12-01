@@ -643,6 +643,9 @@ pub struct Config {
     /// to share one coordinator turn with theirs. A thread that needs the person never waits.
     #[serde(default = "default_report_batch")]
     pub report_batch_secs: u64,
+    /// Schedules also run while Loom is closed, through a launchd agent (`loom_core::background`).
+    #[serde(default)]
+    pub background_schedules: bool,
 }
 
 fn default_coordinator() -> AgentChoice {
@@ -682,6 +685,7 @@ impl Default for Config {
             limit_grace_secs: default_limit_grace(),
             away_after_secs: default_away_after(),
             report_batch_secs: default_report_batch(),
+            background_schedules: false,
         }
     }
 }
