@@ -313,7 +313,7 @@ fn handoff_suggestion(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEnt
     let title = t.map(|t| t.title.clone()).unwrap_or_else(|| tid.clone());
     // `now` is the provider the thread is on as the card is drawn.
     let (now, to) = match t {
-        Some(t) => (t.provider.clone(), loom_core::handoff::other_provider(&t.provider).to_owned()),
+        Some(t) => (t.provider.clone(), s.handoff_target(&t.provider).to_owned()),
         None => (String::new(), String::new()),
     };
     let heading = if to.is_empty() || e.status != "open" { format!("Suggested handoff: {title}") } else { format!("Suggested: continue {title} on {to}") };
@@ -322,7 +322,7 @@ fn handoff_suggestion(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEnt
         .child(col().key(format!("hsuggest:{n}")).role("group").label(heading.clone()).w_full().px(14.0).pt(12.0).pb(6.0).gap(4.0).child(text(heading).font(k.ty.ui_medium).color(k.c.text_base).wrap()).child(theme::faint(k, e.text.clone()).wrap()));
     let footer = match e.status.as_str() {
         "open" => {
-            let block = t.and_then(|t| s.handoff_block(t)).or_else(|| t.is_none().then(|| "That thread no longer exists.".to_owned()));
+            let block = t.and_then(|t| s.handoff_block(t, &to)).or_else(|| t.is_none().then(|| "That thread no longer exists.".to_owned()));
             let (c, d, th) = (slug.to_owned(), slug.to_owned(), tid.clone());
             let mut r = row().w_full().px(14.0).pb(12.0).gap(8.0).center_y();
             r = r.child(match &block {
@@ -335,7 +335,7 @@ fn handoff_suggestion(s: &UiState, k: &Kit, slug: &str, key: String, e: &ConvEnt
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
                         .disabled(block.is_some())
-                        .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: c.clone(), tid: th.clone(), to: None }))
+                        .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: c.clone(), tid: th.clone(), to: Some(to.clone()) }))
                         .build(k)
                         .press_scale(crate::theme::motion::PRESS_SCALE)
                         .key(format!("hsuggest:{n}:continue")),

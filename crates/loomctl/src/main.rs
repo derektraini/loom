@@ -11,7 +11,7 @@ type Run = fn(&mut args::Args) -> anyhow::Result<i32>;
 
 /// name, one-line help, entry point.
 const COMMANDS: &[(&str, &str, Run)] = &[
-    ("doctor", "probe the claude and pi CLIs            [--json]", cmd::doctor::run),
+    ("doctor", "probe installed CLIs                    [--provider claude|pi|codex] [--json]", cmd::doctor::run),
     ("oneshot", "run one stateless turn                  [--model m] [--effort e] [--schema file] [--system file] [--tools a,b] [--cwd dir] [--max-budget-usd x] [--timeout secs] \"<prompt>\"", cmd::oneshot::run),
     ("status", "projects and threads on disk            [--home dir] [--json]", cmd::status::run),
     ("smoke", "real-CLI product checks R2-R9 via the hub [--home dir] [--repo dir] <r2|r3|r4|r5|r6|r7|r8a|r8b|r9>", cmd::smoke::run),
@@ -24,7 +24,7 @@ fn usage() -> String {
     for (name, help, _) in COMMANDS {
         s.push_str(&format!("  {name:<10} {help}\n"));
     }
-    s.push_str("\ncommon options: --provider claude|pi (default claude). Events are printed as JSON lines.\n");
+    s.push_str("\nproviders: session accepts claude|pi|codex; oneshot accepts claude|pi. Both default to claude. Events are printed as JSON lines.\n");
     s
 }
 

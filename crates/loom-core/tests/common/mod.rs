@@ -121,7 +121,12 @@ impl H {
         let pi: Arc<dyn loom_engine::Provider> = Arc::new(WithEnv::new(Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
         let (sink, rx) = hub::channel_sink();
         let mut opts = HubOptions::new(home, sink);
-        opts.providers = Some(vec![provider, pi]);
+        let mut providers: Vec<Arc<dyn loom_engine::Provider>> = vec![provider, pi];
+        if Store::new(home).load_config().default_threads.provider == "codex" {
+            let codex = Arc::new(loom_engine::codex::Codex::at(loom_fakeagent::bin_path()));
+            providers.push(Arc::new(WithEnv::new(codex, &env)));
+        }
+        opts.providers = Some(providers);
         opts.tick = Duration::from_millis(20);
         let c = clock.clone();
         opts.clock = Some(Arc::new(move || c.load(Ordering::SeqCst)));

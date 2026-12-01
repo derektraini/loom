@@ -15,7 +15,7 @@ impl Provider for Echo {
         "claude"
     }
     fn probe(&self) -> Probe {
-        Probe { provider: "claude".into(), path: Some("/test/echo".into()), source: "test".into(), version: Some("0.0.0".into()), signed_in: Some(true), problems: vec![] }
+        Probe { provider: "claude".into(), path: Some("/test/echo".into()), source: "test".into(), version: Some("0.0.0".into()), signed_in: Some(true), account: None, problems: vec![] }
     }
     fn caps(&self) -> Caps {
         Caps { structured_output: true, permission_prompts: true, steer_mid_turn: true, efforts: &["low"], cost_reported: false }
@@ -72,4 +72,45 @@ fn every_scene_builds_and_names_its_controls() {
             assert!(e.label.as_deref().is_some_and(|l| !l.is_empty()) || e.text.as_deref().is_some_and(|t| !t.is_empty()), "scene {name}: unnamed button at {}", e.path);
         }
     }
+}
+
+#[test]
+fn codex_is_selectable_for_threads_and_displays_its_account() {
+    let start = serde_json::json!({"type":"start_thread", "title":"Codex edit", "prompt":"Write the file", "repo":"demo", "kind":"code"});
+    let rules = serde_json::json!([coord("Codex edit", "Started the edit.", serde_json::json!([start])), quiet_reports()]);
+    let f = Fake::new("codex-settings", rules);
+    let codex = Arc::new(loom_engine::codex::Codex::at(loom_fakeagent::bin_path()));
+    let mut rt = boot(f.home.clone(), vec![f.provider(), codex]);
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    pump_until(&mut rt, 10.0, "Codex discovery", |rt| rt.state.probes.iter().any(|p| p.provider == "codex" && p.usable()));
+    click(&mut rt, "settings-open");
+    reveal(&mut rt, "settings-coord-provider");
+    click(&mut rt, "settings-coord-provider");
+    pump_until(&mut rt, 2.0, "coordinator choices", |rt| has(rt, "option0"));
+    assert!(!has(&rt, "option1"), "only Claude is an eligible coordinator in this fixture");
+    click(&mut rt, "option0");
+
+    reveal(&mut rt, "settings-thread-provider");
+    click(&mut rt, "settings-thread-provider");
+    pump_until(&mut rt, 2.0, "Codex worker choice", |rt| has(rt, "option1"));
+    assert_eq!(text_under(&rt, "option1"), "codex");
+    click(&mut rt, "option1");
+    pump_until(&mut rt, 5.0, "Codex thread settings", |rt| rt.state.project().is_some_and(|p| p.threads.provider == "codex"));
+    assert_eq!(text_under(&rt, "settings-thread-model"), "Codex default");
+    assert!(screen_text(&rt).contains("ChatGPT (Plus)"));
+    click(&mut rt, "settings-back");
+    send_message(&mut rt, "Start a Codex edit");
+    pump_until(&mut rt, 10.0, "the new thread", |rt| has(rt, "thread-card:t-0001"));
+    click(&mut rt, "thread-card:t-0001");
+    pump_until(&mut rt, 10.0, "the Codex permission card", |rt| rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("perm:") && key.ends_with(":allow"))));
+    assert!(!has(&rt, "thread-unattended"));
+    let controls: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).filter(|key| key.starts_with("perm:")).collect();
+    assert!(!controls.iter().any(|key| key.ends_with(":allow-session")));
+    let allow = controls.iter().find(|key| key.ends_with(":allow")).unwrap();
+    click(&mut rt, allow);
+    pump_until(&mut rt, 10.0, "Codex edit ready for review", |rt| has(rt, "thread-review"));
+    click(&mut rt, "thread-review");
+    pump_until(&mut rt, 10.0, "the worktree diff", |rt| has(rt, "review-diff") && screen_text(rt).contains("codex-work.txt"));
+    assert!(!f.repo.join("codex-work.txt").exists());
+    loom_app::bridge::shutdown(&mut rt.state);
 }

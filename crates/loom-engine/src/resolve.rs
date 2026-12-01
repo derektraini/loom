@@ -3,7 +3,7 @@
 //! A Finder-launched `.app` gets a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), so a plain
 //! PATH lookup misses `~/.local/bin/claude`. Resolution order:
 //!
-//! 1. the override env var (`LOOM_CLAUDE_BIN` / `LOOM_PI_BIN`): source `env`
+//! 1. the override env var (`LOOM_CLAUDE_BIN` / `LOOM_PI_BIN` / `LOOM_CODEX_BIN`): source `env`
 //! 2. an explicit path from the app's config: source `config`
 //! 3. the current `PATH`: source `path`
 //! 4. the login shell's `PATH` (`$SHELL -lc 'printf %s "$PATH"'`, 3 s timeout, cached): `login-shell`
@@ -54,7 +54,7 @@ impl Lookup {
     }
 }
 
-/// Resolve `name` (`claude`, `pi`) for this process. See the module docs for the order.
+/// Resolve `name` (`claude`, `pi`, `codex`) for this process. See the module docs for the order.
 pub fn resolve_bin(name: &str, env_override_var: &str, config: Option<&Path>) -> Option<Resolved> {
     // Cheap sources first so the login shell is only started when they miss.
     let mut lookup = Lookup {

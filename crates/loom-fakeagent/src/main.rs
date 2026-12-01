@@ -4,6 +4,7 @@
 //! instead of a model. See `README.md` in this crate for the scenario format.
 
 mod agent;
+mod codex;
 mod pi;
 mod scenario;
 mod store;
@@ -33,6 +34,10 @@ fn main() {
         let logged_in = std::env::var("FAKEAGENT_LOGGED_IN").map(|v| v != "0").unwrap_or(true);
         println!("{}", serde_json::json!({"loggedIn": logged_in, "authMethod": "fakeagent", "apiProvider": "firstParty"}));
         exit(if logged_in { 0 } else { 1 });
+    }
+    if has("app-server") {
+        codex::run();
+        return;
     }
     // pi: `--mode rpc` (long-lived) and `--mode json` (one-shot).
     if args.windows(2).any(|w| w[0] == "--mode" && (w[1] == "rpc" || w[1] == "json")) {

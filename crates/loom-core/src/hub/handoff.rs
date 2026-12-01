@@ -76,6 +76,12 @@ impl Hub {
         None
     }
 
+    fn handoff_target(&self, current: &str) -> &'static str {
+        handoff::preferred_target(current, |id| {
+            self.providers.contains_key(id) && self.probes.iter().find(|p| p.provider == id).is_none_or(|p| p.usable())
+        }).unwrap_or_else(|| handoff::other_provider(current))
+    }
+
     /// The user asked a thread to continue on the other provider (`to: None`) or on `to`.
     pub(crate) fn start_handoff(&mut self, slug: &str, tid: &str, to: Option<String>) {
         if !self.accepting(slug) {
@@ -85,7 +91,7 @@ impl Hub {
             self.toast(format!("Thread {tid} not found."));
             return;
         };
-        let to = to.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| handoff::other_provider(&t.provider).to_owned());
+        let to = to.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| self.handoff_target(&t.provider).to_owned());
         if let Some(why) = self.handoff_refusal(slug, tid, &to) {
             self.toast(format!("Not handed off. {why}"));
             return;
@@ -155,10 +161,11 @@ impl Hub {
     }
 
     /// The model the receiving provider runs: the thread's own, translated; failing that, the
-    /// project's thread model when the project already uses that provider, else `opus`.
-    fn handoff_model(&self, slug: &str, to: &str, current: &str) -> String {
-        let fallback = self.projects.get(slug).filter(|p| p.meta.threads.provider == to).map(|p| p.meta.threads.model.clone()).unwrap_or_else(|| "opus".to_owned());
-        handoff::model_for(to, current, &handoff::model_for(to, &fallback, "opus"))
+    /// project's thread model when the project already uses that provider, else its default.
+    pub(super) fn handoff_model(&self, slug: &str, to: &str, current: &str) -> String {
+        let default = if to == "codex" { "" } else { "opus" };
+        let fallback = self.projects.get(slug).filter(|p| p.meta.threads.provider == to).map_or(default, |p| p.meta.threads.model.as_str());
+        handoff::model_for(to, current, &handoff::model_for(to, fallback, default))
     }
 
     fn handoff_failed(&mut self, slug: &str, tid: &str, n: u64, why: &str) {
@@ -354,7 +361,7 @@ impl Hub {
     /// The coordinator proposed a handoff: only ever a card the user acts on.
     pub(crate) fn suggest_handoff(&mut self, slug: &str, thread: &str, reason: Option<&str>) -> String {
         let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(thread)).cloned() else { return "unknown thread".into() };
-        let to = handoff::other_provider(&t.provider);
+        let to = self.handoff_target(&t.provider);
         let usable = self.providers.contains_key(to) && self.probes.iter().find(|p| p.provider == to).is_none_or(|p| p.usable());
         if !usable {
             self.note(slug, format!("The coordinator suggested continuing \"{}\" on {to}, but {to} is not available here.", clip(&t.title, 60)));

@@ -291,6 +291,7 @@ pub fn run(args: &mut Args) -> anyhow::Result<i32> {
     let session = provider.open(&spec, Box::new(move |ev| {
         let _ = sink_tx.send(In::Event(ev));
     }))?;
+    let native_id = session.native_id().unwrap_or(&native_id).to_owned();
     emit(&json!({"type": "loomctl", "level": "info", "message": "session open", "native_id": native_id, "resume": resume, "pgid": session.pgid()}));
 
     std::thread::spawn(move || {

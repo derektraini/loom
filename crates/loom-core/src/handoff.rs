@@ -161,15 +161,28 @@ pub fn packet(p: &PacketParts) -> String {
     out
 }
 
-/// The name of the other provider (Loom has two).
+/// Available handoff destination, retaining the original Claude/Pi order when both are present.
+pub fn preferred_target(current: &str, available: impl Fn(&str) -> bool) -> Option<&'static str> {
+    ["claude", "pi", "codex"].into_iter().find(|id| *id != current && available(id))
+}
+
+/// Default destination when the caller has no availability information.
 pub fn other_provider(current: &str) -> &'static str {
-    if current == "pi" { "claude" } else { "pi" }
+    preferred_target(current, |_| true).expect("there are multiple providers")
 }
 
 /// A model name the receiving provider understands. Loom's aliases (`opus`, `sonnet`, `haiku`,
-/// `fable`) work on both; a provider-specific id falls back to `fallback`.
+/// `fable`) work on Claude and Pi. Codex accepts native model IDs and uses its configured
+/// default when the model is empty.
 pub fn model_for(to: &str, model: &str, fallback: &str) -> String {
     let m = model.trim();
+    if to == "codex" {
+        let id = m.strip_prefix("openai-codex/").or_else(|| m.strip_prefix("openai/")).unwrap_or(m);
+        if id.contains('/') || id.starts_with("claude-") || matches!(id, "" | "opus" | "sonnet" | "haiku" | "fable" | "default") {
+            return fallback.to_owned();
+        }
+        return id.to_owned();
+    }
     if matches!(m, "opus" | "sonnet" | "haiku" | "fable") {
         return m.to_owned();
     }
@@ -177,7 +190,7 @@ pub fn model_for(to: &str, model: &str, fallback: &str) -> String {
         // claude takes its own full ids; anything namespaced for another vendor does not apply.
         "claude" => match m.strip_prefix("anthropic/") {
             Some(id) => id.to_owned(),
-            None if m.contains('/') || m.is_empty() => fallback.to_owned(),
+            None if m.contains('/') || m.is_empty() || m.starts_with("gpt-") => fallback.to_owned(),
             None => m.to_owned(),
         },
         // pi wants `provider/id`; a bare id is not one of its names.
@@ -196,6 +209,9 @@ pub fn model_for(to: &str, model: &str, fallback: &str) -> String {
 /// An effort level the receiving provider accepts.
 pub fn effort_for(to: &str, effort: &str) -> String {
     match (to, effort.trim()) {
+        ("codex", "low" | "medium" | "high" | "xhigh") => effort.trim().to_owned(),
+        ("codex", "off" | "minimal") => "low".to_owned(),
+        ("codex", _) => "medium".to_owned(),
         ("claude", "off" | "minimal" | "") => "low".to_owned(),
         (_, "") => "medium".to_owned(),
         (_, e) => e.to_owned(),
@@ -361,6 +377,12 @@ mod tests {
     fn models_and_efforts_are_translated_for_the_receiving_provider() {
         assert_eq!(other_provider("claude"), "pi");
         assert_eq!(other_provider("pi"), "claude");
+        assert_eq!(preferred_target("claude", |id| id == "codex"), Some("codex"));
+        assert_eq!(preferred_target("codex", |id| id == "codex"), None);
+        assert_eq!(model_for("codex", "opus", ""), "");
+        assert_eq!(model_for("codex", "openai-codex/gpt-x", ""), "gpt-x");
+        assert_eq!(model_for("claude", "gpt-x", "sonnet"), "sonnet");
+        assert_eq!(effort_for("codex", "max"), "medium");
         assert_eq!(model_for("pi", "haiku", "opus"), "haiku");
         assert_eq!(model_for("claude", "anthropic/claude-haiku-5-5", "opus"), "claude-haiku-5-5");
         assert_eq!(model_for("claude", "meta/muse-wonder-1.0", "opus"), "opus");

@@ -210,6 +210,15 @@ impl Hub {
             Some(r) => ("code", PathBuf::from(&r.path), None, Some(r.base.clone())),
             None => (if kind == Some("code") { "research" } else { kind.unwrap_or("research") }, dir.join("work"), None, None),
         };
+        let model = model.unwrap_or(&p.meta.threads.model);
+        let effort = effort.unwrap_or(&p.meta.threads.effort);
+        let (model, effort) = if provider_id == "codex" {
+            (crate::handoff::model_for("codex", model, ""), crate::handoff::effort_for("codex", effort))
+        } else if p.meta.threads.provider == "codex" {
+            (crate::handoff::model_for(&provider_id, model, "opus"), crate::handoff::effort_for(&provider_id, effort))
+        } else {
+            (model.to_owned(), effort.to_owned())
+        };
         let meta = ThreadMeta {
             id: tid.clone(),
             title: title.clone(),
@@ -217,8 +226,8 @@ impl Hub {
             reason: String::new(),
             provider: provider_id,
             native_session_id: uuid::Uuid::new_v4().to_string(),
-            model: model.map(str::to_owned).unwrap_or_else(|| p.meta.threads.model.clone()),
-            effort: effort.map(str::to_owned).unwrap_or_else(|| p.meta.threads.effort.clone()),
+            model,
+            effort,
             kind: if kind == "code" { "code".into() } else { "research".into() },
             repo: repo_meta.as_ref().map(|r| r.name.clone()),
             base: base_name,
@@ -653,7 +662,7 @@ impl Hub {
             // Durable before the write: if the app dies between here and the status update below,
             // recovery sees "sending" and treats the delivery as uncertain instead of re-sending.
             self.tr_update(slug, tid, |i| i.n == n, |i| i.status = "sending".into());
-            let separate_turns = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| steer_runs_as_its_own_turn(&t.provider));
+            let await_steer_ack = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| reports_steer_delivery(&t.provider));
             let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { break };
             let mid_turn = live.in_turn;
             let mode = if mid_turn { Delivery::Steer } else { Delivery::Now };
@@ -661,12 +670,12 @@ impl Hub {
             match sent {
                 Ok(()) => {
                     // One more turn is owed, unless the provider folds a steer into the running one.
-                    // claude says which when it takes the message (`MessageTaken`); until then
+                    // The adapter acknowledges delivery with `MessageTaken`; until then
                     // the turn is counted as owed, which is the safe side for the worker slots.
-                    if !mid_turn || separate_turns {
+                    if !mid_turn || await_steer_ack {
                         live.pending_turns += 1;
                     }
-                    if mid_turn && separate_turns {
+                    if mid_turn && await_steer_ack {
                         live.steering.push_back(n);
                     }
                     live.gap_since = None;
@@ -774,7 +783,24 @@ impl Hub {
         let spec = super::import::adjust_spec(&t, spec);
         let tx = self.tx.clone();
         let (s, th) = (slug.to_owned(), tid.to_owned());
-        let session = provider.open(&spec, Box::new(move |ev| drop(tx.send(HubMsg::Agent { slug: s.clone(), tid: th.clone(), run, ev }))))?;
+        let mut session = provider.open(&spec, Box::new(move |ev| drop(tx.send(HubMsg::Agent { slug: s.clone(), tid: th.clone(), run, ev }))))?;
+        if let Some(native_id) = session.native_id() {
+            // Codex assigns the thread ID. Commit it before the first message can be sent.
+            if !tm.started {
+                if let Some(segment) = tm.segments.last_mut().filter(|seg| seg.provider == tm.provider && seg.native_session_id == tm.native_session_id) {
+                    segment.native_session_id = native_id.to_owned();
+                }
+                tm.native_session_id = native_id.to_owned();
+                tm.started = true;
+            } else if tm.native_session_id != native_id {
+                session.close();
+                anyhow::bail!("The provider resumed a different session than the one saved for this thread.");
+            }
+        }
+        if let Err(err) = self.store.save_thread(slug, tm) {
+            session.close();
+            return Err(err);
+        }
         let pgid = session.pgid();
         let live = p.live.entry(tid.to_owned()).or_insert_with(|| new_live(run));
         live.session = Some(session);
@@ -783,7 +809,6 @@ impl Hub {
         live.in_turn = false;
         live.preparing = false;
         live.stream.clear();
-        self.save_thread(slug, tid);
         self.register_child(pgid, slug, tid);
         Ok(())
     }
@@ -858,25 +883,27 @@ impl Hub {
     }
 
     pub(crate) fn answer_permission(&mut self, slug: &str, tid: &str, req: &str, choice: PermChoice) {
+        let codex = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.provider == "codex");
         let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else {
             self.toast("That request is no longer open.");
             return;
         };
-        let Some(tool) = live.rules.remove(req) else {
+        let Some(tool) = live.rules.get(req).cloned() else {
             self.toast("That request was already answered.");
             return;
         };
         let (decision, status) = match choice {
             PermChoice::AllowOnce => (Decision::AllowOnce, "allowed"),
-            // "Allow for this thread" allows the whole tool (the CLI's own suggestions are an exact
-            // command or a no-op), for this process; `allowed_tools` carries it across respawns.
+            // Codex scopes session grants to the individual operation in its own session.
+            PermChoice::AllowSession if codex => (Decision::AllowSession { rule: None }, "allowed_process"),
             PermChoice::AllowSession => (Decision::AllowSession { rule: Some(loom_engine::claude::allow_tool_rule(&tool)) }, "allowed_session"),
             PermChoice::Deny => (Decision::Deny { message: "The user denied this request.".into() }, "denied"),
         };
         let result = live.session.as_mut().map(|s| s.answer_permission(req, decision)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
-        let still_open = !live.rules.is_empty();
         match result {
             Ok(()) => {
+                live.rules.remove(req);
+                let still_open = !live.rules.is_empty();
                 let req = req.to_owned();
                 self.tr_update(slug, tid, |i| i.kind == "permission" && i.id == req, |i| i.status = status.into());
                 if status == "allowed_session" {
@@ -910,7 +937,6 @@ impl Hub {
             self.toast("That question was already answered.");
             return;
         }
-        live.rules.remove(req);
         let (decision, status, shown) = match &answers {
             Some(a) => {
                 let map: serde_json::Map<String, serde_json::Value> = a.iter().map(|(q, v)| (q.clone(), serde_json::Value::String(v.clone()))).collect();
@@ -919,9 +945,10 @@ impl Hub {
             None => (Decision::Deny { message: "The user skipped this question. Proceed with your best judgment and say in your report what you assumed.".into() }, "skipped", String::new()),
         };
         let result = live.session.as_mut().map(|s| s.answer_permission(req, decision)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
-        let still_open = !live.rules.is_empty();
         match result {
             Ok(()) => {
+                live.rules.remove(req);
+                let still_open = !live.rules.is_empty();
                 let req = req.to_owned();
                 self.tr_update(slug, tid, |i| i.kind == "permission" && i.id == req, |i| {
                     i.status = status.into();
@@ -1067,7 +1094,8 @@ impl Hub {
                     return;
                 }
                 // Already allowed for this thread (possibly by an earlier process): answer without asking.
-                if p.threads.get(tid).is_some_and(|t| t.allowed_tools.contains(&tool)) {
+                // Codex applies its own session-scoped approval to a particular operation.
+                if p.threads.get(tid).is_some_and(|t| t.provider != "codex" && t.allowed_tools.contains(&tool)) {
                     if let Some(s) = live.session.as_mut() {
                         if s.answer_permission(&req, Decision::AllowSession { rule: Some(loom_engine::claude::allow_tool_rule(&tool)) }).is_ok() {
                             let detail = tool_detail(&tool, &input);
@@ -1382,10 +1410,10 @@ fn new_live(run: u64) -> Live {
 /// What an archived fan-out candidate says when it is sent a message.
 pub(crate) const ARCHIVED_REFUSAL: &str = "This candidate was archived when another attempt was picked. Reopen it to send it messages.";
 
-/// claude runs a message that arrives mid-turn as a separate turn afterwards (one more
-/// `TurnEnded`); pi folds a steer into the run in flight (one `agent_settled` for both).
-fn steer_runs_as_its_own_turn(provider: &str) -> bool {
-    provider == "claude"
+/// Claude and Codex acknowledge whether a message joined the running turn.
+/// Pi folds a steer into the current run without sending a separate delivery event.
+fn reports_steer_delivery(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
 }
 
 /// Runs on a worker thread: create the worktree (or work folder) and run the repo's setup
@@ -1461,7 +1489,7 @@ fn compose_brief(p: &Project, t: &ThreadMeta, others: &[(String, String)], instr
         dir.join("outbox").display(),
         dir.parent().and_then(|d| d.parent()).map(|d| d.join("library")).unwrap_or_default().display()
     ));
-    out.push_str("If you need a decision from the user, do not guess. For a quick choice that blocks you mid-task, use the AskUserQuestion tool: the user answers in the thread and your turn continues. Otherwise end the turn with a report whose status is needs_input.\n");
+    out.push_str("If you need a decision from the user, do not guess. If the AskUserQuestion tool is available, use it for a quick choice that blocks you mid-task. Otherwise end the turn with a needs_input report containing the question and options.\n");
     out.push_str("\n## Other threads\n\nYou can message another thread of this project through \"messages\" in your report (see the contract below). Message one only when its work depends on yours or yours on its; everything else goes in your summary for the coordinator.");
     if others.is_empty() {
         out.push_str(" No other threads are open right now; ones started later can still be messaged by id.\n");

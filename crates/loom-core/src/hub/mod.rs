@@ -521,6 +521,7 @@ pub(crate) struct Hub {
     pub clock: Clock,
     pub providers: HashMap<String, Arc<dyn Provider>>,
     pub probes: Vec<Probe>,
+    discover_providers: bool,
     pub projects: HashMap<String, Proj>,
     pub caffeinate: Option<std::process::Child>,
     pub last_sweep: i64,
@@ -532,33 +533,26 @@ pub(crate) struct Hub {
     pub presence: away::Presence,
 }
 
+/// Resolve the user's installed CLIs using both project-independent configuration and the environment.
+pub fn installed_providers(cfg: &Config) -> Vec<Arc<dyn Provider>> {
+    fn path(bin: &Option<String>) -> Option<&std::path::Path> {
+        bin.as_deref().filter(|b| !b.is_empty()).map(std::path::Path::new)
+    }
+    vec![
+        Arc::new(loom_engine::claude::Claude::resolve_with_config(path(&cfg.claude_bin))),
+        Arc::new(loom_engine::pi::Pi::resolve_with_config(path(&cfg.pi_bin))),
+        Arc::new(loom_engine::codex::Codex::resolve_with_config(path(&cfg.codex_bin))),
+    ]
+}
+
 impl Hub {
     fn new(opts: HubOptions, tx: Sender<HubMsg>) -> Hub {
         let store = Store::new(opts.home);
         let _ = std::fs::create_dir_all(store.projects_dir());
         let cfg = store.load_config();
-        let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
-        match opts.providers {
-            Some(list) => {
-                for p in list {
-                    providers.insert(p.id().to_owned(), p);
-                }
-            }
-            None => {
-                for id in ["claude", "pi"] {
-                    let configured = match id {
-                        "claude" => cfg.claude_bin.as_deref(),
-                        _ => cfg.pi_bin.as_deref(),
-                    };
-                    let bin = configured.filter(|b| !b.is_empty()).map(std::path::Path::new);
-                    let p: Arc<dyn Provider> = match id {
-                        "claude" => Arc::new(loom_engine::claude::Claude::resolve_with_config(bin)),
-                        _ => Arc::new(loom_engine::pi::Pi::resolve_with_config(bin)),
-                    };
-                    providers.insert(id.to_owned(), p);
-                }
-            }
-        }
+        let discover_providers = opts.providers.is_none();
+        let providers = opts.providers.unwrap_or_else(|| installed_providers(&cfg))
+            .into_iter().map(|p| (p.id().to_owned(), p)).collect();
         Hub {
             store,
             cfg,
@@ -567,6 +561,7 @@ impl Hub {
             clock: opts.clock.unwrap_or_else(|| Arc::new(crate::now)),
             providers,
             probes: Vec::new(),
+            discover_providers,
             projects: HashMap::new(),
             caffeinate: None,
             last_sweep: 0,
@@ -774,7 +769,11 @@ impl Hub {
     pub(crate) fn emit_usage(&self, slug: &str) {
         // Settings > Usage shows the meters of the CLI this project's threads run on.
         let provider = self.projects.get(slug).map(|p| p.meta.threads.provider.clone()).unwrap_or_default();
-        let meters = self.limits.get(&provider).or_else(|| self.limits.get("claude")).cloned().unwrap_or_default();
+        let meters = match provider.as_str() {
+            // Pi's existing Anthropic-backed usage view can fall back to Claude's meters.
+            "pi" => self.limits.get("pi").or_else(|| self.limits.get("claude")),
+            id => self.limits.get(id),
+        }.cloned().unwrap_or_default();
         self.emit(UiEvent::Usage { slug: slug.to_owned(), rows: self.store.usage(slug), meters });
     }
 
@@ -907,6 +906,12 @@ impl Hub {
                 self.emit(UiEvent::Providers(self.probes.clone()));
             }
             Command::Recheck => {
+                if self.discover_providers {
+                    let cfg = self.store.load_config();
+                    for provider in installed_providers(&cfg) {
+                        self.providers.insert(provider.id().to_owned(), provider);
+                    }
+                }
                 self.probes = self.providers.values().map(|p| p.probe()).collect();
                 self.probes.sort_by(|a, b| a.provider.cmp(&b.provider));
                 self.emit(UiEvent::Providers(self.probes.clone()));
@@ -1085,6 +1090,10 @@ impl Hub {
     }
 
     fn update_project(&mut self, slug: &str, patch: ProjectPatch) {
+        if patch.coordinator.as_ref().is_some_and(|choice| choice.provider == "codex") {
+            self.toast("Codex can run worker threads. Choose Claude or Pi for the coordinator.");
+            return;
+        }
         let Some(p) = self.projects.get_mut(slug) else { return };
         let m = &mut p.meta;
         if let Some(v) = patch.name.filter(|v| !v.trim().is_empty()) {

@@ -39,8 +39,10 @@ impl Fx {
         let mut c = Command::new(env!("CARGO_BIN_EXE_loomctl"));
         c.args(args)
             .current_dir(self.dir.join("work"))
+            .env("LOOM_HOME", self.dir.join("loom-home"))
             .env("LOOM_CLAUDE_BIN", loom_fakeagent::bin_path())
             .env("LOOM_PI_BIN", self.dir.join("no-pi-here"))
+            .env("LOOM_CODEX_BIN", loom_fakeagent::bin_path())
             .env("LOOM_NO_LOGIN_SHELL", "1")
             .env("FAKEAGENT_LOG", self.dir.join("log"))
             .env("FAKEAGENT_SCENARIO", format!("{}/../../fixtures/scenarios/basic.json", env!("CARGO_MANIFEST_DIR")))
@@ -75,7 +77,7 @@ impl Drop for Fx {
 }
 
 #[test]
-fn doctor_reports_both_providers_and_exits_by_claude() {
+fn doctor_reports_installed_providers_and_exits_by_claude_by_default() {
     let fx = Fx::new("doctor");
     let out = fx.run(&["doctor", "--json"], "");
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -87,18 +89,42 @@ fn doctor_reports_both_providers_and_exits_by_claude() {
     assert_eq!(probes[0]["problems"], serde_json::json!([]));
     assert_eq!(probes[1]["provider"], "pi");
     assert!(!probes[1]["problems"].as_array().unwrap().is_empty(), "a missing pi is reported, not fatal");
-    // Nothing about the account may be printed.
+    assert_eq!(probes[2]["provider"], "codex");
+    assert_eq!(probes[2]["account"], "ChatGPT (Plus)");
+    // Only the account type and plan may be printed.
     assert!(!out.stdout.contains("email") && !out.stdout.contains("orgName"));
 
     let text = fx.run(&["doctor"], "");
     assert_eq!(text.code, 0);
     assert!(text.stdout.contains("claude") && text.stdout.contains("(via env)") && text.stdout.contains("status    ok"), "{}", text.stdout);
 
+    let codex = fx.run(&["doctor", "--provider", "codex", "--json"], "");
+    assert_eq!(codex.code, 0);
+    let selected: Vec<Value> = serde_json::from_str(&codex.stdout).unwrap();
+    assert_eq!(selected, vec![probes[2].clone()]);
+    assert_eq!(fx.run(&["doctor", "--provider", "pi"], "").code, 1);
+
     let mut broken = fx.cmd(&["doctor"]);
     broken.env("LOOM_CLAUDE_BIN", fx.dir.join("no-claude-here"));
     let out = broken.output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stdout).contains("problem   not an executable file"));
+}
+
+#[test]
+fn codex_doctor_respects_the_same_config_path_as_the_app() {
+    let fx = Fx::new("doctor-config");
+    let store = loom_core::store::Store::new(fx.dir.join("loom-home"));
+    let bin = loom_fakeagent::bin_path();
+    let cfg = loom_core::model::Config { codex_bin: Some(bin.display().to_string()), ..Default::default() };
+    store.save_config(&cfg).unwrap();
+    let output = fx.cmd(&["doctor", "--provider", "codex", "--json"]).env_remove("LOOM_CODEX_BIN").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let probes: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0]["path"], bin.display().to_string());
+    assert_eq!(probes[0]["source"], "config");
+    assert_eq!(probes[0]["account"], "ChatGPT (Plus)");
 }
 
 #[test]

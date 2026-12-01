@@ -637,6 +637,8 @@ pub struct Config {
     #[serde(default)]
     pub pi_bin: Option<String>,
     #[serde(default)]
+    pub codex_bin: Option<String>,
+    #[serde(default)]
     pub worktree_root: Option<String>,
     #[serde(default = "yes")]
     pub keep_awake: bool,
@@ -696,6 +698,7 @@ impl Default for Config {
         Config {
             claude_bin: None,
             pi_bin: None,
+            codex_bin: None,
             worktree_root: None,
             keep_awake: true,
             default_coordinator: default_coordinator(),

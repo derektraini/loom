@@ -2,11 +2,11 @@
 
 A local Claude Projects for this Mac, built on [Rune](https://github.com/anomalyco/rune). One
 long-running project conversation (the coordinator) routes work to threads; each thread is a
-local `claude` or `pi` CLI session with its own context and, for code, its own git worktree and
+local `claude`, `pi`, or `codex` CLI session with its own context and, for code, its own git worktree and
 branch. Projects carry instructions, memory, a library of context files, and an Overview pane.
 
 **What "local" means here.** The app, its data, the sessions and all coordination live on this
-Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks to its hosted
+Mac. Inference goes through your own signed-in CLI, which talks to its hosted
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
 untouched. It never pushes, fetches, or sends anything anywhere itself, with one opt-in
 exception: turn on **Pull requests** in a project's Settings and Review gains **Open PR**, which
@@ -102,7 +102,8 @@ open /Volumes/Mini-External/Development/Builds/loom/Loom.app   # the built bundl
 - Data: `~/Library/Application Support/Loom` (override with `LOOM_HOME`). Plain files and JSONL.
 - Worktrees: `~/Developer/Worktrees/loom/<project>/<repo>/<thread>` when that folder exists,
   else `LOOM_HOME/worktrees`; set `worktree_root` in `config.json` to change it.
-- CLIs: found through `LOOM_CLAUDE_BIN` / `LOOM_PI_BIN`, `claude_bin` / `pi_bin` in
+- CLIs: found through `LOOM_CLAUDE_BIN`, `LOOM_PI_BIN`, or `LOOM_CODEX_BIN`, then the matching
+  `claude_bin`, `pi_bin`, or `codex_bin` in
   `config.json`, your PATH, your login shell's PATH, then the usual install folders, so a
   Finder launch works. `loomctl doctor` shows what was found.
 - The first time Loom touches a repository or worktree on an external drive, macOS asks whether
@@ -117,6 +118,26 @@ open /Volumes/Mini-External/Development/Builds/loom/Loom.app   # the built bundl
   a run, it waits for the runner to reach a quiet moment (two minutes at most) before loading.
   `loomctl background status` shows the state; the log is `LOOM_HOME/logs/background.log`.
   Nothing runs while you are logged out; the Mac's sleep delays a run until it wakes.
+
+### Use Codex for threads
+
+Sign into the Codex CLI with **ChatGPT** on your Mac. If you're already signed in,
+Loom reuses that session. Run `loomctl doctor --provider codex` to check the
+executable and account mode Loom found. If you sign in while Loom is open, click
+**Recheck** in Settings → Advanced. ChatGPT sign-in uses your plan's Codex
+allowance. API-key sign-in uses API billing. Codex manages the credentials.
+
+In project Settings, choose **Codex** as the thread provider. New Codex threads
+run through the local `codex app-server` process in their assigned working
+directory. Loom saves the Codex thread ID so you can quit and resume later.
+The project conversation still uses its configured Claude or Pi coordinator.
+Loom can resume Codex threads it created; the Import session picker supports
+Claude and Pi.
+
+To verify your own sign-in after building, run
+`python3 scripts/smoke_codex.py --chatgpt "$CARGO_TARGET_DIR/debug/loomctl"`.
+This spends two Codex turns on your account, edits a temporary repository, and
+checks that the resumed session remembers the first turn.
 
 Settings that change behaviour (per project in Settings, app-wide in `LOOM_HOME/config.json`):
 
@@ -147,6 +168,7 @@ scripts/verify.sh p2               # M0..M10 and phase-2 milestones P1..P2
 scripts/verify.sh q2               # ... and phase-3 milestones Q1..Q2
 scripts/verify.sh r2               # ... and phase-4 milestones R1..R2
 scripts/verify.sh all              # everything
+python3 scripts/smoke_codex.py "$CARGO_TARGET_DIR/debug/loomctl"  # installed Codex, local Responses fixture
 LOOM_REAL=1 scripts/verify.sh all  # also the real-CLI checks (haiku, low effort, capped budget)
 ```
 
@@ -160,7 +182,7 @@ checks.
 
 | Path | What |
 |---|---|
-| `crates/loom-engine` | Process + protocol layer: JSONL framing, process groups, `claude` and `pi` adapters, executable resolution. No UI. |
+| `crates/loom-engine` | Process + protocol layer: JSONL framing, process groups, `claude`, `pi`, and `codex` adapters, executable resolution. No UI. |
 | `crates/loom-core` | Model, store, coordinator (prompt, envelope, executor), thread state machine, memory, library, usage, git, schedules, and the hub actor that owns all state. |
 | `crates/loom-app` | The Rune UI (`loom`): sidebar, conversation, Overview, thread view, Context, Scheduled, Review, Settings. |
 | `crates/loomctl` | Headless driver: `doctor`, `oneshot`, `session`, `status`, `smoke`. |
@@ -175,7 +197,7 @@ checks.
 
 1. You type in the conversation. The hub appends it to `conversation.jsonl`, then queues a
    coordinator turn (user messages go ahead of thread reports).
-2. The coordinator is a fresh `claude -p` one-shot with a bounded prompt (instructions, memory
+2. The coordinator runs a fresh Claude or Pi one-shot with a bounded prompt (instructions, memory
    index, thread table with digests, recent conversation, this event) and a JSON schema. It
    returns `{"say": ..., "actions": [...]}`; `say` streams into the conversation.
 3. The hub validates each action and records it in `dispatch.jsonl` under a

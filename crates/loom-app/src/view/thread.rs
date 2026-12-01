@@ -54,14 +54,17 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         }));
     }
     // Continue on the other provider, in place. Disabled with the reason when it cannot.
-    let other = loom_core::handoff::other_provider(&t.provider);
-    let block = s.handoff_block(t);
-    {
+    let other = s.handoff_target(&t.provider);
+    let block = s.handoff_block(t, other);
+    let additional = s.probes.iter().filter(|p| p.usable() && p.provider != other && p.provider != t.provider).map(|p| p.provider.as_str());
+    for target in std::iter::once(other).chain(additional) {
+        let target = target.to_owned();
+        let block = s.handoff_block(t, &target);
         let (sl, th) = (slug.clone(), tid.to_owned());
-        let why = block.clone().unwrap_or_else(|| format!("Same thread, worktree and checkpoints; a fresh {other} session is briefed with a handoff packet."));
-        menu = menu.item(MenuItem::new(format!("Continue on {other}")).key("thread-menu-handoff").disabled(block.is_some() || t.state == ThreadState::Resolved).description(why).on_select(move |s: &mut UiState| {
+        let why = block.clone().unwrap_or_else(|| format!("Same thread, worktree and checkpoints; a fresh {target} session is briefed with a handoff packet."));
+        menu = menu.item(MenuItem::new(format!("Continue on {target}")).key(if target == other { "thread-menu-handoff".to_owned() } else { format!("thread-menu-handoff-{target}") }).disabled(block.is_some() || t.state == ThreadState::Resolved).description(why).on_select(move |s: &mut UiState| {
             s.open_menu = None;
-            s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: None });
+            s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: Some(target.clone()) });
         }));
     }
     // Per-thread model: applies the next time the thread's process starts.
@@ -100,6 +103,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         (Some(_), None) => "no worktree".to_owned(),
         _ => "research".to_owned(),
     };
+    let model = if t.provider == "codex" && t.model.is_empty() { "Codex default" } else { t.model.as_str() };
     let ids = row()
         .key("thread-meta")
         .grow(1.0)
@@ -107,14 +111,14 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .gap(4.0)
         .center_y()
-        .label(format!("{} · {} · {place}", t.id, t.model))
+        .label(format!("{} · {model} · {place}", t.id))
         .child(theme::faint(k, t.id.clone()).key("thread-meta-id").nowrap())
         .child(theme::faint(k, "·").nowrap().a11y_hidden())
-        .child(theme::faint(k, t.model.clone()).key("thread-meta-model").nowrap())
+        .child(theme::faint(k, model.to_owned()).key("thread-meta-model").nowrap())
         .child(theme::faint(k, "·").nowrap().a11y_hidden())
         .child(trunc::middle(theme::faint(k, place.clone()).key("thread-meta-place"), place).shrink());
     let mut meta = row().w_full().px(14.0).pb(8.0).gap(8.0).center_y().child(theme::pill(k, theme::state_pill(k, t).0, theme::state_pill(k, t).1).key("thread-state")).child(spacer());
-    if t.provider != "claude" {
+    if t.provider == "pi" {
         // pi has no per-tool permission prompts: its threads run unattended.
         meta = meta.child(theme::pill(k, format!("{} · unattended", t.provider), k.c.text_muted).key("thread-unattended").help("This provider has no per-tool permission prompts. The thread runs without asking."));
     }
@@ -177,7 +181,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
             (Some(r), false) => format!("Parked on the usage limit, which resets {}. Manual resume only: press Resume when you are ready.", loom_core::schedule::format_local(r)),
             (None, _) => "Parked on the usage limit. No reset time was reported, so this is manual resume only: press Resume once your limit has reset.".to_owned(),
         };
-        if t.provider != "claude" && park.resets_at.is_none() {
+        if t.provider == "pi" && park.resets_at.is_none() {
             words.push_str(&format!(" ({} does not report when its limit resets.)", t.provider));
         }
         let (sl, th) = (slug.clone(), tid.to_owned());
@@ -192,7 +196,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
                 .control_size(ControlSize::Small)
                 .disabled(block.is_some())
                 .help(format!("Hand this thread and its interrupted turn to {other}. Nothing more is sent to {}.", t.provider))
-                .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: None }))
+                .on_press(move |s: &mut UiState| s.send(Command::Handoff { slug: sl.clone(), tid: th.clone(), to: Some(other.to_owned()) }))
                 .build(k)
                 .press_scale(crate::theme::motion::PRESS_SCALE)
                 .key("thread-handoff"),
@@ -225,7 +229,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
             "permission" if it.tool == "AskUserQuestion" => question(s, k, &slug, tid, format!("item:{}", it.n), it),
-            "permission" => item(k, &slug, tid, it, &shown, false),
+            "permission" => permission(k, &slug, tid, format!("item:{}", it.n), it, t.provider == "codex"),
             "handoff" => handoff(s, k, tid, it),
             _ => {
                 let live = open_card == Some(it.n);
@@ -586,7 +590,6 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str, live: 
                     if trunc::is_path(&one) || matches!(it.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit") { trunc::middle(el, whole) } else { trunc::end(el, whole) }.grow(1.0).shrink()
                 })
         }
-        "permission" => permission(k, slug, tid, key, it),
         "report" => {
             let (label, ink) = match it.status.as_str() {
                 "needs_input" => ("Needs input", k.c.warning.icon),
@@ -654,7 +657,7 @@ pub fn decision_options(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, liv
 /// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
 /// raised surface with its shadow and a solid warning rule down its leading edge. Answered, it
 /// settles to a plain record.
-pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
+fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem, codex: bool) -> El {
     let req = it.id.clone();
     let heading = format!("{} wants permission", it.tool);
     let live = it.status == "open";
@@ -678,13 +681,14 @@ pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptIt
                 .gap(6.0)
                 .flex_wrap()
                 .child(btn("Allow once", ButtonVariant::Contrast, PermChoice::AllowOnce, "allow"))
-                .child(btn("Allow for this thread", ButtonVariant::Outline, PermChoice::AllowSession, "allow-session"))
+                .children((!codex).then(|| btn("Allow for this thread", ButtonVariant::Outline, PermChoice::AllowSession, "allow-session")))
                 .child(btn("Deny", ButtonVariant::Ghost, PermChoice::Deny, "deny")),
         );
     } else {
         let done = match it.status.as_str() {
             "allowed" => "Allowed once",
             "allowed_session" => "Allowed for this thread",
+            "allowed_process" => "Allowed for this session",
             "denied" => "Denied",
             _ => "No longer open",
         };

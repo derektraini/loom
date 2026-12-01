@@ -78,7 +78,7 @@ fn limits(s: &UiState, k: &Kit) -> El {
         }
     }
     if !any {
-        c = c.child(text("No plan-limit data yet. It appears after the first claude turn.").key("limits-none").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
+        c = c.child(text("Plan limits appear here when a CLI reports them.").key("limits-none").font(k.ty.text_xsmall).color(k.c.text_faint).wrap());
     } else if let Some(seen) = s.limits.iter().map(|m| m.seen_at).max() {
         c = c.child(text(format!("As reported by the CLI {}.", if now - seen < 60 { "just now".to_owned() } else { format!("{} ago", theme::age(now, seen)) })).key("limits-seen").font(k.ty.text_xsmall).color(k.c.text_faint));
     }

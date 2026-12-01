@@ -232,7 +232,13 @@ impl Hub {
         // the conversation so far, because the agent will not remember it.
         let last_of_session = rows.iter().filter(|c| c.native_session_id == cp.native_session_id).map(|c| c.session_turns).max().unwrap_or(cp.session_turns);
         let reuse = cp.session_turns == last_of_session;
-        let restored_model = (reuse && !cp.provider.is_empty()).then(|| self.projects.get(slug).and_then(|p| p.threads.get(tid)).map(|t| (t.provider.clone(), crate::handoff::model_for(&cp.provider, &t.model, "opus"), crate::handoff::effort_for(&cp.provider, &t.effort)))).flatten();
+        let restored_model = self.projects.get(slug).and_then(|p| p.threads.get(tid))
+            .filter(|t| reuse && !cp.provider.is_empty() && t.provider != cp.provider)
+            .map(|t| {
+                let model = self.handoff_model(slug, &cp.provider, &t.model);
+                let effort = crate::handoff::effort_for(&cp.provider, &t.effort);
+                (t.provider.clone(), model, effort)
+            });
         let last_n = target.last().map_or(0, |i| i.n);
         if let Some(t) = self.thread_mut(slug, tid) {
             // A session that was opened by a handoff no longer needs its packet either way.
@@ -240,7 +246,7 @@ impl Hub {
             if reuse {
                 // The session is that point in time, on the provider it ran on (a revert across a
                 // handoff goes back to the earlier provider, recorded as a segment).
-                if let Some((current, model, effort)) = restored_model.filter(|(current, _, _)| *current != cp.provider) {
+                if let Some((current, model, effort)) = restored_model {
                     if t.segments.is_empty() {
                         t.segments.push(Segment { provider: current, native_session_id: t.native_session_id.clone(), since: t.created, since_turn: 0, since_n: 0 });
                     }

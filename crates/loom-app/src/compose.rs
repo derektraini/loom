@@ -26,7 +26,7 @@ pub fn send_mode(ev: &KeyEvent) -> Option<SendMode> {
 
 /// Providers whose running turn accepts a steering message.
 pub fn steers(provider: &str) -> bool {
-    matches!(provider, "claude" | "pi")
+    matches!(provider, "claude" | "pi" | "codex")
 }
 
 /// A composer's send control in one state: its label, its tooltip, the mode Enter (and a press)
@@ -132,7 +132,7 @@ mod tests {
             }
         }
         for working in [false, true] {
-            for provider in ["claude", "pi", "other"] {
+            for provider in ["claude", "pi", "codex", "other"] {
                 for (paused, archived) in [(false, false), (true, false), (false, true)] {
                     let c = thread_send(working, provider, thread_blocked(paused, archived));
                     assert_eq!(c.label, effect(c.mode, working, steers(provider)), "thread working={working} {provider}: {c:?}");

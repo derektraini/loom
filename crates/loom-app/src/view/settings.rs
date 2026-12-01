@@ -115,7 +115,7 @@ fn select(s: &UiState, k: &Kit, layer: &mut Vec<El>, key: &'static str, options:
     if !opts.iter().any(|o| o == current) {
         opts.insert(0, current.to_owned());
     }
-    Select::new(key, &opts)
+    let trigger = Select::new(key, &opts)
         .current(Some(current))
         .label(key)
         .width(150.0)
@@ -126,8 +126,21 @@ fn select(s: &UiState, k: &Kit, layer: &mut Vec<El>, key: &'static str, options:
             s.open_menu = None;
             choose(s, opt);
         })
-        .build(k, layer)
-        .key(key)
+        .build(k, layer);
+    // Rune anchors the popup and restores keyboard focus using the trigger's own key.
+    row().key(key).child(trigger)
+}
+
+fn worker_choice(current: &AgentChoice, provider: &str) -> AgentChoice {
+    if current.provider == provider {
+        return current.clone();
+    }
+    let fallback = if provider == "codex" { "" } else { "opus" };
+    AgentChoice {
+        provider: provider.to_owned(),
+        model: loom_core::handoff::model_for(provider, &current.model, fallback),
+        effort: loom_core::handoff::effort_for(provider, &current.effort),
+    }
 }
 
 fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
@@ -138,16 +151,38 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
     let coord_model = select(s, k, layer, "settings-coord-model", &MODELS, &p.coordinator.model, move |s, v| apply(s, "settings-coord-model", ProjectPatch { coordinator: Some(AgentChoice { model: v.to_owned(), ..cm.clone() }), ..ProjectPatch::default() }));
     let coord_effort = select(s, k, layer, "settings-coord-effort", &EFFORTS, &p.coordinator.effort, move |s, v| apply(s, "settings-coord-effort", ProjectPatch { coordinator: Some(AgentChoice { effort: v.to_owned(), ..ce.clone() }), ..ProjectPatch::default() }));
     let cp = p.coordinator.clone();
-    let usable: Vec<&str> = s.probes.iter().filter(|x| x.usable()).map(|x| x.provider.as_str()).collect();
+    let usable: Vec<&str> = s.probes.iter().filter(|x| x.usable() && x.provider != "codex").map(|x| x.provider.as_str()).collect();
     let coord_provider_opts: Vec<&str> = if usable.is_empty() { vec!["claude"] } else { usable };
     let coord_provider = select(s, k, layer, "settings-coord-provider", &coord_provider_opts, &p.coordinator.provider, move |s, v| apply(s, "settings-coord-provider", ProjectPatch { coordinator: Some(AgentChoice { provider: v.to_owned(), ..cp.clone() }), ..ProjectPatch::default() }));
     let (tm, te, tp) = (p.threads.clone(), p.threads.clone(), p.threads.clone());
-    let thread_model = select(s, k, layer, "settings-thread-model", &MODELS, &p.threads.model, move |s, v| apply(s, "settings-thread-model", ProjectPatch { threads: Some(AgentChoice { model: v.to_owned(), ..tm.clone() }), ..ProjectPatch::default() }));
-    let thread_effort = select(s, k, layer, "settings-thread-effort", &EFFORTS, &p.threads.effort, move |s, v| apply(s, "settings-thread-effort", ProjectPatch { threads: Some(AgentChoice { effort: v.to_owned(), ..te.clone() }), ..ProjectPatch::default() }));
+    let codex = p.threads.provider == "codex";
+    let thread_model = if codex {
+        let model = if tm.model.is_empty() { "Codex default" } else { &tm.model };
+        theme::muted(k, model.to_owned()).key("settings-thread-model")
+    } else {
+        select(s, k, layer, "settings-thread-model", &MODELS, &p.threads.model, move |s, v| apply(s, "settings-thread-model", ProjectPatch { threads: Some(AgentChoice { model: v.to_owned(), ..tm.clone() }), ..ProjectPatch::default() }))
+    };
+    let efforts: &[&str] = if codex { &["low", "medium", "high", "xhigh"] } else { &EFFORTS };
+    let thread_effort = select(s, k, layer, "settings-thread-effort", efforts, &p.threads.effort, move |s, v| apply(s, "settings-thread-effort", ProjectPatch { threads: Some(AgentChoice { effort: v.to_owned(), ..te.clone() }), ..ProjectPatch::default() }));
     let providers: Vec<&str> = s.probes.iter().filter(|x| x.usable()).map(|x| x.provider.as_str()).collect();
     let provider_opts: Vec<&str> = if providers.is_empty() { vec!["claude"] } else { providers };
-    let thread_provider = select(s, k, layer, "settings-thread-provider", &provider_opts, &p.threads.provider, move |s, v| apply(s, "settings-thread-provider", ProjectPatch { threads: Some(AgentChoice { provider: v.to_owned(), ..tp.clone() }), ..ProjectPatch::default() }));
+    let thread_provider = select(s, k, layer, "settings-thread-provider", &provider_opts, &p.threads.provider, move |s, v| {
+        apply(s, "settings-thread-provider", ProjectPatch { threads: Some(worker_choice(&tp, v)), ..ProjectPatch::default() });
+    });
+    let mut worker_desc = "Which of your signed-in CLIs does the work.".to_owned();
+    if codex {
+        if let Some(account) = s.probes.iter().find(|pr| pr.provider == "codex").and_then(|pr| pr.account.as_deref()) {
+            worker_desc.push_str(&format!(" Codex is using {account}."));
+        }
+    } else if p.threads.provider == "pi" {
+        worker_desc.push_str(" pi threads run without permission prompts.");
+    }
     let perm = select(s, k, layer, "settings-permission-mode", &PERMISSION_MODES, &p.permission_mode, |s, v| apply(s, "settings-permission-mode", ProjectPatch { permission_mode: Some(v.to_owned()), ..ProjectPatch::default() }));
+    let permission_desc = if codex {
+        "acceptEdits and auto allow worktree edits. In acceptEdits, Codex asks before running untrusted commands. In auto, Codex requests approval when it needs broader access. Manual starts read-only."
+    } else {
+        "When a thread stops to ask you. acceptEdits (default): edits go ahead, commands ask. manual: edits and commands both ask. auto: rarely; the CLI judges what is safe, and it can run destructive commands outside the worktree without asking. You answer in the thread."
+    };
     let cap_now = p.parallel_cap().to_string();
     let cap = select(s, k, layer, "settings-max-parallel", &["1", "2"], &cap_now, |s, v| apply(s, "settings-max-parallel", ProjectPatch { max_parallel_threads: v.parse().ok(), ..ProjectPatch::default() }));
     let notify_now = match p.notifications {
@@ -189,14 +224,14 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(goal)
         .child(field(s, k, "Icon", "How this project looks in the sidebar and the Overview.", "settings-icon", crate::icons::picker(k, p)))
         .child(section(k, "Coordinator", "The conversation you talk to. It decides which thread takes each piece of work and answers quick questions; it never edits files."))
-        .child(setting(k, "Provider", "Which of your signed-in CLIs runs the conversation. Its usage counts against that CLI's plan; either one routes work the same way.", sv("settings-coord-provider", coord_provider)))
+        .child(setting(k, "Provider", "The coordinator runs on your signed-in Claude or pi CLI. You can select Codex separately for threads.", sv("settings-coord-provider", coord_provider)))
         .child(setting(k, "Model", "The model the conversation runs on.", sv("settings-coord-model", coord_model)))
         .child(setting(k, "Effort", "How long it thinks before answering. Low keeps replies quick and cheap.", sv("settings-coord-effort", coord_effort)))
         .child(section(k, "Threads", "What new threads start with. A running thread picks up a change the next time it starts."))
-        .child(setting(k, "Provider", "Which of your signed-in CLIs does the work. pi threads never stop to ask permission.", sv("settings-thread-provider", thread_provider)))
+        .child(setting(k, "Provider", &worker_desc, sv("settings-thread-provider", thread_provider)))
         .child(setting(k, "Model", "The model new threads run on.", sv("settings-thread-model", thread_model)))
         .child(setting(k, "Effort", "How long a thread thinks before it acts. Higher is slower and more thorough.", sv("settings-thread-effort", thread_effort)))
-        .child(setting(k, "Permission mode", "When a thread stops to ask you. acceptEdits (default): edits go ahead, commands ask. manual: edits and commands both ask. auto: rarely; the CLI judges what is safe, and it can run destructive commands outside the worktree without asking. You answer in the thread.", sv("settings-permission-mode", perm)))
+        .child(setting(k, "Permission mode", permission_desc, sv("settings-permission-mode", perm)))
         .child(setting(k, "Threads running at once", "How many threads work at the same time; the rest wait their turn. At most 2, or 4 for a fan-out's attempts.", sv("settings-max-parallel", cap)))
         .child(setting(k, "Ask before starting threads", "The coordinator proposes threads and starts nothing until you say go.", sv("settings-go-ahead", go_switch)))
         .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit carries on by itself when the limit resets. Off: you resume it.", sv("settings-auto-continue", auto_switch)))
@@ -427,11 +462,14 @@ fn advanced(s: &UiState, k: &Kit, p: &Project) -> El {
 
     let mut cli = col().key("settings-cli").w_full().gap(6.0);
     for pr in &s.probes {
-        let line = match (&pr.path, pr.usable()) {
+        let mut line = match (&pr.path, pr.usable()) {
             (Some(path), true) => format!("{} {} · {} · found via {}", pr.provider, pr.version.clone().unwrap_or_default(), path.display(), pr.source),
             (Some(path), false) => format!("{} at {} · {}", pr.provider, path.display(), pr.problems.join("; ")),
             (None, _) => format!("{} · {}", pr.provider, if pr.problems.is_empty() { "not installed".to_owned() } else { pr.problems.join("; ") }),
         };
+        if let Some(account) = &pr.account {
+            line.push_str(&format!(" · {account}"));
+        }
         cli = cli.child(row().w_full().gap(8.0).center_y().child(theme::dot(if pr.usable() { k.c.success.icon } else { k.c.text_faint })).child(text(line).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).shrink()));
     }
     let recheck = Button::new("Recheck").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.send(Command::Recheck)).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("settings-recheck");
@@ -448,4 +486,19 @@ fn advanced(s: &UiState, k: &Kit, p: &Project) -> El {
         .child(row().w_full().gap(12.0).items_end().child(col().grow(1.0).shrink().child(section(k, "Command-line tools", "Loom drives your own signed-in CLIs. It finds them through your login shell, so it works when launched from Finder."))).child(recheck))
         .child(cli)
         .child(theme::faint(k, "While any thread is working, Loom holds a keep-awake assertion (caffeinate -i) so the Mac does not idle-sleep.").wrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_thread_provider_uses_its_own_model_and_effort() {
+        let claude = AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "max".into() };
+        let codex = worker_choice(&claude, "codex");
+        assert_eq!(codex.provider, "codex");
+        assert_eq!(codex.model, "");
+        assert_eq!(codex.effort, "medium");
+        assert_eq!(worker_choice(&codex, "claude").model, "opus");
+    }
 }

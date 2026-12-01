@@ -1,4 +1,4 @@
-//! Process + protocol layer: spawns the user's own signed-in `claude` / `pi` CLIs and turns their
+//! Process + protocol layer: spawns the user's own signed-in `claude`, `pi`, and `codex` CLIs and turns their
 //! wire formats into [`AgentEvent`]s. No Rune dependency, no async runtime: `std::process`, one
 //! reader thread per pipe.
 //!
@@ -6,11 +6,13 @@
 //! inference goes through the user's own signed-in CLI. The engine holds no tokens and passes
 //! the user's HOME and auth environment through untouched.
 
+mod codex_probe;
 pub mod event;
 pub mod jsonl;
 pub mod proc;
 pub mod resolve;
 pub mod claude;
+pub mod codex;
 pub mod pi;
 pub mod sessions;
 pub mod testing;
@@ -39,6 +41,9 @@ pub struct Probe {
     pub source: String,
     pub version: Option<String>,
     pub signed_in: Option<bool>,
+    /// Display label for the authentication method and plan, when reported by the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Human-readable problems (`not found`, `too old`, `not signed in`, ...). Empty = usable.
     pub problems: Vec<String>,
 }
@@ -108,7 +113,7 @@ pub trait Cancel: Send + Sync {
 }
 
 pub trait Provider: Send + Sync {
-    /// `"claude"` or `"pi"`.
+    /// The provider name, e.g. `"claude"`, `"pi"`, or `"codex"`.
     fn id(&self) -> &'static str;
     fn probe(&self) -> Probe;
     fn caps(&self) -> Caps;
@@ -124,6 +129,8 @@ pub trait Provider: Send + Sync {
 }
 
 pub trait Session: Send {
+    /// Provider-issued ID learned while opening a session. Persist before the first send.
+    fn native_id(&self) -> Option<&str> { None }
     fn send(&mut self, text: &str, mode: Delivery) -> anyhow::Result<()>;
     fn answer_permission(&mut self, req: &str, decision: Decision) -> anyhow::Result<()>;
     fn interrupt(&mut self) -> anyhow::Result<()>;
@@ -138,6 +145,7 @@ pub trait Session: Send {
 pub fn provider(id: &str) -> Option<Box<dyn Provider>> {
     match id {
         "claude" => Some(Box::new(claude::Claude::resolve())),
+        "codex" => Some(Box::new(codex::Codex::resolve())),
         "pi" => Some(Box::new(pi::Pi::resolve())),
         _ => None,
     }

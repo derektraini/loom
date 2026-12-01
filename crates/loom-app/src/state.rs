@@ -515,10 +515,13 @@ impl UiState {
         self.notes.push(n);
     }
 
-    /// Why a thread cannot continue on the other provider right now, in words (`None` = it can).
-    /// The hub checks again when asked; this is what the control says beside itself.
-    pub fn handoff_block(&self, t: &ThreadMeta) -> Option<String> {
-        let to = loom_core::handoff::other_provider(&t.provider);
+    pub fn handoff_target(&self, current: &str) -> &'static str {
+        loom_core::handoff::preferred_target(current, |id| self.probes.iter().any(|p| p.provider == id && p.usable()))
+            .unwrap_or_else(|| loom_core::handoff::other_provider(current))
+    }
+
+    /// The hub checks again when asked. A disabled handoff shows this reason beside it.
+    pub fn handoff_block(&self, t: &ThreadMeta, to: &str) -> Option<String> {
         if !self.probed {
             return Some(format!("Checking whether {to} is available…"));
         }

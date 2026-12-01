@@ -132,7 +132,7 @@ pub const NOW: i64 = 1_796_000_000;
 mod lane_b;
 
 fn probe_ok() -> Probe {
-    Probe { provider: "claude".into(), path: Some("/Users/you/.local/bin/claude".into()), source: "login-shell".into(), version: Some("2.1.326 (Claude Code)".into()), signed_in: Some(true), problems: vec![] }
+    Probe { provider: "claude".into(), path: Some("/Users/you/.local/bin/claude".into()), source: "login-shell".into(), version: Some("2.1.326 (Claude Code)".into()), signed_in: Some(true), account: None, problems: vec![] }
 }
 
 fn project() -> Project {
@@ -396,7 +396,7 @@ fn thread_parked(s: &mut UiState) {
 // ---- Q1 handoff scenes -----------------------------------------------------------------------
 
 fn probe_pi() -> Probe {
-    Probe { provider: "pi".into(), path: Some("/Users/you/.local/node/bin/pi".into()), source: "path".into(), version: Some("1.7.0".into()), signed_in: Some(true), problems: vec![] }
+    Probe { provider: "pi".into(), path: Some("/Users/you/.local/node/bin/pi".into()), source: "path".into(), version: Some("1.7.0".into()), signed_in: Some(true), account: None, problems: vec![] }
 }
 
 /// Fix flaky checkout total test (t-0001), two turns on claude so far.
