@@ -21,6 +21,9 @@ The design critique's fixes. What you will notice:
   (the thread is mid-turn). Hover it for the modifier keys. Every icon has a tooltip.
 - **Text is cut on purpose.** Branches and paths keep their head and tail, previews end with an
   ellipsis and show the rest on hover, titles wrap. Paths read relative to the project.
+- **Decision cards.** A thread that ends its turn on a choice offers 2 to 4 options, each with a
+  one-line consequence, and its recommended pick. Pick one above the conversation composer or on
+  the thread's report; typing a reply still works.
 - **Seven states**: Waiting on you, Ready for review, Parked on limit, Working, Queued,
   Merging, Done.
 - **Settings saves as you go**; there is no Save button. Escape restores a field.
