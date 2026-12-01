@@ -151,6 +151,23 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     if !t.reason.is_empty() && t.imported.as_ref().is_none_or(|i| !i.read_only) && t.limit_park.is_none() && matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Queued | ThreadState::Idle) {
         top = top.child(row().w_full().px(14.0).pb(8.0).child(text(t.reason.clone()).key("thread-reason").font(k.ty.small).color(if t.state == ThreadState::WaitingOnYou { k.c.warning.icon } else { k.c.text_muted }).wrap()));
     }
+    if matches!(t.state, ThreadState::Failed | ThreadState::Stopped) && t.imported.as_ref().is_none_or(|i| !i.read_only) {
+        // Failed or stopped: say why, and offer to pick the same session up where it ended.
+        let failed = t.state == ThreadState::Failed;
+        let why = if t.reason.is_empty() { (if failed { "The turn failed." } else { "Stopped." }).to_owned() } else { t.reason.clone() };
+        let words = format!("{why} Resume continues the same session; nothing was re-sent.");
+        let (sl, th) = (slug.clone(), tid.to_owned());
+        top = top.child(
+            row()
+                .w_full()
+                .px(14.0)
+                .pb(8.0)
+                .gap(10.0)
+                .center_y()
+                .child(text(words).key("thread-halt").font(k.ty.small).color(if failed { k.c.danger.icon } else { k.c.text_muted }).wrap().grow(1.0).shrink())
+                .child(Button::new("Resume").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |s: &mut UiState| s.send(Command::ResumeThread { slug: sl.clone(), tid: th.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("thread-resume")),
+        );
+    }
     if let Some(park) = t.limit_park.as_ref().filter(|_| t.state == ThreadState::WaitingOnYou) {
         // Parked on a usage limit: say when it resumes, or exactly that it will not by itself.
         let now = s.now();

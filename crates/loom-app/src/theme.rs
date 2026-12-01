@@ -233,15 +233,16 @@ impl IconBtn<'_> {
 }
 
 /// The colour that names a thread state everywhere (dot, pill, group header), and the only
-/// place a state gets one. Four colours in all: accent (something runs), warning (the user is
-/// needed), success (ready to review), neutral (nothing asked of anyone). A park Loom will not
+/// place a state gets one. Five colours in all: accent (something runs), warning (the user is
+/// needed), danger (the turn failed), success (ready to review), neutral (nothing asked of anyone). A park Loom will not
 /// resume by itself needs the user, so it takes the warning colour.
 pub fn state_color(k: &Kit, st: DisplayState) -> Color {
     match st {
         DisplayState::Working | DisplayState::Merging => k.c.text_accent,
         DisplayState::WaitingOnYou | DisplayState::ParkedOnLimit { manual: true } => k.c.warning.icon,
+        DisplayState::Failed => k.c.danger.icon,
         DisplayState::ReadyForReview => k.c.success.icon,
-        DisplayState::ParkedOnLimit { manual: false } | DisplayState::Queued | DisplayState::Done => k.c.text_muted,
+        DisplayState::ParkedOnLimit { manual: false } | DisplayState::Queued | DisplayState::Stopped | DisplayState::Done => k.c.text_muted,
     }
 }
 

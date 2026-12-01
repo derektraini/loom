@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use loom_core::hub::{Command, PermChoice, ProjectPatch};
+use loom_core::hub::{Command, PermChoice, ProjectPatch, UiEvent};
 use loom_core::model::ThreadState::*;
 use loom_core::model::*;
 use serde_json::json;
@@ -88,9 +88,9 @@ fn stop_interrupts_the_turn_and_the_thread_resumes_the_same_session() {
     h.wait("working", 20.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started);
     let t0 = std::time::Instant::now();
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("idle after stop", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped after stop", 10.0, |h| h.state("t-0001") == Some(Stopped));
     assert!(t0.elapsed().as_secs_f64() < 5.0, "interrupt took {:?}", t0.elapsed());
-    assert_eq!(h.thread("t-0001").unwrap().reason, "Stopped");
+    assert_eq!(h.thread("t-0001").unwrap().reason, "Stopped by you");
     h.send_thread("t-0001", "carry on");
     h.wait("resumed and finished", 20.0, |h| h.state("t-0001") == Some(ReadyForReview));
     let sid = h.thread("t-0001").unwrap().native_session_id;
@@ -98,11 +98,12 @@ fn stop_interrupts_the_turn_and_the_thread_resumes_the_same_session() {
 }
 
 #[test]
-fn a_worker_crash_mid_turn_parks_the_thread_with_the_error() {
+fn a_worker_crash_mid_turn_fails_the_thread_with_the_error() {
     let rules = json!([coord("crash", "Started.", json!([start("Crashy", "crash now")])), quiet_reports(), thread_rule("crash now", json!([{"text": "about to die"}, {"exit": 3}])), thread_rule("recover", work_script("r.txt", "Recovered"))]);
     let mut h = H::new("crash", rules);
     h.send("please crash");
-    h.wait("error state", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou));
+    h.wait("failed state", 20.0, |h| h.state("t-0001") == Some(Failed));
+    assert!(h.events.iter().any(|e| matches!(e, UiEvent::Notify { kind: "thread_error", .. })), "a failure notifies");
     assert!(h.thread("t-0001").unwrap().reason.starts_with("Error:"));
     assert!(h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.contains("failed")));
     // The slot is free again and the thread is recoverable with a message.
@@ -111,14 +112,14 @@ fn a_worker_crash_mid_turn_parks_the_thread_with_the_error() {
 }
 
 #[test]
-fn quitting_mid_turn_leaves_the_thread_idle_and_nothing_is_replayed() {
+fn quitting_mid_turn_leaves_the_thread_stopped_and_nothing_is_replayed() {
     let rules = json!([coord("slow", "Started.", json!([start("Slow job", "slow work")])), quiet_reports(), thread_rule("slow work", json!([{"text": "tick ", "repeat": 3000, "delay_ms": 10}])), thread_rule("continue", work_script("c.txt", "Continued"))]);
     let mut h = H::new("quit", rules);
     h.send("start the slow thing");
     h.wait("working", 20.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started);
     let pid = h.thread_calls("t-0001")[0]["pid"].as_i64().unwrap() as i32;
     h.restart();
-    h.wait("idle after restart", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped after restart", 10.0, |h| h.state("t-0001") == Some(Stopped));
     assert!(h.thread("t-0001").unwrap().reason.contains("Loom quit"));
     // The worker process is really gone (no orphan keeps editing).
     h.wait("worker process gone", 10.0, |_| unsafe { libc::kill(pid, 0) } != 0);
@@ -158,7 +159,7 @@ fn pause_stops_everything_and_refuses_messages_until_resumed() {
     h.wait("working", 20.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started);
     let pid = h.thread_calls("t-0001")[0]["pid"].as_i64().unwrap() as i32;
     h.cmd(Command::Pause { slug: "demo".into() });
-    h.wait("paused", 10.0, |h| h.project().status == ProjectStatus::Paused && h.state("t-0001") == Some(Idle));
+    h.wait("paused", 10.0, |h| h.project().status == ProjectStatus::Paused && h.state("t-0001") == Some(Stopped));
     h.wait("worker killed", 10.0, |_| unsafe { libc::kill(pid, 0) } != 0);
     let n = h.conv().len();
     h.send("hello while paused");
@@ -168,7 +169,7 @@ fn pause_stops_everything_and_refuses_messages_until_resumed() {
     h.cmd(Command::Resume { slug: "demo".into() });
     h.wait("active", 5.0, |h| h.project().status == ProjectStatus::Active);
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(h.state("t-0001"), Some(Idle), "resume does not replay the interrupted turn");
+    assert_eq!(h.state("t-0001"), Some(Stopped), "resume does not replay the interrupted turn");
     h.send("hello again");
     h.wait("coordinator works again", 10.0, |h| h.conv_has("coordinator", "hi"));
 }

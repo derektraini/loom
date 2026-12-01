@@ -5,6 +5,10 @@ use crate::report::{self, ReportStatus};
 use crate::thread_fsm::{self, Ev};
 use loom_engine::{Delivery, EndReason, SessionSpec};
 
+/// How many thread-to-thread hops a chain of messages may take before the user or the
+/// coordinator speaks: A→B→A→B… stops at this depth.
+pub(crate) const MAX_PEER_HOPS: u8 = 6;
+
 impl Hub {
     /// Threads that hold a worker slot right now, across every project (the hard ceiling is per app).
     fn running_total(&self) -> usize {
@@ -54,11 +58,14 @@ impl Hub {
             // A usage-limit park is not a question for the user: it says "parked" and when (or
             // whether) Loom resumes it.
             let (kind, body) = match (ev, park) {
-                (Ev::TurnError(_), _) => ("thread_error", reason),
                 (Ev::UsageLimit { .. }, Some(park)) => ("thread_parked", park_notice(&park)),
                 _ => ("thread_needs_input", reason),
             };
             self.emit(UiEvent::Notify { slug: slug.to_owned(), kind, title, body });
+            self.emit(UiEvent::Attention { slug: slug.to_owned() });
+        } else if state != before && state == ThreadState::Failed {
+            // A failure needs the user as much as a question does: notify, and count it.
+            self.emit(UiEvent::Notify { slug: slug.to_owned(), kind: "thread_error", title, body: reason });
             self.emit(UiEvent::Attention { slug: slug.to_owned() });
         } else if state != before && state == ThreadState::ReadyForReview {
             self.emit(UiEvent::Attention { slug: slug.to_owned() });
@@ -397,8 +404,79 @@ impl Hub {
         let n = self.tr_push(slug, tid, "user", text, |i| i.status = "pending".into());
         if let Some(rt) = self.rt(slug, tid) {
             rt.outbox.push_back((n, text.to_owned()));
+            // A thread message sets this again right after; any other sender starts a new chain.
+            rt.peer_hops = 0;
         }
         self.dispatch_outbox(slug, tid);
+    }
+
+    /// Find the thread a report's message is for: its id, or a title that matches exactly one
+    /// thread (ignoring case). Refuses the sender itself, archived threads and read-only imports.
+    pub(crate) fn resolve_peer(&self, slug: &str, from: &str, to: &str) -> Result<String, String> {
+        let p = self.projects.get(slug).ok_or_else(|| "the project is gone".to_owned())?;
+        let key = to.trim();
+        let t = p.threads.get(key).or_else(|| {
+            let m: Vec<&ThreadMeta> = p.threads.values().filter(|t| t.title.trim().eq_ignore_ascii_case(key)).collect();
+            (m.len() == 1).then(|| m[0])
+        });
+        let Some(t) = t else { return Err("no thread in this project has that id or title".into()) };
+        if t.id == from {
+            return Err("a thread cannot message itself".into());
+        }
+        if t.archived || self.fanout_pending_archive(slug, &t.id) {
+            return Err(format!("{} is archived", t.id));
+        }
+        if let Some(why) = self.import_refusal(slug, &t.id) {
+            return Err(why);
+        }
+        Ok(t.id.clone())
+    }
+
+    /// Deliver a finished turn's thread messages. Each becomes a normal message to the target
+    /// (it steers, starts or queues a turn there, and wakes a resolved thread). Every outcome is
+    /// written in the sender's transcript; the returned lines go to the coordinator.
+    pub(crate) fn deliver_thread_messages(&mut self, slug: &str, from: &str, from_title: &str, msgs: &[report::ThreadMessage]) -> Vec<String> {
+        let mut sent = Vec::new();
+        for m in msgs {
+            let to = match self.resolve_peer(slug, from, &m.to) {
+                Ok(to) => to,
+                Err(why) => {
+                    self.tr_push(slug, from, "system", format!("Message to {} not delivered: {why}.", m.to), |_| {});
+                    continue;
+                }
+            };
+            // The depth of the chain this message continues: one more than the message that
+            // started the sender's turn (zero when the user or the coordinator started it).
+            let hops = self.rt(slug, from).map_or(0, |r| r.peer_hops).saturating_add(1);
+            if hops > MAX_PEER_HOPS {
+                self.tr_push(slug, from, "system", format!("Message to {to} not delivered: threads have passed {MAX_PEER_HOPS} messages in a row with no word from you or the coordinator. The coordinator has the message in this turn's report."), |_| {});
+                sent.push(format!("{to} (not delivered, too many thread messages in a row): {}", clip(&m.text, 300)));
+                continue;
+            }
+            let to_title = self.projects.get(slug).and_then(|p| p.threads.get(&to)).map(|t| t.title.clone()).unwrap_or_default();
+            let text = format!("Message from thread {from} \"{from_title}\":\n\n{}\n\n(To answer, add {{\"to\":\"{from}\",\"text\":\"...\"}} to \"messages\" in your report.)", m.text);
+            self.send_to_thread(slug, &to, &text);
+            if let Some(r) = self.rt(slug, &to) {
+                r.peer_hops = hops;
+            }
+            self.tr_push(slug, from, "system", format!("Sent to {to} \"{to_title}\": {}", clip(&m.text, 300)), |_| {});
+            sent.push(format!("{to} \"{to_title}\": {}", clip(&m.text, 300)));
+        }
+        sent
+    }
+
+    /// Resume a failed or stopped thread: the same session continues, told only that it was cut
+    /// off. Nothing from the cut-off turn is re-sent. Any other state is left alone.
+    pub(crate) fn resume_thread(&mut self, slug: &str, tid: &str) {
+        let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)) else { return };
+        let msg = match t.state {
+            ThreadState::Failed => "Your last turn failed or your process died before it finished. Check the state of your work (files, branch) and continue where you left off.",
+            ThreadState::Stopped => "Your last turn was stopped before it finished. Check the state of your work and continue where you left off.",
+            _ => return,
+        };
+        self.tr_push(slug, tid, "system", "Resumed by you.", |_| {});
+        self.emit(UiEvent::ThreadNote { slug: slug.to_owned(), tid: tid.to_owned(), text: "Resumed by you".into() });
+        self.send_to_thread(slug, tid, msg);
     }
 
     /// Deliver what is in a thread's outbox: steer a running turn, start one if a slot is free,
@@ -440,6 +518,9 @@ impl Hub {
         let in_turn = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn);
         // A provider that cannot be steered mid-turn gets the message queued instead.
         let steers = self.providers.get(&t.provider).is_none_or(|p| p.caps().steer_mid_turn);
+        if let Some(rt) = self.rt(slug, tid) {
+            rt.peer_hops = 0;
+        }
         let mode = if mode == SendMode::Steer && in_turn && !steers { SendMode::Queue } else { mode };
         match mode {
             SendMode::Queue if in_turn => {
@@ -648,7 +729,8 @@ impl Hub {
         if !brief.exists() {
             // The brief is a snapshot: later edits to instructions or memory reach new threads,
             // and running threads through `<memory_update>`.
-            let text = compose_brief(&p.meta, &t, &self.store.instructions(slug), &mem, &dir);
+            let others: Vec<(String, String)> = p.threads.values().filter(|o| o.id != t.id && !o.archived && o.state != ThreadState::Resolved).map(|o| (o.id.clone(), o.title.clone())).collect();
+            let text = compose_brief(&p.meta, &t, &others, &self.store.instructions(slug), &mem, &dir);
             store::write_atomic(&brief, text.as_bytes())?;
             let _ = store::write_atomic(&dir.join("memory_index.md"), mem.index().as_bytes());
             let hash = crate::memory::hash(&text);
@@ -1186,6 +1268,7 @@ impl Hub {
                     }
                 });
                 self.set_state(slug, tid, &Ev::TurnCompleted { status: rep.status, question: rep.question.clone(), has_changes });
+                let sent = self.deliver_thread_messages(slug, tid, &meta.title, &rep.messages);
                 // The report loop: batch reports that land close together into one coordinator turn.
                 let mut line = format!("Thread {tid} \"{}\" reported {status_word}: {}", meta.title, rep.summary);
                 if let Some(q) = &rep.question {
@@ -1193,6 +1276,9 @@ impl Hub {
                     if !rep.options.is_empty() {
                         line.push_str(&format!("\n{}", decision_lines(&rep.options, rep.recommended)));
                     }
+                }
+                for s in &sent {
+                    line.push_str(&format!("\nIt messaged {s}"));
                 }
                 if has_changes {
                     line.push_str("\nIt has changes ready for review.");
@@ -1344,7 +1430,7 @@ fn prepare(t: &ThreadMeta, repo: Option<&Repo>, env: &[(String, String)]) -> any
 }
 
 /// The standing context every new thread starts with.
-fn compose_brief(p: &Project, t: &ThreadMeta, instructions: &str, mem: &Memory, dir: &std::path::Path) -> String {
+fn compose_brief(p: &Project, t: &ThreadMeta, others: &[(String, String)], instructions: &str, mem: &Memory, dir: &std::path::Path) -> String {
     let mut out = format!("# Loom thread {} — {}\n\nYou are a worker thread in the Loom project \"{}\".", t.id, t.title, p.name);
     if !p.goal.trim().is_empty() {
         out.push_str(&format!(" Project goal: {}", p.goal.trim()));
@@ -1376,6 +1462,15 @@ fn compose_brief(p: &Project, t: &ThreadMeta, instructions: &str, mem: &Memory, 
         dir.parent().and_then(|d| d.parent()).map(|d| d.join("library")).unwrap_or_default().display()
     ));
     out.push_str("If you need a decision from the user, do not guess. For a quick choice that blocks you mid-task, use the AskUserQuestion tool: the user answers in the thread and your turn continues. Otherwise end the turn with a report whose status is needs_input.\n");
+    out.push_str("\n## Other threads\n\nYou can message another thread of this project through \"messages\" in your report (see the contract below). Message one only when its work depends on yours or yours on its; everything else goes in your summary for the coordinator.");
+    if others.is_empty() {
+        out.push_str(" No other threads are open right now; ones started later can still be messaged by id.\n");
+    } else {
+        out.push_str(" Open when you started:\n\n");
+        for (id, title) in others {
+            out.push_str(&format!("- {id}: {title}\n"));
+        }
+    }
     out.push_str(&format!("\n## Report contract\n\n{}\n", report::CONTRACT));
     out
 }

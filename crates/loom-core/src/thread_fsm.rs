@@ -19,8 +19,10 @@ pub enum Ev {
     TurnInterrupted,
     TurnError(String),
     UsageLimit { resets_at: Option<i64> },
-    /// The process vanished or the app restarted mid-turn. Never replayed automatically.
+    /// The worker process died or vanished mid-turn. Never replayed automatically: `Failed`.
     Lost(String),
+    /// The turn was cut off on purpose: Loom quit or the project was paused. `Stopped`.
+    Halted(String),
     MergeStarted,
     MergeDone,
     MergeConflict(String),
@@ -69,10 +71,11 @@ pub fn step(state: ThreadState, ev: &Ev) -> (ThreadState, String) {
                 }
             }
         },
-        Ev::TurnInterrupted => (Idle, "Stopped".into()),
-        Ev::TurnError(e) => (WaitingOnYou, format!("Error: {e}")),
+        Ev::TurnInterrupted => (Stopped, "Stopped by you".into()),
+        Ev::TurnError(e) => (Failed, format!("Error: {e}")),
         Ev::UsageLimit { .. } => (WaitingOnYou, "Usage limit reached".into()),
-        Ev::Lost(why) => (Idle, why.clone()),
+        Ev::Lost(why) => (Failed, why.clone()),
+        Ev::Halted(why) => (Stopped, why.clone()),
         Ev::MergeStarted => keep(Landing),
         Ev::MergeDone | Ev::Landed => (Resolved, "Merged".into()),
         Ev::MergeConflict(paths) => (WaitingOnYou, format!("Merge conflict: {paths}")),
@@ -121,7 +124,6 @@ mod tests {
             Ev::PermissionAsked { tool: "Bash".into() },
             Ev::TurnCompleted { status: ReportStatus::NeedsInput, question: Some("Which DB?".into()), has_changes: true },
             Ev::TurnCompleted { status: ReportStatus::Blocked, question: None, has_changes: false },
-            Ev::TurnError("boom".into()),
             Ev::UsageLimit { resets_at: Some(5) },
             Ev::MergeConflict("a.txt".into()),
         ] {
@@ -141,11 +143,28 @@ mod tests {
     }
 
     #[test]
-    fn interruption_and_loss_are_idle_never_working() {
-        assert_eq!(step(Working, &Ev::TurnInterrupted).0, Idle);
-        let (s, why) = step(Working, &Ev::Lost("Interrupted by app restart".into()));
-        assert_eq!(s, Idle);
-        assert!(why.contains("restart"));
+    fn interruption_is_stopped_and_loss_is_failed_never_working() {
+        assert_eq!(step(Working, &Ev::TurnInterrupted).0, Stopped);
+        let (s, why) = step(Working, &Ev::Halted("Interrupted when Loom quit".into()));
+        assert_eq!(s, Stopped);
+        assert!(why.contains("quit"));
+        let (s, why) = step(Working, &Ev::Lost("The worker process exited unexpectedly".into()));
+        assert_eq!(s, Failed);
+        assert!(why.contains("exited"));
+        let (s, why) = step(Working, &Ev::TurnError("boom".into()));
+        assert_eq!((s, why.as_str()), (Failed, "Error: boom"));
+    }
+
+    #[test]
+    fn failed_and_stopped_threads_resume_on_the_next_turn() {
+        for s in [Failed, Stopped] {
+            assert_eq!(step(s, &Ev::TurnStarted).0, Working);
+            assert_eq!(step(s, &Ev::Enqueued).0, Queued);
+            // The coordinator can still close one out or park it on the user.
+            assert_eq!(apply(s, "x", &Ev::Set(Resolved, "abandoned".into())).0, Resolved);
+            // Neither is a question: a stray permission answer leaves it alone.
+            assert_eq!(apply(s, "x", &Ev::PermissionAnswered), (s, "x".into()));
+        }
     }
 
     #[test]
@@ -161,10 +180,10 @@ mod tests {
     fn an_ignored_event_keeps_the_reason() {
         assert_eq!(apply(Resolved, "Merged", &Ev::Set(Working, "x".into())), (Resolved, "Merged".into()));
         assert_eq!(apply(WaitingOnYou, "Which DB?", &Ev::Woken), (WaitingOnYou, "Which DB?".into()));
-        assert_eq!(apply(Idle, "Stopped", &Ev::PermissionAnswered), (Idle, "Stopped".into()));
+        assert_eq!(apply(Stopped, "Stopped by you", &Ev::PermissionAnswered), (Stopped, "Stopped by you".into()));
         assert_eq!(apply(Working, "", &Ev::Set(Resolved, "done".into())), (Working, String::new()));
         // An accepted event still replaces it.
-        assert_eq!(apply(Idle, "Stopped", &Ev::Set(Resolved, "done".into())), (Resolved, "done".into()));
+        assert_eq!(apply(Stopped, "Stopped by you", &Ev::Set(Resolved, "done".into())), (Resolved, "done".into()));
         assert_eq!(apply(Resolved, "Merged", &Ev::Reopen), (Idle, String::new()));
     }
 

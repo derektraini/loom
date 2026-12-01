@@ -33,6 +33,21 @@ pub use crate::questions::QOption as Choice;
 pub const LABEL_LIMIT: usize = 40;
 pub const CONSEQUENCE_LIMIT: usize = 200;
 
+/// A message for another thread of the same project, delivered when the turn ends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMessage {
+    /// The other thread's id (`t-0003`) or its exact title.
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// At most this many thread messages are taken from one report; the rest are dropped.
+pub const MAX_MESSAGES: usize = 3;
+/// A thread message longer than this is clipped.
+pub const MESSAGE_LIMIT: usize = 2000;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     #[serde(default)]
@@ -54,6 +69,9 @@ pub struct Report {
     pub files: Vec<String>,
     #[serde(default)]
     pub remember: Vec<RememberItem>,
+    /// Messages to other threads of this project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ThreadMessage>,
     /// False when the worker sent no valid block and this report was inferred from its text.
     #[serde(default = "yes", skip_deserializing)]
     pub structured: bool,
@@ -71,12 +89,14 @@ pub const CONTRACT: &str = r#"End every turn with exactly one block, as the last
 {"status":"done|needs_input|blocked|in_progress","summary":"<=600 chars: what you did and the result","question":null,
  "options":[],"recommended":null,
  "verify":"commands you ran and their result line, or null","files":["names you wrote to $LOOM_OUTBOX"],
- "remember":[{"title":"...","kind":"decision|requirement|pitfall|preference|reference","content":"...","explicit":false}]}
+ "remember":[{"title":"...","kind":"decision|requirement|pitfall|preference|reference","content":"...","explicit":false}],
+ "messages":[]}
 ```
 Use "needs_input" with a "question" when you need the user to decide something, "blocked" when you cannot proceed.
 When the question is a choice, also give 2 to 4 "options", each {"label":"<=40 chars","description":"one line: what happens if picked"},
 and "recommended": the 0-based index of the one you would pick. The user can still answer in their own words.
-Only list things in "remember" that future threads of this project would need; set "explicit" to true only when the user asked you to remember it."#;
+Only list things in "remember" that future threads of this project would need; set "explicit" to true only when the user asked you to remember it.
+To tell another thread of this project something it needs (an interface you changed, a file it should wait for, an answer to its message), add {"to":"<its id, e.g. t-0003>","text":"..."} to "messages"; it is delivered to that thread when your turn ends. At most 3 per turn; never message yourself; leave it empty otherwise."#;
 
 /// Split a turn's final text into the parsed report and the text to display.
 pub fn parse(final_text: &str) -> (Report, String) {
@@ -86,6 +106,12 @@ pub fn parse(final_text: &str) -> (Report, String) {
             r.summary = crate::model::clip(r.summary.trim(), SUMMARY_LIMIT);
             r.question = r.question.filter(|q| !q.trim().is_empty());
             tidy_options(&mut r);
+            r.messages.retain(|m| !m.to.trim().is_empty() && !m.text.trim().is_empty());
+            r.messages.truncate(MAX_MESSAGES);
+            for m in &mut r.messages {
+                m.to = m.to.trim().to_owned();
+                m.text = crate::model::clip(m.text.trim(), MESSAGE_LIMIT);
+            }
             let mut shown = String::new();
             shown.push_str(final_text[..start].trim_end());
             let tail = final_text[end..].trim();
@@ -156,6 +182,19 @@ fn find_block(text: &str) -> Option<(usize, usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_messages_are_trimmed_capped_and_need_a_target_and_text() {
+        let text = "ok\n```loom-report\n{\"status\":\"done\",\"summary\":\"s\",\"messages\":[{\"to\":\" t-0002 \",\"text\":\" API renamed \"},{\"to\":\"\",\"text\":\"x\"},{\"to\":\"t-0003\",\"text\":\"  \"},{\"to\":\"a\",\"text\":\"1\"},{\"to\":\"b\",\"text\":\"2\"},{\"to\":\"c\",\"text\":\"3\"}]}\n```";
+        let (r, _) = parse(text);
+        assert_eq!(r.messages.len(), MAX_MESSAGES);
+        assert_eq!(r.messages[0], ThreadMessage { to: "t-0002".into(), text: "API renamed".into() });
+        assert_eq!(r.messages[2].to, "b");
+        // A report without the field has none, and does not write an empty list back out.
+        let (r, _) = parse("```loom-report\n{\"status\":\"done\",\"summary\":\"s\"}\n```");
+        assert!(r.messages.is_empty());
+        assert!(!serde_json::to_string(&r).unwrap().contains("messages"));
+    }
 
     #[test]
     fn parses_a_block_and_strips_it_from_the_shown_text() {

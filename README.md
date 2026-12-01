@@ -27,8 +27,14 @@ The design critique's fixes. What you will notice:
 - **Decision cards.** A thread that ends its turn on a choice offers 2 to 4 options, each with a
   one-line consequence, and its recommended pick. Pick one above the conversation composer or on
   the thread's report; typing a reply still works.
-- **Seven states**: Waiting on you, Ready for review, Parked on limit, Working, Queued,
-  Merging, Done.
+- **Nine states**: Waiting on you, Failed, Ready for review, Parked on limit, Working, Queued,
+  Merging, Stopped, Done. Failed (the turn errored or its worker died) and Stopped (you stopped
+  it, Loom quit, or the project was paused) both keep the session: Resume in the thread picks
+  it up where it ended.
+- **Threads message each other.** A thread can add `messages` to its end-of-turn report; each
+  is delivered to the named thread as a normal message, noted in both transcripts, and told to
+  the coordinator. A chain of thread-to-thread messages stops after 6 hops until you or the
+  coordinator speak.
 - **Settings saves as you go**; there is no Save button. Escape restores a field.
 - **Compare tells the truth**: "Pick as winner" is disabled, with the reason, whenever the
   merge would refuse. Each checkpoint has one Revert with a menu.

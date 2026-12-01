@@ -345,8 +345,8 @@ fn the_coordinator_can_park_resolve_and_stop_threads_and_change_enforced_setting
     assert_eq!(h.thread("t-0001").unwrap().reason, "done per user");
     // It cannot resolve running work, but it can stop it.
     h.send("stop the slow one");
-    h.wait("stopped", 15.0, |h| h.state("t-0002") == Some(Idle));
-    assert_eq!(h.thread("t-0002").unwrap().reason, "Stopped", "set_thread_state on a working thread was ignored; stop_thread interrupted it");
+    h.wait("stopped", 15.0, |h| h.state("t-0002") == Some(Stopped));
+    assert_eq!(h.thread("t-0002").unwrap().reason, "Stopped by you", "set_thread_state on a working thread was ignored; stop_thread interrupted it");
     h.send("ask me first from now on");
     h.wait("setting enforced and remembered", 10.0, |h| h.project().require_go_ahead && h.memory().preferences().contains("Ask before starting threads."));
 }
