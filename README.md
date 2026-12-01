@@ -13,6 +13,30 @@ exception: turn on **Pull requests** in a project's Settings and Review gains **
 pushes that thread's branch to `origin` and opens a pull request through your own `gh`. The
 PR's state (open, draft, merged, closed, review decision) then shows on the thread.
 
+## Since 2026-12-01
+
+Built after phase 4, from a gap analysis against Claude Projects. All merged to `main`.
+
+- **Safer default.** New projects run threads in `acceptEdits`; `auto` is a per-project opt-in
+  (Settings). Projects already saved keep their mode.
+- **Question cards.** A claude thread's mid-turn `AskUserQuestion` shows as a card in the thread.
+  Answer with an option, Skip, or by typing in the composer; the turn carries on.
+- **Decision cards.** A thread that ends its turn on a choice offers 2 to 4 options, each with a
+  one-line consequence, and its recommended pick. Pick one above the conversation composer or on
+  the thread's report; typing a reply still works.
+- **Nine states**: Waiting on you, Failed, Ready for review, Parked on limit, Working, Queued,
+  Merging, Stopped, Done. Failed (the turn errored or its worker died) and Stopped (you stopped
+  it, Loom quit, or the project was paused) both keep the session: Resume picks it up.
+- **Threads message each other** through `messages` in their end-of-turn report. Each one is
+  delivered to the named thread, noted in both transcripts and told to the coordinator. A chain
+  stops after 6 hops until you or the coordinator speak.
+- **Catch-up while away.** After 30 minutes with no keyboard or mouse input, thread results are
+  held and arrive as one catch-up message when you are back (see step 7 below).
+- **Open PR** (opt-in, Settings > Pull requests): Review gains a button that pushes the branch
+  and runs `gh pr create`; the PR's state shows on the thread.
+- **Schedules while closed** (opt-in, switch on the Scheduled tab): a launchd agent runs due
+  schedules with Loom quit. Details under [Run it](#run-it).
+
 ## Since phase 4 (merged to `main`)
 
 The design critique's fixes. What you will notice:
@@ -24,17 +48,6 @@ The design critique's fixes. What you will notice:
   (the thread is mid-turn). Hover it for the modifier keys. Every icon has a tooltip.
 - **Text is cut on purpose.** Branches and paths keep their head and tail, previews end with an
   ellipsis and show the rest on hover, titles wrap. Paths read relative to the project.
-- **Decision cards.** A thread that ends its turn on a choice offers 2 to 4 options, each with a
-  one-line consequence, and its recommended pick. Pick one above the conversation composer or on
-  the thread's report; typing a reply still works.
-- **Nine states**: Waiting on you, Failed, Ready for review, Parked on limit, Working, Queued,
-  Merging, Stopped, Done. Failed (the turn errored or its worker died) and Stopped (you stopped
-  it, Loom quit, or the project was paused) both keep the session: Resume in the thread picks
-  it up where it ended.
-- **Threads message each other.** A thread can add `messages` to its end-of-turn report; each
-  is delivered to the named thread as a normal message, noted in both transcripts, and told to
-  the coordinator. A chain of thread-to-thread messages stops after 6 hops until you or the
-  coordinator speak.
 - **Settings saves as you go**; there is no Save button. Escape restores a field.
 - **Compare tells the truth**: "Pick as winner" is disabled, with the reason, whenever the
   merge would refuse. Each checkpoint has one Revert with a menu.
@@ -104,6 +117,16 @@ open /Volumes/Mini-External/Development/Builds/loom/Loom.app   # the built bundl
   a run, it waits for the runner to reach a quiet moment (two minutes at most) before loading.
   `loomctl background status` shows the state; the log is `LOOM_HOME/logs/background.log`.
   Nothing runs while you are logged out; the Mac's sleep delays a run until it wakes.
+
+Settings that change behaviour (per project in Settings, app-wide in `LOOM_HOME/config.json`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| Permission mode (project) | `acceptEdits` | Edits go ahead, commands ask. `manual` asks for both; `auto` lets the CLI decide and can run destructive commands unasked. |
+| Pull requests (project) | off | Adds Open PR to Review. Needs `gh` signed in. |
+| `away_after_secs` | 1800 | Idle seconds before results are held for a catch-up. 0 turns it off. |
+| `report_batch_secs` | 90 | How long a finished report waits for other working threads to share one coordinator turn. |
+| `background_schedules` | false | Run schedules while Loom is closed (the Scheduled tab switch sets it). |
 
 ## Build
 
