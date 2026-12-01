@@ -93,10 +93,10 @@ def claims(block):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "--check"
-    path = os.path.join(ROOT, "REPORT.md")
+    path = os.path.join(ROOT, "docs", "history", "REPORT-phases-1-4.md")
     v = load()
     if not os.path.exists(path):
-        print("REPORT.md does not exist")
+        print("docs/history/REPORT-phases-1-4.md does not exist")
         sys.exit(1)
     text = open(path).read()
     if BEGIN not in text or END not in text:

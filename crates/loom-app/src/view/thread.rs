@@ -203,6 +203,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         let shown = if it.kind == "tool" { trunc::display_path(&it.detail, &roots, &home) } else { String::new() };
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
+            "permission" if it.tool == "AskUserQuestion" => question(s, k, &slug, tid, format!("item:{}", it.n), it),
             "permission" => item(k, &slug, tid, it, &shown),
             "handoff" => handoff(s, k, tid, it),
             _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, &shown, k.dark), || item(k, &slug, tid, it, &shown)),
@@ -621,6 +622,106 @@ pub fn permission(k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptIt
             _ => "No longer open",
         };
         card = card.child(row().w_full().px(12.0).pb(10.0).child(theme::faint(k, done)));
+    }
+    card
+}
+
+/// A worker's question (`AskUserQuestion`), asked mid-turn. The turn waits on it. One question
+/// with one answer is answered by a single press of an option; several questions or a
+/// multi-select one collect picks and send them with Answer. Typing in the thread composer
+/// answers it in the user's own words; Skip tells the worker to use its judgment.
+///
+/// While open it is drawn like a permission card (raised, with the warning rule) because it is
+/// the same kind of thing: the thread is stopped until the user answers.
+pub fn question(s: &UiState, k: &Kit, slug: &str, tid: &str, key: String, it: &TranscriptItem) -> El {
+    let req = it.id.clone();
+    let qs = serde_json::from_str::<serde_json::Value>(&it.detail).map(|v| loom_core::questions::parse(&v)).unwrap_or_default();
+    let live = it.status == "open";
+    let picks = s.question_picks.get(&req).cloned().unwrap_or_default();
+    let one_press = qs.len() == 1 && !qs[0].multi;
+    let mut body = col().w_full().px(12.0).pt(10.0).pb(8.0).gap(10.0);
+    for (qi, q) in qs.iter().enumerate() {
+        let mut block = col().w_full().gap(6.0);
+        let mut head = row().w_full().gap(8.0).center_y();
+        if !q.header.is_empty() {
+            head = head.child(theme::pill(k, &q.header, k.c.text_accent));
+        }
+        head = head.child(text(q.question.clone()).key(format!("q:{req}:{qi}:text")).font(k.ty.ui_medium).color(k.c.text_base).wrap().grow(1.0).shrink());
+        block = block.child(head);
+        if live {
+            let mut opts = row().w_full().gap(6.0).flex_wrap();
+            for (oi, o) in q.options.iter().enumerate() {
+                let picked = picks.iter().any(|(i, l)| *i == qi && *l == o.label);
+                let variant = if picked { ButtonVariant::Contrast } else { ButtonVariant::Outline };
+                let (sl, th, rq, label, qtext, multi) = (slug.to_owned(), tid.to_owned(), req.clone(), o.label.clone(), q.question.clone(), q.multi);
+                let b = Button::new(&o.label).variant(variant).control_size(ControlSize::Small).on_press(move |s: &mut UiState| {
+                    if one_press {
+                        s.question_picks.remove(&rq);
+                        s.send(Command::AnswerQuestion { slug: sl.clone(), tid: th.clone(), req: rq.clone(), answers: Some(vec![(qtext.clone(), label.clone())]) });
+                        return;
+                    }
+                    let p = s.question_picks.entry(rq.clone()).or_default();
+                    if let Some(at) = p.iter().position(|(i, l)| *i == qi && *l == label) {
+                        p.remove(at);
+                    } else {
+                        if !multi {
+                            p.retain(|(i, _)| *i != qi);
+                        }
+                        p.push((qi, label.clone()));
+                    }
+                });
+                let mut el = b.build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("q:{req}:{qi}:{oi}"));
+                if !o.description.is_empty() {
+                    el = el.help(o.description.clone());
+                }
+                opts = opts.child(el);
+            }
+            block = block.child(opts);
+        }
+        body = body.child(block);
+    }
+    if qs.is_empty() {
+        body = body.child(text("The worker asked a question with no text.").font(k.ty.ui_medium).color(k.c.text_base));
+    }
+    let label = qs.first().map(|q| q.question.clone()).unwrap_or_else(|| "A question from the thread".into());
+    let mut card = if live {
+        let c = col().key(key).w_full().radius(k.radius.lg).fill(k.c.surface_raised).border(1.0, k.c.warning.border).clip_rounded(k.radius.lg).pl(4.0).role("group").label(label);
+        k.elevate(c, &k.elevation.raised).child(rune::el().key(format!("q:{req}:rule")).w(4.0).fill(k.c.warning.icon).pin(Some(0.0), Some(0.0), None, Some(0.0)).a11y_hidden()).child(body)
+    } else {
+        col().key(key).w_full().radius(k.radius.lg).fill(k.c.layer_01).border(1.0, k.c.border_weak).child(body)
+    };
+    if live {
+        let mut actions = row().w_full().px(12.0).pb(10.0).gap(6.0).flex_wrap().center_y();
+        if !one_press {
+            // Every question needs at least one pick before Answer does anything.
+            let ready = qs.iter().enumerate().all(|(qi, _)| picks.iter().any(|(i, _)| *i == qi));
+            let (sl, th, rq, qs2) = (slug.to_owned(), tid.to_owned(), req.clone(), qs.clone());
+            let answer = Button::new("Answer").variant(ButtonVariant::Contrast).control_size(ControlSize::Small).disabled(!ready).on_press(move |s: &mut UiState| {
+                let picks = s.question_picks.remove(&rq).unwrap_or_default();
+                let answers = qs2.iter().enumerate().map(|(qi, q)| {
+                    let labels: Vec<String> = picks.iter().filter(|(i, _)| *i == qi).map(|(_, l)| l.clone()).collect();
+                    (q.question.clone(), loom_core::questions::join_labels(&labels))
+                }).collect();
+                s.send(Command::AnswerQuestion { slug: sl.clone(), tid: th.clone(), req: rq.clone(), answers: Some(answers) });
+            });
+            actions = actions.child(answer.build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("q:{req}:answer")));
+        }
+        let (sl, th, rq) = (slug.to_owned(), tid.to_owned(), req.clone());
+        let skip = Button::new("Skip").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(move |s: &mut UiState| {
+            s.question_picks.remove(&rq);
+            s.send(Command::AnswerQuestion { slug: sl.clone(), tid: th.clone(), req: rq.clone(), answers: None });
+        });
+        actions = actions.child(skip.build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("q:{req}:skip")).help("The thread carries on with its best judgment and says what it assumed"));
+        actions = actions.child(theme::faint(k, "or type your own answer below"));
+        card = card.child(actions);
+    } else {
+        let done = match it.status.as_str() {
+            "answered" if !it.text.is_empty() => format!("You answered: {}", it.text.replace('\n', "; ")),
+            "answered" => "Answered".to_owned(),
+            "skipped" => "Skipped: the thread used its judgment".to_owned(),
+            _ => "No longer open".to_owned(),
+        };
+        card = card.child(row().w_full().px(12.0).pb(10.0).child(theme::faint(k, done).key(format!("q:{req}:done")).wrap()));
     }
     card
 }

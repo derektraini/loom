@@ -855,6 +855,11 @@ pub fn permission_response(req: &str, input: &Value, stored_rule: Option<&Value>
             let message = if message.trim().is_empty() { "Denied by the user." } else { message.as_str() };
             json!({"behavior": "deny", "message": message})
         }
+        Decision::Answer { answers } => {
+            let mut updated = if input.is_object() { input.clone() } else { json!({}) };
+            updated["answers"] = answers.clone();
+            json!({"behavior": "allow", "updatedInput": updated})
+        }
     };
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": req, "response": response}})
 }
@@ -1006,6 +1011,17 @@ mod tests {
         assert!(none["response"]["response"].get("updatedPermissions").is_none());
         let deny = permission_response("r1", &input, None, &Decision::Deny { message: " ".into() });
         assert_eq!(deny["response"]["response"], json!({"behavior": "deny", "message": "Denied by the user."}));
+    }
+
+    #[test]
+    fn an_answer_matches_the_captured_shape() {
+        // The control_response the real CLI accepted in spike S7.
+        let stdin = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/claude/claude-2.1.326-s7-askuserquestion.stdin.jsonl")).unwrap();
+        let captured: Value = stdin.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "control_response").unwrap();
+        let mut input = captured["response"]["response"]["updatedInput"].clone();
+        let answers = input.as_object_mut().unwrap().remove("answers").unwrap();
+        let req = captured["response"]["request_id"].as_str().unwrap();
+        assert_eq!(permission_response(req, &input, None, &Decision::Answer { answers }), captured);
     }
 
     #[test]

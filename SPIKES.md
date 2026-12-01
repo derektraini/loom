@@ -92,6 +92,9 @@ question card exists, keep the fallback: pass `--disallowed-tools AskUserQuestio
 (not wired into `SessionSpec` yet) or deny with a message telling the thread to ask in its
 report. A proper fix is a `Decision::Answer { updated_input }` variant plus a UI card.
 
+**Built (2026-12-01).** `Decision::Answer { answers }` in loom-engine (its output is checked
+against this capture) and a question card in the thread; see STATUS.md, "Worker questions".
+
 ## S8
 
 **Question.** What does a real usage-limit stop look like?

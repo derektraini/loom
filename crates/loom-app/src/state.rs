@@ -304,6 +304,9 @@ pub struct UiState {
     pub strip_shown: String,
     /// Handoff packets shown open in the thread view (`<tid>:<n>`).
     pub packets_open: std::collections::HashSet<String>,
+    /// Options picked on an open question card that needs more than one press (several
+    /// questions, or a multi-select one), keyed by request id: (question index, label).
+    pub question_picks: HashMap<String, Vec<(usize, String)>>,
     /// Q2: the Fan out dialog, the group the compare page shows, and where Review's Back goes.
     pub fanout_dialog: FanoutDialog,
     pub compare: Option<String>,
@@ -405,6 +408,7 @@ impl UiState {
             strip_said: Vec::new(),
             strip_shown: String::new(),
             packets_open: std::collections::HashSet::new(),
+            question_picks: HashMap::new(),
             fanout_dialog: FanoutDialog::default(),
             compare: None,
             review_return: None,

@@ -421,6 +421,10 @@ impl Hub {
     /// A thread-composer message with a send mode (Enter / Cmd+Enter / Option+Enter).
     pub(crate) fn send_thread_with(&mut self, slug: &str, tid: &str, text: &str, mode: SendMode) {
         let text = text.trim();
+        // An open question card takes the message as its answer (Cmd+Enter still interrupts).
+        if mode != SendMode::Interrupt && self.answer_question_with_text(slug, tid, text) {
+            return;
+        }
         let Some(t) = self.projects.get(slug).and_then(|p| p.threads.get(tid)) else {
             self.toast(format!("Thread {tid} not found"));
             return;
@@ -784,6 +788,64 @@ impl Hub {
         }
     }
 
+    /// The open `AskUserQuestion` request of a thread, if any.
+    pub(crate) fn open_question(&self, slug: &str, tid: &str) -> Option<String> {
+        let live = self.projects.get(slug)?.live.get(tid)?;
+        live.rules.iter().find(|(_, tool)| tool.as_str() == "AskUserQuestion").map(|(req, _)| req.clone())
+    }
+
+    /// Answer a thread's question card. `answers` maps each question's text to the chosen
+    /// label(s) or the user's own words; `None` is Skip (the worker is told to use its judgment).
+    pub(crate) fn answer_question(&mut self, slug: &str, tid: &str, req: &str, answers: Option<Vec<(String, String)>>) {
+        let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else {
+            self.toast("That question is no longer open.");
+            return;
+        };
+        if live.rules.get(req).is_none_or(|t| t != "AskUserQuestion") {
+            self.toast("That question was already answered.");
+            return;
+        }
+        live.rules.remove(req);
+        let (decision, status, shown) = match &answers {
+            Some(a) => {
+                let map: serde_json::Map<String, serde_json::Value> = a.iter().map(|(q, v)| (q.clone(), serde_json::Value::String(v.clone()))).collect();
+                (Decision::Answer { answers: serde_json::Value::Object(map) }, "answered", crate::questions::summary(a))
+            }
+            None => (Decision::Deny { message: "The user skipped this question. Proceed with your best judgment and say in your report what you assumed.".into() }, "skipped", String::new()),
+        };
+        let result = live.session.as_mut().map(|s| s.answer_permission(req, decision)).unwrap_or_else(|| Err(anyhow::anyhow!("no session")));
+        let still_open = !live.rules.is_empty();
+        match result {
+            Ok(()) => {
+                let req = req.to_owned();
+                self.tr_update(slug, tid, |i| i.kind == "permission" && i.id == req, |i| {
+                    i.status = status.into();
+                    i.text = shown;
+                });
+                if !still_open {
+                    self.set_state(slug, tid, &Ev::PermissionAnswered);
+                }
+            }
+            Err(e) => self.toast(format!("Could not answer the question: {e}")),
+        }
+    }
+
+    /// A message typed in the thread composer while a question card is open answers it, in the
+    /// user's own words, instead of being sent as a separate message. Returns true when it did.
+    pub(crate) fn answer_question_with_text(&mut self, slug: &str, tid: &str, text: &str) -> bool {
+        let text = text.trim();
+        let Some(req) = self.open_question(slug, tid).filter(|_| !text.is_empty()) else { return false };
+        let questions = self
+            .rt(slug, tid)
+            .and_then(|rt| rt.items.iter().find(|i| i.kind == "permission" && i.id == req).map(|i| i.detail.clone()))
+            .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+            .map(|v| crate::questions::parse(&v))
+            .unwrap_or_default();
+        let answers: Vec<(String, String)> = if questions.is_empty() { vec![(String::new(), text.to_owned())] } else { questions.iter().map(|q| (q.question.clone(), text.to_owned())).collect() };
+        self.answer_question(slug, tid, &req, Some(answers));
+        true
+    }
+
     pub(crate) fn set_thread_model(&mut self, slug: &str, tid: &str, model: String, effort: String) {
         if let Some(t) = self.thread_mut(slug, tid) {
             t.model = model;
@@ -882,11 +944,21 @@ impl Hub {
                 });
             }
             AgentEvent::PermissionRequested { req, tool, input, description, .. } => {
-                // A worker cannot interview the user through a tool call: questions go in its report.
+                // A question mid-turn: the turn waits on a question card in the thread, answered
+                // with an option, the user's own words, or Skip. It reuses the permission record
+                // (kind "permission", tool "AskUserQuestion") so expiry, quit recovery and the
+                // conversation's mirror line treat it like any other open request.
                 if tool == "AskUserQuestion" {
-                    if let Some(s) = live.session.as_mut() {
-                        let _ = s.answer_permission(&req, Decision::Deny { message: "Do not use AskUserQuestion here. End your turn with a loom-report whose status is needs_input and put the question in its question field.".into() });
-                    }
+                    live.rules.insert(req.clone(), tool.clone());
+                    let questions = input.get("questions").cloned().unwrap_or_else(|| serde_json::json!([]));
+                    let first = crate::questions::parse(&questions).first().map(|q| q.question.clone()).unwrap_or_default();
+                    self.tr_push(slug, tid, "permission", String::new(), |i| {
+                        i.tool = tool;
+                        i.id = req;
+                        i.status = "open".into();
+                        i.detail = questions.to_string();
+                    });
+                    self.set_state(slug, tid, &Ev::QuestionAsked { question: first });
                     return;
                 }
                 // Already allowed for this thread (possibly by an earlier process): answer without asking.
@@ -1269,7 +1341,7 @@ fn compose_brief(p: &Project, t: &ThreadMeta, instructions: &str, mem: &Memory, 
         dir.join("outbox").display(),
         dir.parent().and_then(|d| d.parent()).map(|d| d.join("library")).unwrap_or_default().display()
     ));
-    out.push_str("If you need a decision from the user, ask in your report (status needs_input) instead of guessing.\n");
+    out.push_str("If you need a decision from the user, do not guess. For a quick choice that blocks you mid-task, use the AskUserQuestion tool: the user answers in the thread and your turn continues. Otherwise end the turn with a report whose status is needs_input.\n");
     out.push_str(&format!("\n## Report contract\n\n{}\n", report::CONTRACT));
     out
 }

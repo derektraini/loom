@@ -123,7 +123,8 @@ checks.
 | `fixtures/` | Real protocol captures (`claude/`, `pi/`) and scenarios. |
 | `evidence/` | Verify results per milestone (`m0`…`m10`, `p1`…`p5`, `all`) and screenshots of the real window (`windowed/`, `phase2/windowed/`). |
 | `docs/design/` | The two plans and two critiques this build merged. `docs/keys.md` lists the stable element keys; `docs/rune-cheatsheet.md` is a source-verified Rune API summary. |
-| `STATUS.md`, `REPORT.md`, `SPIKES.md` | Milestone states and decisions; the morning report; answers to the plan's unknowns. |
+| `STATUS.md`, `SPIKES.md` | Where things stand (decisions in force, known gaps); answers to the plan's unknowns. |
+| `docs/history/` | The full phase 1-4 build report and milestone log, with every scorecard. |
 
 ## How a message flows
 

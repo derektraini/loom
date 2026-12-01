@@ -74,7 +74,7 @@ fn approvals(s: &UiState, k: &Kit, _slug: &str) -> Option<El> {
     for t in v.threads.iter().filter(|t| t.state == ThreadState::WaitingOnYou) {
         for it in v.transcripts.get(&t.id).into_iter().flatten().filter(|i| i.kind == "permission" && i.status == "open") {
             any = true;
-            let words = format!("{} wants permission in {}: waiting on your answer in the thread", it.tool, t.title);
+            let words = if it.tool == "AskUserQuestion" { format!("{} has a question: waiting on your answer in the thread", t.title) } else { format!("{} wants permission in {}: waiting on your answer in the thread", it.tool, t.title) };
             lines = lines.child(theme::motion::appear(mirror(k, format!("mirror:{}", it.id), &t.id, words), theme::motion::CARD));
         }
     }
