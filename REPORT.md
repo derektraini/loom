@@ -6,7 +6,7 @@ work to worker threads (your own signed-in `claude` or `pi` CLI sessions), with 
 instructions and memory, a Context library, and an Overview pane.
 
 - **App:** `/Volumes/Mini-External/Development/Builds/loom/Loom.app` (release build, ad-hoc signed, 44 MB; last rebuilt from `phase4/polish` at tag `r6`, at the end of phase 4). `open` it, or copy it to `/Applications`.
-- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5`, phase 3 adds `q1` … `q5`; phase 4 adds `r1` … `r6` on branch `phase4/polish`, not merged to `main`).
+- **Repo:** `~/Developer/loom`, one commit and tag per milestone (`m0` … `m10`; phase 2 adds `p1` … `p5`, phase 3 adds `q1` … `q5`; phase 4 adds `r1` … `r6`, merged to `main` 2026-11-30).
 - **Data:** `~/Library/Application Support/Loom`. Nothing has been written there yet: every test and smoke run used a throwaway home.
 - **Status and decisions:** [STATUS.md](STATUS.md). **Unknowns answered:** [SPIKES.md](SPIKES.md).
 - **Phase 4 (design critique fixes)** is on branch `phase4/polish` (worktree `~/Developer/Worktrees/loom/phase4-polish`): every finding of the 2026-11-30 design critique, as a ladder R1-R6. Its report is the [last part of this file](#phase-4-design-critique-fixes). Where phase 4 changed something an earlier section says (the approval card above the composer, the hint lines, the three revert buttons, the Save button, the Landing / Idle / Resolved names), the phase 4 section is the current truth.

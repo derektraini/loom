@@ -10,7 +10,7 @@ Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks 
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
 untouched. It never pushes, fetches, or sends anything anywhere itself.
 
-## Since phase 4 (branch `phase4/polish`, not merged)
+## Since phase 4 (merged to `main`)
 
 The design critique's fixes. What you will notice:
 
