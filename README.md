@@ -146,3 +146,8 @@ checks.
    report).
 6. If the coordinator's reply cannot be used after one retry, the message gets a manual chooser:
    Answer here / New thread / Existing thread.
+7. Reports are batched: one that lands while other threads still work waits for theirs (up to
+   `report_batch_secs`, 90 s), unless the thread needs you. After `away_after_secs` (30 min) with
+   no keyboard or mouse input on the Mac, reports are held (on disk) and arrive as one catch-up
+   message when you are back: what needs you, what failed, what finished. Thread states and the
+   Dock badge still update at once. Set `away_after_secs` to 0 in `config.json` to turn it off.

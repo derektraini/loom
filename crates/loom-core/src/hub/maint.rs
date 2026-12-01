@@ -21,6 +21,7 @@ struct ChildRow {
 impl Hub {
     pub(crate) fn tick(&mut self) {
         let now = self.now();
+        self.check_presence();
         let slugs: Vec<String> = self.projects.keys().cloned().collect();
         for slug in &slugs {
             // Flush coalesced live text.
@@ -29,9 +30,9 @@ impl Hub {
             for tid in tids {
                 self.flush_thread_stream(slug, &tid);
             }
-            // Batched thread reports.
-            let due = self.projects[slug].reports_due.is_some_and(|d| Instant::now() >= d);
-            if due {
+            // Batched thread reports: held while the person is away, batched while other
+            // threads work, sent at once when one needs the person.
+            if self.reports_ready(slug) {
                 self.flush_reports(slug);
             }
             // Idle grace: a thread's process is closed after sitting idle; the next message resumes it.
@@ -57,6 +58,7 @@ impl Hub {
                 }
                 self.tr_push(slug, &tid, "system", "The worker process disappeared. Nothing was re-sent; send a message to continue.", |_| {});
                 self.set_state(slug, &tid, &Ev::Lost("The worker process disappeared".into()));
+                self.hold_failure(slug, &tid, "the worker process disappeared");
                 self.checkpoint(slug, &tid, "turn", "Interrupted: the worker process disappeared");
             }
             // Usage limits: continue at the reported reset, once, if the project allows it.
@@ -335,11 +337,17 @@ impl Hub {
                     p.pending_reports.push(body);
                     None
                 }
+                Event::CatchUp { body, away_secs } => {
+                    p.pending_reports.push(body);
+                    p.batch.catch_up = Some(away_secs);
+                    None
+                }
                 _ => None,
             })
             .collect();
         p.reports_due = (!p.pending_reports.is_empty()).then(Instant::now);
         let lives: Vec<(String, Live)> = p.live.drain().collect();
+        self.save_pending(slug);
         if !dropped.is_empty() && !self.stopping {
             self.note(slug, format!("Paused before the coordinator answered: {}. Send it again after resuming if you still need it.", dropped.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ")));
         }

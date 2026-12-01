@@ -77,6 +77,11 @@ pub fn initial_state(boot: Boot) -> UiState {
     let home = boot.home.unwrap_or_else(loom_core::store::default_home);
     s.home = home.clone();
     let mut opts = HubOptions::new(home, sink);
+    // Hold-while-away reads the Mac's idle time, only with the real CLIs: driven tests with fake
+    // providers must not depend on whether someone touched the test machine lately.
+    if boot.providers.is_none() {
+        opts.idle = Some(Arc::new(hub::system_idle));
+    }
     opts.providers = boot.providers;
     s.hub = Some(hub::spawn(opts));
     s

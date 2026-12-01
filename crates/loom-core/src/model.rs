@@ -610,6 +610,14 @@ pub struct Config {
     /// How long after a usage limit's reported reset a parked thread is resumed.
     #[serde(default = "default_limit_grace")]
     pub limit_grace_secs: i64,
+    /// After this many seconds with no keyboard or mouse input, thread results are held and
+    /// arrive as one catch-up message when the person is back. 0 turns holding off.
+    #[serde(default = "default_away_after")]
+    pub away_after_secs: u64,
+    /// While other threads are still working, a finished thread's report waits up to this long
+    /// to share one coordinator turn with theirs. A thread that needs the person never waits.
+    #[serde(default = "default_report_batch")]
+    pub report_batch_secs: u64,
 }
 
 fn default_coordinator() -> AgentChoice {
@@ -627,6 +635,12 @@ fn default_coord_timeout() -> u64 {
 fn default_limit_grace() -> i64 {
     30
 }
+fn default_away_after() -> u64 {
+    30 * 60
+}
+fn default_report_batch() -> u64 {
+    90
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -641,6 +655,8 @@ impl Default for Config {
             coordinator_timeout_secs: default_coord_timeout(),
             max_budget_usd: None,
             limit_grace_secs: default_limit_grace(),
+            away_after_secs: default_away_after(),
+            report_batch_secs: default_report_batch(),
         }
     }
 }

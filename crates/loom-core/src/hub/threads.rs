@@ -1094,10 +1094,9 @@ impl Hub {
                 if has_changes {
                     line.push_str("\nIt has changes ready for review.");
                 }
-                if let Some(p) = self.projects.get_mut(slug) {
-                    p.pending_reports.push(line);
-                    p.reports_due = Some(Instant::now() + Duration::from_secs(2));
-                }
+                // A thread that needs the person is sent at once; others may wait for a batch.
+                let urgent = matches!(rep.status, ReportStatus::NeedsInput | ReportStatus::Blocked);
+                self.push_report(slug, line, urgent);
                 let every_turn = self.projects.get(slug).is_some_and(|p| p.meta.notifications == NotifyMode::EveryTurn);
                 if every_turn {
                     self.emit(UiEvent::Notify { slug: slug.to_owned(), kind: "thread_turn", title: meta.title.clone(), body: clip(&rep.summary, 160) });
@@ -1114,10 +1113,12 @@ impl Hub {
                 }
                 self.tr_push(slug, tid, "system", text, |_| {});
                 self.set_state(slug, tid, &Ev::TurnError(clip(&e, 160)));
+                self.hold_failure(slug, tid, &clip(&e, 300));
             }
             EndReason::MaxTurns => {
                 self.tr_push(slug, tid, "system", "The thread reached its turn limit. Send a message to continue.", |_| {});
                 self.set_state(slug, tid, &Ev::TurnError("reached the turn limit".into()));
+                self.hold_failure(slug, tid, "it reached its turn limit");
             }
             EndReason::UsageLimit { resets_at } => {
                 let auto = self.projects.get(slug).is_some_and(|p| p.meta.auto_continue_on_limit);
@@ -1128,12 +1129,14 @@ impl Hub {
                 // continues that session; the user's message is never sent a second time.
                 let park = LimitPark { since: now, resets_at, auto: armed.is_some() };
                 self.tr_push(slug, tid, "system", park_text(&park, auto, already_continued), |_| {});
+                let notice = park_notice(&park);
                 // Set before the state change so no reader ever sees the limit without its park.
                 if let Some(t) = self.thread_mut(slug, tid) {
                     t.limit_resets_at = armed;
                     t.limit_park = Some(park);
                 }
                 self.set_state(slug, tid, &Ev::UsageLimit { resets_at });
+                self.hold_failure(slug, tid, &notice);
             }
         }
         // Every ended turn is checkpointed, before anything queued behind it can start.
