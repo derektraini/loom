@@ -20,7 +20,7 @@ if bad:
     summary += " (" + "; ".join(f"{k}: {mine[k]['status']}" for k in bad) + ")"
 if failed:
     summary += " FAILED: " + ", ".join(failed)
-lines = open("STATUS.md").read().splitlines()
+lines = open("docs/history/STATUS-phases-1-4.md").read().splitlines()
 for i, line in enumerate(lines):
     if line.startswith(f"| P{n} "):
         name = line.split("|")[1].strip()

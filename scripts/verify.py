@@ -184,7 +184,7 @@ CHECKS = [
     ("M10.notify-bundle", 10, "F10", "Launched from the bundle, desktop notifications are available", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --loom-notify-check | grep -q 'available: true'"),
     ("M10.release-headless", 10, "infra", "The release binary in the bundle renders a scene headlessly (tooling feature)", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --scene conversation --snap \"$LOOM_BUILD_ROOT/scratch/release-snap.png\" --size 1280x800 --scale 1 >/dev/null 2>&1 && test -s \"$LOOM_BUILD_ROOT/scratch/release-snap.png\""),
     ("M10.windowed", 10, "F1", "Recorded windowed run: Loom.app launched by LaunchServices, project created and a real reply received (evidence/windowed; not re-run here)", "cmd", "test -s evidence/windowed/window.png && grep -q '\"kind\":\"coordinator\"' evidence/windowed/conversation.jsonl"),
-    ("M10.report", 10, "infra", "REPORT.md exists and its scorecard matches this run's verify.json", "cmd", "python3 scripts/scorecard.py --check"),
+    ("M10.report", 10, "infra", "The phase 1-4 report (docs/history) exists and its scorecard matches this run's verify.json", "cmd", "python3 scripts/scorecard.py --check"),
     ("M9.visual", 9, "infra", "Agent-reviewed visual rubric over every scene (clipping, overlap, contrast, empty states, alignment) >= 90%", "cmd", "python3 scripts/check_visual.py"),
 
     # ---- Phase 2 (Tier 1). Milestones P1..P5 are numbered 11..15 here. ----

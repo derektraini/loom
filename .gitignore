@@ -4,5 +4,5 @@
 .DS_Store
 .loom-target
 
-# Build evidence (screenshots, scene dumps) stays local; see REPORT.md for scorecards
+# Build evidence (screenshots, scene dumps) stays local; scorecards are in docs/history/REPORT-phases-1-4.md
 evidence/

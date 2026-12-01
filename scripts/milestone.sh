@@ -19,7 +19,7 @@ state = "DONE" if code == 0 and not bad else ("DONE with gaps" if code == 0 else
 summary = f"PASS {c['PASS']} · FAIL {c['FAIL']} · BLOCKED {c['BLOCKED']} · DEFERRED {c['DEFERRED']}"
 if bad:
     summary += " (" + "; ".join(f"{k}: {mine[k]['status']}" for k in bad) + ")"
-lines = open("STATUS.md").read().splitlines()
+lines = open("docs/history/STATUS-phases-1-4.md").read().splitlines()
 for i, l in enumerate(lines):
     if l.startswith(f"| M{n} "):
         name = l.split("|")[1].strip()
