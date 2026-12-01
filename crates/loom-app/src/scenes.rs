@@ -145,7 +145,7 @@ fn project() -> Project {
         created: NOW - 86_400,
         coordinator: AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "low".into() },
         threads: AgentChoice { provider: "claude".into(), model: "opus".into(), effort: "medium".into() },
-        permission_mode: "auto".into(),
+        permission_mode: "acceptEdits".into(),
         max_parallel_threads: 2,
         require_go_ahead: false,
         auto_continue_on_limit: true,
