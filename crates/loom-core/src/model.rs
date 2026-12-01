@@ -474,7 +474,7 @@ pub struct Suggestion {
 }
 
 /// One row of a thread's `transcript.jsonl`: the UI's source of truth for a thread view.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptItem {
     pub n: u64,
     pub ts: i64,
@@ -495,6 +495,19 @@ pub struct TranscriptItem {
     /// Compact rendering of the tool input (a command, a path).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// For a `report` that asks a choice: the question alone (the text also carries it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// For a `report` that asks a choice: its decision card's answers (2 to 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<crate::report::Choice>,
+    /// The option the worker recommends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<usize>,
+    /// The option the user picked. A card is open while this is unset, no later user message
+    /// exists and the thread is still waiting on the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -752,6 +765,15 @@ pub fn slugify(s: &str, max: usize) -> String {
 }
 
 /// Truncate on a char boundary, appending an ellipsis when cut.
+/// A thread's open decision card: its newest item is a `report` with options and no pick, with
+/// nothing the user sent after it. Whether the thread still waits is the caller's check.
+pub fn open_decision(items: &[TranscriptItem]) -> Option<&TranscriptItem> {
+    let i = items.iter().rposition(|i| i.kind == "report")?;
+    let card = &items[i];
+    let answered = card.picked.is_some() || items[i + 1..].iter().any(|i| i.kind == "user");
+    (!card.options.is_empty() && !answered).then_some(card)
+}
+
 pub fn clip(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_owned();

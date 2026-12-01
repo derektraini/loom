@@ -351,7 +351,7 @@ fn a_handoff_cut_off_by_a_quit_leaves_the_thread_on_its_old_provider() {
     let path = h.store.transcript_path("demo", "t-0001");
     let mut items = h.store.transcript("demo", "t-0001");
     let n = items.last().unwrap().n + 1;
-    items.push(TranscriptItem { n, ts: 0, kind: "handoff".into(), text: String::new(), tool: "pi".into(), id: "claude".into(), status: "preparing".into(), detail: String::new() });
+    items.push(TranscriptItem { n, ts: 0, kind: "handoff".into(), text: String::new(), tool: "pi".into(), id: "claude".into(), status: "preparing".into(), detail: String::new(), ..Default::default() });
     loom_core::store::write_jsonl(&path, &items).unwrap();
     h.restart();
     h.wait("recovered", 10.0, |h| handoff_item(h, "t-0001").is_some_and(|i| i.n == n && i.status == "interrupted"));

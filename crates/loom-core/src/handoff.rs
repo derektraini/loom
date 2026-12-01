@@ -272,7 +272,7 @@ mod tests {
     use super::*;
 
     fn it(n: u64, kind: &str, text: &str, status: &str) -> TranscriptItem {
-        TranscriptItem { n, ts: 0, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: status.into(), detail: String::new() }
+        TranscriptItem { n, ts: 0, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: status.into(), detail: String::new(), ..Default::default() }
     }
 
     fn convo(turns: usize) -> Vec<TranscriptItem> {

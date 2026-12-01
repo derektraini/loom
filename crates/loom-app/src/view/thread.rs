@@ -197,6 +197,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
     // Paths in tool rows read relative to the thread's worktree (or the
     // project's repositories); outside them the home folder is "~".
     let (roots, home) = (trunc::thread_roots(Some(p), &t.cwd), trunc::home(s.fixture));
+    let open_card = if t.state == ThreadState::WaitingOnYou { open_decision(items).map(|i| i.n) } else { None };
     for it in items.iter().filter(|i| !(i.kind == "user" && matches!(i.status.as_str(), "queued" | "removed"))) {
         // A tool row is a record, so its paths read relative. A permission request is a decision:
         // the card shows exactly what will run, absolute paths and all.
@@ -204,9 +205,12 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         // Everything but an open permission card is settled text: memoize by content.
         list = list.child(match it.kind.as_str() {
             "permission" if it.tool == "AskUserQuestion" => question(s, k, &slug, tid, format!("item:{}", it.n), it),
-            "permission" => item(k, &slug, tid, it, &shown),
+            "permission" => item(k, &slug, tid, it, &shown, false),
             "handoff" => handoff(s, k, tid, it),
-            _ => rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, &shown, k.dark), || item(k, &slug, tid, it, &shown)),
+            _ => {
+                let live = open_card == Some(it.n);
+                rune::memo(format!("item:{}", it.n), (&it.text, &it.status, &it.detail, &shown, k.dark, live, it.picked), || item(k, &slug, tid, it, &shown, live))
+            }
         });
     }
     let stream = v.streams.get(tid).map(String::as_str).unwrap_or("");
@@ -513,7 +517,7 @@ fn handoff(s: &UiState, k: &Kit, tid: &str, it: &TranscriptItem) -> El {
 }
 
 /// One transcript item. `shown` is the tool detail as displayed (paths made relative).
-fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El {
+fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str, live: bool) -> El {
     let key = format!("item:{}", it.n);
     match it.kind.as_str() {
         "user" => {
@@ -571,6 +575,9 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
                 _ => ("Done", k.c.success.icon),
             };
             let mut c = theme::card(k).key(key.clone()).child(row().w_full().px(12.0).pt(10.0).gap(8.0).center_y().child(text("Report").font(k.ty.text_xsmall_medium).color(k.c.text_muted)).child(theme::pill(k, label, ink))).child(col().w_full().px(12.0).pt(6.0).pb(10.0).child(crate::prose::markdown(k, &it.text, &key, true, false)));
+            if !it.options.is_empty() {
+                c = c.child(col().w_full().px(12.0).pb(10.0).child(decision_options(k, slug, tid, it, live)));
+            }
             if !it.detail.is_empty() {
                 c = c.child(row().w_full().px(12.0).pb(10.0).child(theme::faint(k, it.detail.clone())));
             }
@@ -578,6 +585,46 @@ fn item(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, shown: &str) -> El 
         }
         _ => col().key(key).w_full().child(text(it.text.clone()).font(k.ty.text_xsmall).color(k.c.text_faint).wrap()),
     }
+}
+
+/// A decision card's answers: one row per option, the recommended one marked. Pressing a row
+/// sends that option to the thread as the user's answer; typing a reply instead also answers it.
+/// Settled (picked, answered in words, or the thread moved on), it reads as a plain record.
+pub fn decision_options(k: &Kit, slug: &str, tid: &str, it: &TranscriptItem, live: bool) -> El {
+    let mut list = col().key(format!("decision:{tid}:{}", it.n)).w_full().gap(6.0).role("list").label("Options");
+    for (i, c) in it.options.iter().enumerate() {
+        let recommended = it.recommended == Some(i);
+        let picked = it.picked == Some(i);
+        let ink = if live || picked { k.c.text_base } else { k.c.text_muted };
+        let mut words = col().gap(2.0).grow(1.0).shrink().child(text(c.label.clone()).font(k.ty.ui_medium).color(ink).wrap());
+        if !c.description.is_empty() {
+            words = words.child(text(c.description.clone()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap());
+        }
+        let mut r = row().key(format!("decision:{tid}:{}:{i}", it.n)).w_full().px(10.0).py(8.0).gap(8.0).center_y().radius(k.radius.md).border(1.0, if picked { k.c.text_accent } else { k.c.border_weak }).child(words);
+        if recommended {
+            r = r.child(theme::pill(k, "Recommended", k.c.text_accent));
+        }
+        if picked {
+            r = r.child(theme::pill(k, "Picked", k.c.success.icon));
+        }
+        let mut label = format!("{}. {}", c.label, c.description);
+        if recommended {
+            label.push_str(". Recommended");
+        }
+        if live {
+            let (sl, th, n) = (slug.to_owned(), tid.to_owned(), it.n);
+            r = r.role("button").label(label).focusable(true).help("Send this answer to the thread").on_press(move |s: &mut UiState| s.send(Command::AnswerDecision { slug: sl.clone(), tid: th.clone(), n, pick: i }));
+            list = list.child(k.interactive(r.press_scale(theme::motion::PRESS_SCALE)));
+        } else {
+            list = list.child(r.role("listitem").label(label));
+        }
+    }
+    if live {
+        list = list.child(theme::faint(k, "Pick one, or reply in your own words."));
+    } else if it.picked.is_none() {
+        list = list.child(theme::faint(k, "Answered in a message, or no longer open."));
+    }
+    list
 }
 
 /// A permission prompt lives in the thread, and only here: Allow once, Allow for this thread,

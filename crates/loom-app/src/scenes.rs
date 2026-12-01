@@ -18,6 +18,7 @@ pub const SCENES: &[(&str, fn(&mut UiState))] = &[
     ("overview-groups", overview_groups),
     ("thread-open", thread_open),
     ("permission", permission),
+    ("decision", decision),
     ("context", context),
     ("scheduled", scheduled),
     ("review", review),
@@ -210,7 +211,7 @@ fn conv(n: u64, kind: &str, text: &str) -> ConvEntry {
 }
 
 fn item(n: u64, kind: &str, text: &str) -> TranscriptItem {
-    TranscriptItem { n, ts: NOW - 600 + n as i64 * 10, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new() }
+    TranscriptItem { n, ts: NOW - 600 + n as i64 * 10, kind: kind.into(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new(), ..Default::default() }
 }
 
 /// The worktree of the demo's first thread (`thread("t-0001", "Fix flaky checkout total test", …)`).
@@ -596,6 +597,21 @@ fn overview_groups(s: &mut UiState) {
 fn thread_open(s: &mut UiState) {
     base(s);
     s.open_thread = Some("t-0001".into());
+}
+
+/// A thread's question with options: its card above the conversation composer.
+fn decision(s: &mut UiState) {
+    base(s);
+    s.inspector.set_open(false);
+    let v = s.view_mut().unwrap();
+    let items = v.transcripts.get_mut("t-0003").unwrap();
+    let card = items.iter_mut().find(|i| i.kind == "report").unwrap();
+    card.question = "Which locale list should I use?".into();
+    card.options = vec![
+        loom_core::report::Choice { label: "The 12 launch locales".into(), description: "Covers launch markets; done today".into() },
+        loom_core::report::Choice { label: "All 31 locales".into(), description: "Complete, but about two more hours of checking".into() },
+    ];
+    card.recommended = Some(0);
 }
 
 fn permission(s: &mut UiState) {

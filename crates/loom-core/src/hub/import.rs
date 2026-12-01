@@ -347,7 +347,7 @@ impl Hub {
         let mut items: Vec<TranscriptItem> = Vec::new();
         fn push(items: &mut Vec<TranscriptItem>, now: i64, kind: &str, text: String, ts: i64, f: &dyn Fn(&mut TranscriptItem)) {
             let n = items.len() as u64 + 1;
-            let mut it = TranscriptItem { n, ts: if ts > 0 { ts } else { now }, kind: kind.to_owned(), text, tool: String::new(), id: String::new(), status: String::new(), detail: String::new() };
+            let mut it = TranscriptItem { n, ts: if ts > 0 { ts } else { now }, kind: kind.to_owned(), text, tool: String::new(), id: String::new(), status: String::new(), detail: String::new(), ..Default::default() };
             f(&mut it);
             items.push(it);
         }
