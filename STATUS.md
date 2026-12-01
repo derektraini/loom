@@ -486,7 +486,7 @@ Numbering continues per phase, as before. Each names what was done; none stalled
     and its own actions, under a titlebar row that carries the project's name and nothing
     else. The Settings title reads "Settings" (the project's name is in the titlebar).
 
-37. **Integration to `main` is yours.** Everything is on `phase4/polish` (tags `r1` … `r6`);
+37. **Integration to `main` is yours.** Everything is on `phase4/polish` (tags `r1` … `r6`); RESOLVED 2026-11-30: Derek approved; main was fast-forwarded to the phase 4 head (89fe315) the same day.
     `main` was not touched and is an ancestor of the branch, so
     `git merge --ff-only phase4/polish` on `main` picks it up when you want it.
 38. **Spend.** Workers ran no real CLI. The only real-CLI use in this phase is the final
