@@ -34,7 +34,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("LOOM_BUILD_ROOT", "/Volumes/Mini-External/Development/Builds/loom"))
-TARGET = Path(os.environ.get("CARGO_TARGET_DIR", BUILD / "target"))
+# The build folder, as scripts/env.sh chooses it: the environment, else this worktree's own
+# `.loom-target`, else the shared one. Without the middle step a run from a shell that has not
+# sourced env.sh would quietly render with another checkout's binary.
+_own = ROOT / ".loom-target"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or (_own.read_text().strip() if _own.exists() else BUILD / "target"))
 LOOM = TARGET / "debug" / "loom"
 OUT = ROOT / "evidence" / "phase4" / "scenes"
 
