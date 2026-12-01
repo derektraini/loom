@@ -90,9 +90,119 @@ pub fn markdown(k: &Kit, src: &str, key: &str, wrap_anywhere: bool, streaming: b
     col().w_full().selection_copy(|sel| Some(copied(sel.text()))).child(md)
 }
 
+/// A streamed reply shown at a steady rate. The CLIs deliver text in bursts of 100 to 150
+/// characters, 4 to 7 times a second; drawn as they land, a line appears at once and then nothing
+/// moves. The cursor moves on every frame instead, fast enough to empty what is still hidden in
+/// about [`Pace::DRAIN`] seconds (never slower than [`Pace::MIN_CPS`]), and stops at word ends.
+/// Off (the default, and for fixtures and reduced motion), the whole text shows.
+#[derive(Clone, Debug, Default)]
+pub struct Pace {
+    on: bool,
+    /// Bytes of the text revealed so far.
+    shown: f64,
+}
+
+impl Pace {
+    pub const DRAIN: f64 = 0.3;
+    pub const MIN_CPS: f64 = 90.0;
+    /// A frame longer than this (the first one after an idle wait) counts as this long.
+    const MAX_DT: f64 = 1.0 / 20.0;
+
+    /// The stream changed from `prev` to `next`. The first change starts pacing from what was
+    /// visible; a change that is not an append (a new turn) keeps only the part both share.
+    pub fn track(&mut self, prev: &str, next: &str) {
+        if !self.on {
+            self.on = true;
+            self.shown = prev.len() as f64;
+        }
+        if !next.starts_with(prev) {
+            let same = prev.bytes().zip(next.bytes()).take_while(|(a, b)| a == b).count();
+            self.shown = self.shown.min(same as f64);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.on = false;
+    }
+
+    /// Show everything there is now (the stream is not on screen).
+    pub fn catch_up(&mut self, text: &str) {
+        self.shown = text.len() as f64;
+    }
+
+    /// Some of `text` is still hidden.
+    pub fn pending(&self, text: &str) -> bool {
+        self.on && (self.shown as usize) < text.len()
+    }
+
+    /// Move the cursor by one frame of `dt` seconds. True when what shows changed.
+    pub fn step(&mut self, text: &str, dt: f64) -> bool {
+        if !self.on {
+            return false;
+        }
+        let len = text.len() as f64;
+        self.shown = self.shown.min(len);
+        let backlog = len - self.shown;
+        if backlog <= 0.0 {
+            return false;
+        }
+        let before = self.visible(text).len();
+        self.shown = (self.shown + (backlog / Self::DRAIN).max(Self::MIN_CPS) * dt.clamp(0.0, Self::MAX_DT)).min(len);
+        self.visible(text).len() != before
+    }
+
+    /// The part of `text` to draw: up to the cursor, cut back to the last word end.
+    pub fn visible<'a>(&self, text: &'a str) -> &'a str {
+        let at = self.shown as usize;
+        if !self.on || at >= text.len() {
+            return text;
+        }
+        let mut at = at;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let head = &text[..at];
+        match head.rfind(char::is_whitespace) {
+            Some(i) => &text[..i],
+            None => "",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_is_off_until_tracked_and_reveals_bursts_over_frames() {
+        let burst = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+        let mut p = Pace::default();
+        assert_eq!(p.visible(burst), burst);
+        p.track("", burst);
+        assert_eq!(p.visible(burst), "");
+        let mut frames = 0;
+        let mut last = 0;
+        while p.pending(burst) {
+            p.step(burst, 1.0 / 60.0);
+            let now = p.visible(burst);
+            assert!(now.len() >= last && burst.starts_with(now));
+            assert!(now.len() == burst.len() || burst[now.len()..].starts_with(' '), "cuts at word ends: {now:?}");
+            last = now.len();
+            frames += 1;
+        }
+        // About the drain time, not one frame and not seconds.
+        assert!((5..=60).contains(&frames), "{frames} frames");
+        // An idle gap counts as one short frame, not a jump to the end.
+        let more = format!("{burst} and then a second burst of words arrives here");
+        p.track(burst, &more);
+        p.step(&more, 5.0);
+        assert!(p.visible(&more).len() < more.len());
+        // A new turn starts again from nothing.
+        p.track(&more, "Fresh");
+        assert_eq!(p.visible("Fresh"), "");
+        p.stop();
+        assert_eq!(p.visible("Fresh"), "Fresh");
+    }
 
     #[test]
     fn code_spans_get_joiners_and_prose_does_not() {

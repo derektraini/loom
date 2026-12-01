@@ -30,8 +30,9 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
     // The coordinator's reply as it streams (`say` is first in the envelope so it renders live).
     // Before any text arrives the conversation shows nothing new: the strip is the one place
     // that says the coordinator is thinking (R3.9), and the composer shows Stop.
-    if v.busy && !v.stream.trim().is_empty() {
-        list = list.child(col().key("conv-stream").w_full().child(crate::prose::markdown(k, &v.stream, "conv-stream", false, true)));
+    let shown = v.stream_pace.visible(&v.stream);
+    if v.busy && !shown.trim().is_empty() {
+        list = list.child(col().key("conv-stream").w_full().child(crate::prose::markdown(k, shown, "conv-stream", false, true)));
     }
 
     let mut banners = col().w_full().max_w(COLUMN).gap(8.0);

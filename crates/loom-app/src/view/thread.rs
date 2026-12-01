@@ -234,6 +234,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
         });
     }
     let stream = v.streams.get(tid).map(String::as_str).unwrap_or("");
+    let stream = v.stream_paces.get(tid).map_or(stream, |p| p.visible(stream));
     if !stream.trim().is_empty() {
         list = list.child(col().key("thread-stream").w_full().child(crate::prose::markdown(k, stream, "thread-stream", true, true)));
     } else if working {

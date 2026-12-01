@@ -529,6 +529,28 @@ fn with_role(env: &[(String, String)], role: &str) -> Vec<(String, String)> {
     env
 }
 
+/// Without this beta the API holds back tool-input JSON, so the coordinator's structured `say`
+/// streams in two or three large jumps per turn instead of every few hundred milliseconds.
+const FINE_GRAINED_TOOL_STREAMING: &str = "fine-grained-tool-streaming-2025-05-14";
+
+/// Adds the fine-grained tool streaming beta to `ANTHROPIC_BETAS`, keeping any betas already set
+/// in `env` or, failing that, in the inherited environment (`inherited`).
+fn with_tool_streaming(env: Vec<(String, String)>, inherited: Option<String>) -> Vec<(String, String)> {
+    let mut env = env;
+    let i = match env.iter().position(|(k, _)| k == "ANTHROPIC_BETAS") {
+        Some(i) => i,
+        None => {
+            env.push(("ANTHROPIC_BETAS".to_string(), inherited.unwrap_or_default()));
+            env.len() - 1
+        }
+    };
+    let v = &mut env[i].1;
+    if !v.split(',').any(|b| b.trim() == FINE_GRAINED_TOOL_STREAMING) {
+        *v = if v.trim().is_empty() { FINE_GRAINED_TOOL_STREAMING.to_string() } else { format!("{v},{FINE_GRAINED_TOOL_STREAMING}") };
+    }
+    env
+}
+
 // ---------------------------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------------------------
@@ -642,7 +664,7 @@ impl Provider for Claude {
             bin: self.bin_path()?,
             args: oneshot_argv(spec),
             cwd: Some(spec.cwd.clone()),
-            env: with_role(&spec.env, "coordinator"),
+            env: with_tool_streaming(with_role(&spec.env, "coordinator"), std::env::var("ANTHROPIC_BETAS").ok()),
             path_env: None,
         };
         let Spawned { proc, mut stdin, stdout, stderr } = proc::spawn(&spawn)?;
@@ -994,6 +1016,17 @@ mod tests {
         assert_eq!(with_role(&[], "thread"), vec![("LOOM_ROLE".to_string(), "thread".to_string())]);
         let given = vec![("LOOM_ROLE".to_string(), "coordinator".to_string())];
         assert_eq!(with_role(&given, "thread"), given);
+    }
+
+    #[test]
+    fn tool_streaming_beta_is_added_once_and_keeps_other_betas() {
+        let betas = |env: Vec<(String, String)>| env.into_iter().filter(|(k, _)| k == "ANTHROPIC_BETAS").map(|(_, v)| v).collect::<Vec<_>>();
+        let fg = FINE_GRAINED_TOOL_STREAMING.to_string();
+        assert_eq!(betas(with_tool_streaming(vec![], None)), vec![fg.clone()]);
+        assert_eq!(betas(with_tool_streaming(vec![], Some("a-1".into()))), vec![format!("a-1,{fg}")]);
+        let given = vec![("ANTHROPIC_BETAS".to_string(), "b-2".to_string())];
+        assert_eq!(betas(with_tool_streaming(given, Some("a-1".into()))), vec![format!("b-2,{fg}")]);
+        assert_eq!(betas(with_tool_streaming(vec![], Some(format!("a-1, {fg}")))), vec![format!("a-1, {fg}")]);
     }
 
     #[test]

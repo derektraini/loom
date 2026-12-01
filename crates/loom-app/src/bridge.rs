@@ -122,6 +122,7 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
         None => {}
     }
     changed |= strip_tick(s, clock, clock - before_clock, tx);
+    changed |= pace_tick(s, clock, clock - before_clock, tx);
     // Remember layout and the open project, at most once a second and never mid-drag.
     if !s.fixture && s.hub.is_some() && s.probed && clock - s.prefs_saved_at >= 1.0 && !s.sidebar.is_resizing() && !s.inspector.is_resizing() {
         let prefs = s.prefs();
@@ -141,6 +142,36 @@ pub fn poll(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
         if clock <= 9.0 {
             tx.wake_at(clock + 1.0);
         }
+    }
+    changed
+}
+
+/// Streamed replies reveal at a steady rate (see [`crate::prose::Pace`]). Only the streams on
+/// screen move frame by frame; the others show everything, so opening one never replays it.
+fn pace_tick(s: &mut UiState, clock: f64, dt: f64, tx: &mut Tx) -> bool {
+    let (current, open) = (s.current.clone(), s.open_thread.clone());
+    let mut changed = false;
+    let mut pending = false;
+    for (slug, v) in s.views.iter_mut() {
+        let here = current.as_deref() == Some(slug.as_str());
+        if here {
+            changed |= v.stream_pace.step(&v.stream, dt);
+            pending |= v.stream_pace.pending(&v.stream);
+        } else {
+            v.stream_pace.catch_up(&v.stream);
+        }
+        for (tid, pace) in v.stream_paces.iter_mut() {
+            let text = v.streams.get(tid).map_or("", String::as_str);
+            if here && open.as_deref() == Some(tid.as_str()) {
+                changed |= pace.step(text, dt);
+                pending |= pace.pending(text);
+            } else {
+                pace.catch_up(text);
+            }
+        }
+    }
+    if pending {
+        tx.wake_at(clock + 1.0 / 60.0);
     }
     changed
 }

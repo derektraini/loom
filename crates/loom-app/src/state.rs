@@ -159,12 +159,15 @@ pub struct ProjectView {
     pub conv: Vec<ConvEntry>,
     pub busy: bool,
     pub stream: String,
+    /// How much of `stream` shows so far (see [`crate::prose::Pace`]).
+    pub stream_pace: crate::prose::Pace,
     pub stuck: Option<String>,
     pub threads: Vec<ThreadMeta>,
     /// The hub has sent this project's thread list at least once.
     pub threads_loaded: bool,
     pub transcripts: HashMap<String, Vec<TranscriptItem>>,
     pub streams: HashMap<String, String>,
+    pub stream_paces: HashMap<String, crate::prose::Pace>,
     pub library: Vec<LibItem>,
     pub memory_index: String,
     pub memory_files: Vec<(String, String)>,
@@ -891,7 +894,13 @@ impl UiState {
                 }
             }
             UiEvent::CoordState { slug, busy, stream, stuck } => {
+                let paced = !self.fixture && !self.reduced_motion.get();
                 let v = self.views.entry(slug).or_default();
+                if paced {
+                    v.stream_pace.track(&v.stream, &stream);
+                } else {
+                    v.stream_pace.stop();
+                }
                 v.busy = busy;
                 v.stream = stream;
                 v.stuck = stuck;
@@ -959,7 +968,15 @@ impl UiState {
                 }
             }
             UiEvent::ThreadStream { slug, tid, text } => {
-                self.views.entry(slug).or_default().streams.insert(tid, text);
+                let paced = !self.fixture && !self.reduced_motion.get();
+                let v = self.views.entry(slug).or_default();
+                let pace = v.stream_paces.entry(tid.clone()).or_default();
+                if paced {
+                    pace.track(v.streams.get(&tid).map_or("", String::as_str), &text);
+                } else {
+                    pace.stop();
+                }
+                v.streams.insert(tid, text);
             }
             UiEvent::Library { slug, items, clashes } => {
                 self.views.entry(slug.clone()).or_default().library = items;
