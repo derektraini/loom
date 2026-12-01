@@ -67,11 +67,17 @@ pub fn pane(s: &UiState, k: &Kit, _layer: &mut Vec<El>) -> El {
 /// request gets one read-only mirror line, derived from the same transcript item (same request
 /// id, same status), that opens the thread: navigation, never a decision. Nothing here is ever
 /// answered automatically.
-fn approvals(s: &UiState, k: &Kit, _slug: &str) -> Option<El> {
+fn approvals(s: &UiState, k: &Kit, slug: &str) -> Option<El> {
     let v = s.view()?;
     let mut lines = col().key("approvals").w_full().max_w(COLUMN).gap(6.0).role("list").label("Waiting on your answer in a thread");
     let mut any = false;
     for t in v.threads.iter().filter(|t| t.state == ThreadState::WaitingOnYou) {
+        // A decision card is the exception to "navigation, never a decision": a question with
+        // options can be answered here, because the answer is just the user's reply.
+        if let Some(card) = v.transcripts.get(&t.id).and_then(|items| open_decision(items)) {
+            any = true;
+            lines = lines.child(theme::motion::appear(decision(k, slug, t, card), theme::motion::CARD));
+        }
         for it in v.transcripts.get(&t.id).into_iter().flatten().filter(|i| i.kind == "permission" && i.status == "open") {
             any = true;
             let words = if it.tool == "AskUserQuestion" { format!("{} has a question: waiting on your answer in the thread", t.title) } else { format!("{} wants permission in {}: waiting on your answer in the thread", it.tool, t.title) };
@@ -79,6 +85,38 @@ fn approvals(s: &UiState, k: &Kit, _slug: &str) -> Option<El> {
         }
     }
     any.then_some(lines)
+}
+
+/// A thread's open decision card above the composer: who asks, the question, and its options.
+fn decision(k: &Kit, slug: &str, t: &ThreadMeta, card: &TranscriptItem) -> El {
+    let open = t.id.clone();
+    let who = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(theme::dot(k.c.warning.icon))
+        .child(text(format!("{} asks", t.title)).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0).shrink())
+        .child(
+            Button::new("Open thread")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+                    tx.instant();
+                    s.open_thread(&open);
+                })
+                .build(k)
+                .key(format!("decision-open:{}", t.id)),
+        );
+    theme::card(k)
+        .key(format!("decision-card:{}", t.id))
+        .role("group")
+        .label(format!("{} asks: {}", t.title, card.question))
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .child(who)
+        .child(text(card.question.clone()).font(k.ty.body_medium).color(k.c.text_base).wrap())
+        .child(crate::view::thread::decision_options(k, slug, &t.id, card, true))
 }
 
 /// One mirror line: the warning tone, no controls, one press opens the thread that asks.

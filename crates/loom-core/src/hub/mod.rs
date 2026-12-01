@@ -120,6 +120,8 @@ pub enum Command {
     AnswerPermission { slug: String, tid: String, req: String, choice: PermChoice },
     /// Answer a thread's question card: (question text, answer) pairs, or `None` to skip it.
     AnswerQuestion { slug: String, tid: String, req: String, answers: Option<Vec<(String, String)>> },
+    /// Pick option `pick` (0-based) on the decision card in transcript item `n`.
+    AnswerDecision { slug: String, tid: String, n: u64, pick: usize },
     StopThread { slug: String, tid: String },
     ResolveThread { slug: String, tid: String },
     ReopenThread { slug: String, tid: String },
@@ -741,6 +743,19 @@ impl Hub {
         }
     }
 
+/// A thread waiting on a decision card shows that card in the conversation, so its transcript
+    /// has to be in the view after a restart even if the thread is never opened.
+    fn emit_open_decisions(&mut self, slug: &str) {
+        let waiting: Vec<String> = self.projects.get(slug).map(|p| p.threads.values().filter(|t| t.state == ThreadState::WaitingOnYou && !t.archived).map(|t| t.id.clone()).collect()).unwrap_or_default();
+        for tid in waiting {
+            let Some(rt) = self.rt(slug, &tid) else { continue };
+            if crate::model::open_decision(&rt.items).is_some() {
+                let items = rt.items.clone();
+                self.emit(UiEvent::Transcript { slug: slug.to_owned(), tid, items });
+            }
+        }
+    }
+
     fn open_project(&mut self, slug: &str) {
         let Some(p) = self.projects.get(slug) else {
             self.toast(format!("Project {slug} not found"));
@@ -749,6 +764,7 @@ impl Hub {
         self.emit(UiEvent::Project(p.meta.clone()));
         self.emit(UiEvent::Conversation { slug: slug.to_owned(), entries: p.conv.clone() });
         self.emit_threads(slug);
+        self.emit_open_decisions(slug);
         self.emit_coord(slug);
         self.emit_coord_queue(slug);
         self.emit(UiEvent::Instructions { slug: slug.to_owned(), text: self.store.instructions(slug) });
@@ -891,6 +907,11 @@ impl Hub {
             Command::OpenThread { slug, tid } => self.open_thread(&slug, &tid),
             Command::AnswerPermission { slug, tid, req, choice } => self.answer_permission(&slug, &tid, &req, choice),
             Command::AnswerQuestion { slug, tid, req, answers } => self.answer_question(&slug, &tid, &req, answers),
+            Command::AnswerDecision { slug, tid, n, pick } => {
+                if self.accepting(&slug) {
+                    self.answer_decision(&slug, &tid, n, pick);
+                }
+            }
             Command::StopThread { slug, tid } => self.stop_thread(&slug, &tid),
             Command::ResolveThread { slug, tid } => self.set_state(&slug, &tid, &crate::thread_fsm::Ev::Resolve("Marked done".into())),
             Command::ReopenThread { slug, tid } => self.reopen_thread(&slug, &tid),

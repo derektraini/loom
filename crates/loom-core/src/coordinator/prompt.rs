@@ -18,6 +18,7 @@ Routing rules:
 - Always say which thread took which piece of work, by title.
 - If the user asked you to propose first, or settings say require_go_ahead=true, use "suggest_threads" instead of starting anything.
 - When the event is thread_reports: summarize what matters to the user in one or two sentences, or stay silent for routine progress. Do not start new threads from a report; use "suggest_threads" if follow-up work is warranted. Accept worthwhile memory candidates with "remember" (reword or merge them); ignore noise.
+- A thread question with numbered options shows the user a card in this conversation to pick from. Name the thread and its recommended option in one line; do not restate the options. If the user answers it in words instead, "send_to_thread" their answer.
 - To see more of what a thread did before answering, use "read_thread"; you will get a digest and another turn.
 
 Actions (flat objects, "type" is required):

@@ -578,3 +578,43 @@ fn messages_sent_while_a_worktree_is_being_prepared_or_a_turn_runs_are_not_lost_
     assert!(sent.iter().all(|(_, s)| s == "sent"), "{sent:?}");
     assert!(!h.transcript("t-0001").iter().any(|i| i.kind == "system" && i.text.contains("Could not")), "no workspace error from a double preparation");
 }
+
+#[test]
+fn a_decision_card_is_answered_by_picking_an_option() {
+    let card = json!({"status": "needs_input", "summary": "Collected strings", "question": "Which locales?", "options": [{"label": "The 12 launch locales", "description": "Ships this week"}, {"label": "All 31", "description": "Needs two more days"}], "recommended": 0});
+    let rules = json!([coord("audit", "Started.", json!([start("Audit", "audit job")])), quiet_reports(), thread_rule("audit job", json!([{"report": card}]))]);
+    let mut h = H::new("decision", rules);
+    h.send("audit the copy");
+    h.wait("waiting on you", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou));
+    let report = h.transcript("t-0001").into_iter().rev().find(|i| i.kind == "report").unwrap();
+    assert_eq!(report.options.len(), 2);
+    assert_eq!(report.recommended, Some(0));
+    assert_eq!(report.question, "Which locales?");
+    assert_eq!(open_decision(&h.transcript("t-0001")).map(|i| i.n), Some(report.n));
+    h.wait("the options reached the coordinator", 10.0, |h| h.coordinator_prompts().iter().any(|p| p.contains("1. The 12 launch locales: Ships this week (recommended)")));
+
+    // A pick that names another card is refused; the real one goes to the thread as the user's answer.
+    h.cmd(Command::AnswerDecision { slug: h.project().slug, tid: "t-0001".into(), n: report.n + 99, pick: 0 });
+    h.cmd(Command::AnswerDecision { slug: h.project().slug, tid: "t-0001".into(), n: report.n, pick: 1 });
+    h.wait("the answer was sent", 20.0, |h| h.transcript("t-0001").iter().any(|i| i.kind == "user" && i.text == "Picked option 2: All 31 (Needs two more days)"));
+    h.wait("the thread took it", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2));
+    let t = h.transcript("t-0001");
+    assert_eq!(t.iter().find(|i| i.n == report.n).unwrap().picked, Some(1));
+    assert!(h.toasts().iter().any(|m| m.contains("no longer open")));
+    // Answered: a second pick is refused, never sent twice.
+    h.cmd(Command::AnswerDecision { slug: h.project().slug, tid: "t-0001".into(), n: report.n, pick: 0 });
+    h.settle();
+    assert_eq!(h.transcript("t-0001").iter().filter(|i| i.kind == "user" && i.text.starts_with("Picked option")).count(), 1);
+}
+
+#[test]
+fn typing_an_answer_closes_a_decision_card() {
+    let card = json!({"status": "needs_input", "summary": "s", "question": "Which DB?", "options": [{"label": "Postgres"}, {"label": "SQLite"}]});
+    let rules = json!([coord("db", "Started.", json!([start("DB", "db job")])), quiet_reports(), thread_rule("db job", json!([{"report": card}]))]);
+    let mut h = H::new("decisiontyped", rules);
+    h.send("pick a db");
+    h.wait("waiting on you", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou));
+    assert!(open_decision(&h.transcript("t-0001")).is_some());
+    h.send_thread("t-0001", "Neither, use DuckDB");
+    h.wait("the card closed", 20.0, |h| open_decision(&h.transcript("t-0001")).is_none());
+}

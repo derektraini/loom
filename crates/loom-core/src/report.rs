@@ -27,6 +27,12 @@ pub struct RememberItem {
     pub explicit: bool,
 }
 
+/// A decision card's answers share the question card's option type (label + description).
+pub use crate::questions::QOption as Choice;
+
+pub const LABEL_LIMIT: usize = 40;
+pub const CONSEQUENCE_LIMIT: usize = 200;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     #[serde(default)]
@@ -35,6 +41,13 @@ pub struct Report {
     pub summary: String,
     #[serde(default)]
     pub question: Option<String>,
+    /// A decision card: 2 to 4 answers to `question`. Anything else is dropped at parse time and
+    /// the question stays a plain one that takes a typed answer.
+    #[serde(default)]
+    pub options: Vec<Choice>,
+    /// 0-based index into `options` of the answer the worker recommends.
+    #[serde(default)]
+    pub recommended: Option<usize>,
     #[serde(default)]
     pub verify: Option<String>,
     #[serde(default)]
@@ -56,10 +69,13 @@ pub const SUMMARY_LIMIT: usize = 600;
 pub const CONTRACT: &str = r#"End every turn with exactly one block, as the last thing you write:
 ```loom-report
 {"status":"done|needs_input|blocked|in_progress","summary":"<=600 chars: what you did and the result","question":null,
+ "options":[],"recommended":null,
  "verify":"commands you ran and their result line, or null","files":["names you wrote to $LOOM_OUTBOX"],
  "remember":[{"title":"...","kind":"decision|requirement|pitfall|preference|reference","content":"...","explicit":false}]}
 ```
 Use "needs_input" with a "question" when you need the user to decide something, "blocked" when you cannot proceed.
+When the question is a choice, also give 2 to 4 "options", each {"label":"<=40 chars","description":"one line: what happens if picked"},
+and "recommended": the 0-based index of the one you would pick. The user can still answer in their own words.
 Only list things in "remember" that future threads of this project would need; set "explicit" to true only when the user asked you to remember it."#;
 
 /// Split a turn's final text into the parsed report and the text to display.
@@ -69,6 +85,7 @@ pub fn parse(final_text: &str) -> (Report, String) {
             r.structured = true;
             r.summary = crate::model::clip(r.summary.trim(), SUMMARY_LIMIT);
             r.question = r.question.filter(|q| !q.trim().is_empty());
+            tidy_options(&mut r);
             let mut shown = String::new();
             shown.push_str(final_text[..start].trim_end());
             let tail = final_text[end..].trim();
@@ -83,6 +100,21 @@ pub fn parse(final_text: &str) -> (Report, String) {
         }
     }
     (infer(final_text), final_text.trim_end().to_owned())
+}
+
+/// Keep a decision card only when it is a real one: a question to answer, 2 to 4 options with
+/// labels, each bounded. A recommendation that points nowhere is dropped, not guessed.
+fn tidy_options(r: &mut Report) {
+    let mut opts: Vec<Choice> = std::mem::take(&mut r.options)
+        .into_iter()
+        .map(|c| Choice { label: crate::model::clip(c.label.trim(), LABEL_LIMIT), description: crate::model::clip(c.description.trim(), CONSEQUENCE_LIMIT) })
+        .collect();
+    let valid = r.question.is_some() && (2..=4).contains(&opts.len()) && opts.iter().all(|c| !c.label.is_empty());
+    if !valid {
+        opts.clear();
+    }
+    r.recommended = r.recommended.filter(|&i| i < opts.len());
+    r.options = opts;
 }
 
 /// No valid block: infer the least-surprising report. A trailing question means the worker is
@@ -143,6 +175,31 @@ mod tests {
         let (r, _) = parse("x\n```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Which DB?\"}\n```");
         assert_eq!(r.status, ReportStatus::NeedsInput);
         assert_eq!(r.question.as_deref(), Some("Which DB?"));
+    }
+
+    #[test]
+    fn a_decision_card_keeps_its_options_and_recommendation() {
+        let (r, _) = parse("x\n```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Which DB?\",\"options\":[{\"label\":\"Postgres\",\"consequence\":\"Needs a server\"},{\"label\":\"SQLite\",\"consequence\":\"One file, no server\"}],\"recommended\":1}\n```");
+        assert_eq!(r.options.len(), 2);
+        assert_eq!(r.options[1].label, "SQLite");
+        assert_eq!(r.recommended, Some(1));
+    }
+
+    #[test]
+    fn a_bad_decision_card_degrades_to_a_plain_question() {
+        // One option is not a choice; a recommendation out of range is dropped.
+        let (r, _) = parse("```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Q?\",\"options\":[{\"label\":\"A\"}],\"recommended\":0}\n```");
+        assert!(r.options.is_empty());
+        assert_eq!(r.recommended, None);
+        assert_eq!(r.question.as_deref(), Some("Q?"));
+        let (r, _) = parse("```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Q?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"recommended\":5}\n```");
+        assert_eq!(r.options.len(), 2);
+        assert_eq!(r.recommended, None);
+        // No question, no card; empty labels, no card.
+        let (r, _) = parse("```loom-report\n{\"status\":\"done\",\"summary\":\"s\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}\n```");
+        assert!(r.options.is_empty());
+        let (r, _) = parse("```loom-report\n{\"status\":\"needs_input\",\"summary\":\"s\",\"question\":\"Q?\",\"options\":[{\"label\":\" \"},{\"label\":\"B\"}]}\n```");
+        assert!(r.options.is_empty());
     }
 
     #[test]

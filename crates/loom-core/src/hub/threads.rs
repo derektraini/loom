@@ -84,7 +84,7 @@ impl Hub {
         let path = self.store.transcript_path(slug, tid);
         let Some(rt) = self.rt(slug, tid) else { return 0 };
         let n = rt.items.last().map(|i| i.n + 1).unwrap_or(1);
-        let mut item = TranscriptItem { n, ts: now, kind: kind.to_owned(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new() };
+        let mut item = TranscriptItem { n, ts: now, kind: kind.to_owned(), text: text.into(), tool: String::new(), id: String::new(), status: String::new(), detail: String::new(), ..Default::default() };
         f(&mut item);
         rt.items.push(item.clone());
         let _ = store::append_jsonl(&path, &item);
@@ -752,6 +752,28 @@ impl Hub {
         }
     }
 
+/// Answer a thread's decision card with one of its options. The pick goes to the thread as the
+    /// user's own message (so it reads the same in the transcript as a typed answer) and the card
+    /// records it. A card that is no longer open is refused, never answered twice.
+    pub(crate) fn answer_decision(&mut self, slug: &str, tid: &str, n: u64, pick: usize) {
+        let waiting = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.state == ThreadState::WaitingOnYou);
+        let card = self.rt(slug, tid).and_then(|rt| {
+            let open = crate::model::open_decision(&rt.items)?;
+            (open.n == n).then(|| open.clone())
+        });
+        let Some(card) = card.filter(|_| waiting) else {
+            self.toast("That question is no longer open.");
+            return;
+        };
+        let Some(choice) = card.options.get(pick) else { return };
+        let mut text = format!("Picked option {}: {}", pick + 1, choice.label);
+        if !choice.description.is_empty() {
+            text.push_str(&format!(" ({})", choice.description));
+        }
+        self.tr_update(slug, tid, |i| i.n == n && i.kind == "report", |i| i.picked = Some(pick));
+        self.send_thread_with(slug, tid, &text, SendMode::Steer);
+    }
+
     pub(crate) fn answer_permission(&mut self, slug: &str, tid: &str, req: &str, choice: PermChoice) {
         let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else {
             self.toast("That request is no longer open.");
@@ -1153,6 +1175,11 @@ impl Hub {
                 }
                 self.tr_push(slug, tid, "report", shown, |i| {
                     i.status = status_word.replace(' ', "_");
+                    if !rep.options.is_empty() {
+                        i.question = rep.question.clone().unwrap_or_default();
+                    }
+                    i.options = rep.options.clone();
+                    i.recommended = rep.recommended;
                     if !rep.structured {
                         i.detail = "No report block; inferred from the reply.".into();
                     }
@@ -1162,6 +1189,9 @@ impl Hub {
                 let mut line = format!("Thread {tid} \"{}\" reported {status_word}: {}", meta.title, rep.summary);
                 if let Some(q) = &rep.question {
                     line.push_str(&format!("\nIt asks: {q}"));
+                    if !rep.options.is_empty() {
+                        line.push_str(&format!("\n{}", decision_lines(&rep.options, rep.recommended)));
+                    }
                 }
                 if has_changes {
                     line.push_str("\nIt has changes ready for review.");
@@ -1373,4 +1403,23 @@ mod tests {
         assert!(tool_detail("Custom", &serde_json::json!({"x": "y".repeat(900)})).chars().count() <= 300);
         assert_eq!(tool_detail("Custom", &serde_json::Value::Null), "");
     }
+}
+
+/// A decision card as plain lines for the coordinator: "1. Label: consequence (recommended)".
+pub(crate) fn decision_lines(options: &[crate::report::Choice], recommended: Option<usize>) -> String {
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut l = format!("  {}. {}", i + 1, c.label);
+            if !c.description.is_empty() {
+                l.push_str(&format!(": {}", c.description));
+            }
+            if recommended == Some(i) {
+                l.push_str(" (recommended)");
+            }
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
