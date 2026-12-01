@@ -1,4 +1,5 @@
-//! The Scheduled tab: local schedules that fire while Loom is open.
+//! The Scheduled tab: local schedules that fire while Loom is open, and while it is closed when
+//! background runs are on (a launchd agent; see `loom_core::background`).
 
 use crate::state::{ProjectView, UiState};
 use crate::theme;
@@ -10,7 +11,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Switch, TextArea,
 
 pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
     let slug = s.current.clone().unwrap_or_default();
-    let head = row().w_full().px(12.0).pb(8.0).center_y().child(theme::faint(k, "Runs only while Loom is open")).child(spacer()).child(
+    let bg = s.background_schedules;
+    let bg_switch = Switch::new(bg).label("Run while Loom is closed").hide_label().on_toggle(move |s: &mut UiState| s.send(Command::SetBackground(!bg))).build(k).key("sched-background");
+    let head = row().w_full().px(12.0).pb(8.0).gap(8.0).center_y().child(bg_switch).child(theme::faint(k, if bg { "Also runs while Loom is closed" } else { "Runs only while Loom is open" })).child(spacer()).child(
         Button::new(if s.sched_form { "Cancel" } else { "New schedule" }).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| s.sched_form = !s.sched_form).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("sched-new"),
     );
     let mut list = col().key("sched-list").w_full().px(12.0).pb(16.0).gap(8.0);

@@ -2,7 +2,7 @@
 //!
 //! One module per subcommand under `cmd/`; add a command by adding a module and a line to
 //! [`COMMANDS`]. `doctor`, `oneshot` and `session` are engine-level; `status` reads the store;
-//! `smoke` drives the real hub against the real CLI.
+//! `smoke` drives the real hub against the real CLI; `background` is the launchd agent's runner.
 
 mod args;
 mod cmd;
@@ -16,12 +16,13 @@ const COMMANDS: &[(&str, &str, Run)] = &[
     ("status", "projects and threads on disk            [--home dir] [--json]", cmd::status::run),
     ("smoke", "real-CLI product checks R2-R9 via the hub [--home dir] [--repo dir] <r2|r3|r4|r5|r6|r7|r8a|r8b|r9>", cmd::smoke::run),
     ("session", "drive a long-lived session from stdin   [--session-id id] [--resume] [--model m] [--effort e] [--permission-mode x] [--cwd dir] [--brief file] [--add-dir d] [--max-budget-usd x] [--auto-allow]", cmd::session::run),
+    ("background", "schedules while Loom is closed           on|off|status|tick [--home dir] [--max-minutes n] [--handoff-grace secs]", cmd::background::run),
 ];
 
 fn usage() -> String {
     let mut s = String::from("usage: loomctl <command> [options]\n\ncommands:\n");
     for (name, help, _) in COMMANDS {
-        s.push_str(&format!("  {name:<8} {help}\n"));
+        s.push_str(&format!("  {name:<10} {help}\n"));
     }
     s.push_str("\ncommon options: --provider claude|pi (default claude). Events are printed as JSON lines.\n");
     s

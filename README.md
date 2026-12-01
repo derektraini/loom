@@ -82,6 +82,16 @@ open /Volumes/Mini-External/Development/Builds/loom/Loom.app   # the built bundl
   Finder launch works. `loomctl doctor` shows what was found.
 - The first time Loom touches a repository or worktree on an external drive, macOS asks whether
   it may access a removable volume. Allow it; Loom waits on that prompt.
+- Schedules run while Loom is open. To run them while it is closed too, flip the switch on the
+  Overview's Scheduled tab (or `loomctl background on`). That installs a per-user launchd agent
+  (`~/Library/LaunchAgents/dev.loom.schedules.plist`) that runs `loomctl background tick` every
+  minute and at login. A tick with nothing due only reads the schedule files. When something is
+  due it starts a windowless hub, fires each missed schedule once (never a backlog), waits for the
+  work to go quiet (45 minutes at most), posts one notification and exits. Threads keep the
+  project's permission mode, so a tool that needs approval waits for you. If you open Loom during
+  a run, it waits for the runner to reach a quiet moment (two minutes at most) before loading.
+  `loomctl background status` shows the state; the log is `LOOM_HOME/logs/background.log`.
+  Nothing runs while you are logged out; the Mac's sleep delays a run until it wakes.
 
 ## Build
 

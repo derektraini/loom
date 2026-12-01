@@ -615,6 +615,9 @@ pub struct Config {
     /// How long after a usage limit's reported reset a parked thread is resumed.
     #[serde(default = "default_limit_grace")]
     pub limit_grace_secs: i64,
+    /// Schedules also run while Loom is closed, through a launchd agent (`loom_core::background`).
+    #[serde(default)]
+    pub background_schedules: bool,
 }
 
 fn default_coordinator() -> AgentChoice {
@@ -646,6 +649,7 @@ impl Default for Config {
             coordinator_timeout_secs: default_coord_timeout(),
             max_budget_usd: None,
             limit_grace_secs: default_limit_grace(),
+            background_schedules: false,
         }
     }
 }

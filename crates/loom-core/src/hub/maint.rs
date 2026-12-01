@@ -600,6 +600,33 @@ impl Hub {
         }
     }
 
+    /// Nothing in flight or about to start (see [`UiEvent::Idle`]).
+    pub(crate) fn is_idle(&self) -> bool {
+        // A paused project runs nothing; its kept reports wait for a resume.
+        self.projects.values().all(|p| {
+            p.meta.status != ProjectStatus::Active
+                || (p.coord.is_none()
+                && p.queue.is_empty()
+                && p.reports_due.is_none()
+                && p.pending_reports.is_empty()
+                && !p.curating
+                && p.handoffs.is_empty()
+                && p.live.values().all(|l| !l.preparing)
+                && p.threads.values().all(|t| !matches!(t.state, ThreadState::Queued | ThreadState::Working | ThreadState::Landing)))
+        })
+    }
+
+    pub(crate) fn set_background(&mut self, on: bool) {
+        match crate::background::set_enabled(&self.store, on, None) {
+            Ok(msg) => {
+                self.cfg.background_schedules = on;
+                self.toast(msg);
+            }
+            Err(e) => self.toast(format!("Background schedules were not {}: {e:#}", if on { "turned on" } else { "turned off" })),
+        }
+        self.emit(UiEvent::Background(self.cfg.background_schedules));
+    }
+
     /// One tick = one routed event, however many windows were missed (never a backlog).
     pub(crate) fn fire_schedule(&mut self, slug: &str, id: &str) {
         let now = self.now();

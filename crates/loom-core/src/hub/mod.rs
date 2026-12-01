@@ -185,6 +185,10 @@ pub enum Command {
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
     /// Remember window layout and the open project for the next launch.
     SaveUi(UiPrefs),
+    /// Answer with [`UiEvent::Idle`] (the background runner's "may I stop now?").
+    ReportIdle,
+    /// Run schedules while Loom is closed (installs or removes the launchd agent).
+    SetBackground(bool),
     Shutdown,
 }
 
@@ -254,6 +258,11 @@ pub enum UiEvent {
     /// A project's todo list (replaces the list).
     Todos { slug: String, items: Vec<crate::todos::Todo> },
     // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
+    /// Nothing is in flight or about to start: no coordinator turn or queued event, no thread
+    /// queued, working or landing. A thread waiting on the user counts as quiet.
+    Idle(bool),
+    /// Whether schedules also run while Loom is closed.
+    Background(bool),
 }
 
 pub(crate) enum HubMsg {
@@ -291,11 +300,14 @@ pub struct HubOptions {
     pub providers: Option<Vec<Arc<dyn Provider>>>,
     /// Ticker period. 100 ms in the app.
     pub tick: Duration,
+    /// Take the home's hub lock before starting, waiting while another hub holds it (the app).
+    /// False when the caller already holds it (the background runner).
+    pub exclusive: bool,
 }
 
 impl HubOptions {
     pub fn new(home: impl Into<PathBuf>, sink: Sink) -> HubOptions {
-        HubOptions { home: home.into(), sink, clock: None, providers: None, tick: Duration::from_millis(100) }
+        HubOptions { home: home.into(), sink, clock: None, providers: None, tick: Duration::from_millis(100), exclusive: true }
     }
 }
 
@@ -334,6 +346,9 @@ pub fn spawn(opts: HubOptions) -> HubHandle {
     let join = std::thread::Builder::new()
         .name("loom-hub".into())
         .spawn(move || {
+            // Held for the hub's life: one hub per Loom home (a background schedule run may be
+            // finishing; it is asked to hand over and the UI is told why it waits).
+            let _lock = if opts.exclusive { crate::background::acquire_waiting(&opts.home, crate::background::ROLE_APP, &|m| (opts.sink)(UiEvent::Toast(m))) } else { None };
             let mut hub = Hub::new(opts, hub_tx);
             hub.startup();
             hub.run(rx);
@@ -591,6 +606,7 @@ impl Hub {
         self.emit_projects();
         self.emit(UiEvent::Providers(self.probes.clone()));
         self.emit(UiEvent::Limits(self.limits.values().cloned().collect()));
+        self.emit(UiEvent::Background(self.cfg.background_schedules));
     }
 
     /// A CLI reported its plan-limit meters: remember them for the account and tell the UI.
@@ -986,6 +1002,8 @@ impl Hub {
             Command::SaveUi(prefs) => {
                 let _ = store::write_json(&self.store.home.join("state.json"), &prefs);
             }
+            Command::ReportIdle => self.emit(UiEvent::Idle(self.is_idle())),
+            Command::SetBackground(on) => self.set_background(on),
             Command::Shutdown => {}
         }
     }
