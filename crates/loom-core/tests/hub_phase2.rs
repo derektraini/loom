@@ -345,7 +345,7 @@ fn queued_messages_are_held_after_a_stop_survive_a_restart_and_send_by_hand() {
     send_with(&h, "t-0001", "later request", SendMode::Queue);
     h.wait("queued", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.status == "queued"));
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Stopped));
     std::thread::sleep(std::time::Duration::from_millis(400));
     let item = h.transcript("t-0001").into_iter().find(|i| i.text == "later request").unwrap();
     assert_eq!(item.status, "queued", "a stop does not send what was queued behind the turn");
@@ -637,7 +637,7 @@ fn a_files_revert_stops_on_changes_made_outside_the_thread_and_while_it_works() 
     h.wait("refused while working", 10.0, |h| blocked(h).is_some_and(|b| b.contains("is working")));
     assert_eq!(blocked_files(&h), Some(Vec::new()), "any other refusal names no files");
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Idle));
+    h.wait("stopped", 10.0, |h| h.state("t-0001") == Some(Stopped));
     // The interrupted turn is checkpointed too, so its leftovers are the thread's own.
     h.wait("the stop checkpointed", 10.0, |h| cps(h, "t-0001").last().is_some_and(|c| c.summary == "Stopped before it finished"));
 }

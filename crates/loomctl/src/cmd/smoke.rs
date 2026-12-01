@@ -275,7 +275,7 @@ fn r7(s: &mut S) -> Check {
     let sid = s.thread("t-0001").unwrap().native_session_id;
     let t0 = Instant::now();
     s.hub.send(Command::StopThread { slug: "smoke".into(), tid: "t-0001".into() });
-    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Stopped))?;
     let took = t0.elapsed().as_secs_f64();
     if took > 5.0 {
         return Err(format!("the interrupt took {took:.1}s"));
@@ -300,7 +300,7 @@ fn r8a(s: &mut S) -> Check {
 
 fn r8b(s: &mut S) -> Check {
     let Some(t) = s.thread("t-0001") else { return Err("BLOCKED r8a has not run in this home".into()) };
-    s.wait("recovery", 20, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    s.wait("recovery", 20, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Stopped))?;
     let children = std::fs::read_to_string(s.store.run_dir().join("children.json")).unwrap_or_default();
     if children.contains("\"pgid\"") {
         return Err(format!("stale children are still registered: {children}"));
@@ -394,7 +394,7 @@ fn r11(s: &mut S) -> Check {
         return Err(format!("activity times are wrong: {a:?}"));
     }
     s.hub.send(Command::StopThread { slug: "smoke".into(), tid: "t-0001".into() });
-    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Idle))?;
+    s.wait("the interrupt", 30, |s| s.thread("t-0001").is_some_and(|t| t.state == ThreadState::Stopped))?;
     s.wait("the activity list to empty", 10, |s| s.events.iter().rev().find_map(|e| if let UiEvent::Activity { items, .. } = e { Some(items.is_empty()) } else { None }).unwrap_or(false))?;
     Ok(format!("a real Bash call was named {:?} with its turn start; the list emptied when the turn ended", a.action))
 }
@@ -470,7 +470,7 @@ fn r14(s: &mut S) -> Check {
     let t = s.thread("t-0001").ok_or("no thread")?;
     let tr = s.store.transcript("smoke", "t-0001");
     let msg = tr.iter().find(|i| i.kind == "user" && i.text.contains("BANANA")).ok_or("the steering message is not in the transcript")?;
-    if msg.status != "sent" || matches!(t.state, ThreadState::WaitingOnYou) {
+    if msg.status != "sent" || matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Failed) {
         return Err(format!("pi did not accept the steer: status {}, state {:?} ({})", msg.status, t.state, t.reason));
     }
     if t.turns != 1 {
@@ -522,7 +522,7 @@ fn r15(s: &mut S) -> Check {
     s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not use any tools. Have you created any file in this conversation? Answer with the single word YES or NO.".into() });
     s.wait("a turn on the fresh session", 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
     let after = s.thread("t-0001").unwrap();
-    if matches!(after.state, ThreadState::WaitingOnYou) {
+    if matches!(after.state, ThreadState::WaitingOnYou | ThreadState::Failed) {
         return Err(format!("the fresh session failed: {}", after.reason));
     }
     let said: String = s.store.transcript("smoke", "t-0001").iter().filter(|i| i.kind == "assistant" || i.kind == "report").map(|i| i.text.clone()).collect::<Vec<_>>().join(" ");
@@ -582,7 +582,7 @@ fn handoff_check(s: &mut S, from: &str) -> Check {
     s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Code word".into(), prompt: format!("Do not use any tools. The code word for this thread is {word}. Remember it. Reply with just the word NOTED."), repo: None });
     s.wait(&format!("the first turn on {from}"), 240, |s| s.settled("t-0001"))?;
     let first = s.thread("t-0001").ok_or("no thread")?;
-    if first.provider != from || matches!(first.state, ThreadState::WaitingOnYou) {
+    if first.provider != from || matches!(first.state, ThreadState::WaitingOnYou | ThreadState::Failed) {
         return Err(format!("BLOCKED the first turn did not complete on {from}: provider {}, state {:?} ({})", first.provider, first.state, first.reason));
     }
     s.hub.send(Command::Handoff { slug: "smoke".into(), tid: "t-0001".into(), to: None });
@@ -600,7 +600,7 @@ fn handoff_check(s: &mut S, from: &str) -> Check {
     s.hub.send(Command::SendThread { slug: "smoke".into(), tid: "t-0001".into(), text: "Do not use any tools. What is this thread's code word? Reply with just the code word.".into() });
     s.wait(&format!("the turn on {to}"), 240, |s| s.thread("t-0001").is_some_and(|x| x.turns > turns && x.state != ThreadState::Working))?;
     let after = s.thread("t-0001").unwrap();
-    if after.provider != to || matches!(after.state, ThreadState::WaitingOnYou) && after.limit_park.is_none() && after.last_report.is_empty() {
+    if after.provider != to || matches!(after.state, ThreadState::WaitingOnYou | ThreadState::Failed) && after.limit_park.is_none() && after.last_report.is_empty() {
         return Err(format!("the turn on {to} failed: provider {}, state {:?} ({})", after.provider, after.state, after.reason));
     }
     let tr = s.store.transcript("smoke", "t-0001");

@@ -27,7 +27,7 @@ pub fn sidebar(s: &UiState, k: &Kit) -> El {
     for p in &s.projects {
         let v = s.views.get(&p.slug);
         // A thread Loom will resume by itself after a limit reset is not waiting on the user.
-        let waiting = v.is_some_and(|v| v.threads.iter().any(|t| t.state == ThreadState::WaitingOnYou && !t.limit_park.as_ref().is_some_and(|p| p.auto)));
+        let waiting = v.is_some_and(|v| v.threads.iter().any(|t| (t.state == ThreadState::Failed || t.state == ThreadState::WaitingOnYou) && !t.limit_park.as_ref().is_some_and(|p| p.auto)));
         // The strip is the one activity surface (R3.9): the row's second line is the project's
         // goal, never what is busy, and there is no wordless busy mark. The attention and unread
         // dots stay: they are navigation between projects, and the strip says what they are about.

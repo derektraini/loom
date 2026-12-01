@@ -202,7 +202,9 @@ pub fn countdown(secs: i64) -> String {
 /// Why a thread is waiting on the user, as a noun: "permission", "question", "error"…
 fn waiting_kind(t: &ThreadMeta) -> &'static str {
     let r = t.reason.as_str();
-    if r.starts_with("Needs permission") {
+    if t.state == ThreadState::Failed {
+        "failure"
+    } else if r.starts_with("Needs permission") {
         "permission"
     } else if r.starts_with("Error") {
         "error"
@@ -231,7 +233,7 @@ pub fn model(s: &UiState) -> Model {
     let mut waiting_items: Vec<(String, Option<String>, String)> = Vec::new();
     for slug in &slugs {
         let Some(v) = s.views.get(*slug) else { continue };
-        let mut ts: Vec<&ThreadMeta> = v.threads.iter().filter(|t| t.state == ThreadState::WaitingOnYou && !auto_parked(t)).collect();
+        let mut ts: Vec<&ThreadMeta> = v.threads.iter().filter(|t| matches!(t.state, ThreadState::WaitingOnYou | ThreadState::Failed) && !auto_parked(t)).collect();
         // A permission prompt holds a running turn, so it leads; then oldest first.
         ts.sort_by_key(|t| (waiting_kind(t) != "permission", t.updated));
         for t in ts {
