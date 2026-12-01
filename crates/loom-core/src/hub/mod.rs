@@ -798,7 +798,7 @@ impl Hub {
             created: now,
             coordinator: self.cfg.default_coordinator.clone(),
             threads: self.cfg.default_threads.clone(),
-            permission_mode: "auto".into(),
+            permission_mode: crate::model::DEFAULT_PERMISSION_MODE.into(),
             max_parallel_threads: HARD_MAX_PARALLEL,
             require_go_ahead: false,
             auto_continue_on_limit: true,
@@ -1029,7 +1029,7 @@ impl Hub {
         }
         if let Some(v) = patch.permission_mode {
             // Bypass is never offered; anything unknown falls back to the safe default.
-            m.permission_mode = if ["auto", "acceptEdits", "manual", "plan", "dontAsk"].contains(&v.as_str()) { v } else { "auto".into() };
+            m.permission_mode = if ["auto", "acceptEdits", "manual", "plan", "dontAsk"].contains(&v.as_str()) { v } else { crate::model::DEFAULT_PERMISSION_MODE.into() };
         }
         if let Some(v) = patch.max_parallel_threads {
             m.max_parallel_threads = v.clamp(1, HARD_MAX_PARALLEL);
