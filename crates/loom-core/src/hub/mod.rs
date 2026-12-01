@@ -14,6 +14,7 @@ mod checkpoints;
 mod comments;
 mod coord;
 mod maint;
+mod pr;
 mod handoff;
 mod fanout;
 mod import;
@@ -77,6 +78,7 @@ pub struct ProjectPatch {
     pub auto_continue_on_limit: Option<bool>,
     pub memory_enabled: Option<bool>,
     pub notifications: Option<NotifyMode>,
+    pub pull_requests: Option<bool>,
     pub repos: Option<Vec<Repo>>,
     pub env: Option<BTreeMap<String, String>>,
 }
@@ -138,6 +140,11 @@ pub enum Command {
     RemoveLibrary { slug: String, id: String },
     LoadReview { slug: String, tid: String },
     Merge { slug: String, tid: String },
+    /// Push the thread's branch and open its pull request with `gh` (only when the project
+    /// turned pull requests on). Pressed again, it pushes new commits to the same PR.
+    OpenPr { slug: String, tid: String },
+    /// Re-read the state of the thread's pull request from GitHub.
+    RefreshPr { slug: String, tid: String },
     AskRebase { slug: String, tid: String },
     ContinueAfterLimit { slug: String, tid: String },
     Pause { slug: String },
@@ -269,6 +276,8 @@ pub(crate) enum HubMsg {
     /// `Ok(Some((base_oid, base)))` for a new worktree: the hub, not the worker thread, persists it.
     Prepared { slug: String, tid: String, result: Result<Option<(String, String)>, String> },
     Merged { slug: String, tid: String, result: Result<crate::git::MergeOutcome, String> },
+    /// Open PR or a PR refresh finished (`opened`: it was the push-and-open, not a refresh).
+    PrDone { slug: String, tid: String, opened: bool, result: Result<crate::pr::PullRequest, String> },
     Curated { slug: String, result: Result<TurnEnd, String> },
     /// The handoff summary one-shot answered; `n` is the handoff item it belongs to.
     HandoffSummary { slug: String, tid: String, n: u64, result: Result<TurnEnd, String> },
@@ -567,6 +576,7 @@ impl Hub {
                 HubMsg::CoordDone { slug, epoch, result } => self.on_coord_done(&slug, epoch, result),
                 HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
                 HubMsg::Merged { slug, tid, result } => self.on_merged(&slug, &tid, result),
+                HubMsg::PrDone { slug, tid, opened, result } => self.on_pr_done(&slug, &tid, opened, result),
                 HubMsg::Curated { slug, result } => self.on_curated(&slug, result),
                 HubMsg::HandoffSummary { slug, tid, n, result } => self.on_handoff_summary(&slug, &tid, n, result),
                 HubMsg::ImportList { slug, seq, rows } => self.on_import_list(&slug, seq, rows),
@@ -820,6 +830,7 @@ impl Hub {
             auto_continue_on_limit: true,
             memory_enabled: true,
             notifications: NotifyMode::Default,
+            pull_requests: false,
             repos: repo_list,
             env: BTreeMap::new(),
             next_thread: 1,
@@ -961,6 +972,8 @@ impl Hub {
             }
             Command::LoadReview { slug, tid } => self.load_review(&slug, &tid),
             Command::Merge { slug, tid } => self.merge(&slug, &tid),
+            Command::OpenPr { slug, tid } => self.open_pr(&slug, &tid),
+            Command::RefreshPr { slug, tid } => self.refresh_pr(&slug, &tid),
             Command::AskRebase { slug, tid } => {
                 let base = self.projects.get(&slug).and_then(|p| p.threads.get(&tid)).and_then(|t| t.base.clone()).unwrap_or_else(|| "the base branch".into());
                 let msg = format!("Merging your branch into `{base}` hit conflicts. Rebase your branch onto the current local `{base}` (do not fetch or push), resolve the conflicts, run the checks again, and report.");
@@ -1066,6 +1079,9 @@ impl Hub {
         }
         if let Some(v) = patch.notifications {
             m.notifications = v;
+        }
+        if let Some(v) = patch.pull_requests {
+            m.pull_requests = v;
         }
         if let Some(v) = patch.repos {
             m.repos = v;

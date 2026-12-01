@@ -242,6 +242,7 @@ impl Hub {
             segments: Vec::new(),
             seed_packet: None,
             fanout: None,
+            pr: None,
             archived: false,
             work_secs: 0,
             imported: None,

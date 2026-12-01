@@ -498,6 +498,8 @@ impl Hub {
         };
         self.emit(UiEvent::Review { slug: slug.to_owned(), tid: tid.to_owned(), diff, blocker, merge_cmd });
         self.emit_comments(slug, tid);
+        // Opening Review also re-reads the thread's pull request, when it has one.
+        self.refresh_pr(slug, tid);
     }
 
     /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.

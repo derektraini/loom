@@ -1,5 +1,6 @@
 //! Review: what a thread changed against its pinned base, with a guarded local merge.
-//! Loom never pushes. The merge button is only live when the main checkout is clean and on base.
+//! The merge button is only live when the main checkout is clean and on base. Loom pushes only
+//! through Open PR, which a project has to turn on (Settings, Pull requests).
 
 use crate::state::{Screen, UiState};
 use crate::theme;
@@ -59,6 +60,37 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
     })
     .build(k).press_scale(crate::theme::motion::PRESS_SCALE)
     .key("review-fix");
+    // Open PR: opt-in per project. Pressed again while the PR is open, it pushes new commits.
+    let pr = t.and_then(|t| t.pr.clone());
+    let prs_on = s.project().is_some_and(|p| p.pull_requests);
+    let pr_live = pr.as_ref().is_some_and(loom_core::pr::PullRequest::is_live);
+    let pr_merged = pr.as_ref().is_some_and(|p| p.state == loom_core::pr::PrState::Merged);
+    let open_pr = (prs_on && !merged && !pr_merged).then(|| {
+        let (sl, th) = (slug.clone(), r.tid.clone());
+        let can = !r.empty && !landing && t.is_some_and(|t| t.git.ahead > 0 && !t.git.dirty);
+        Button::new(if pr_live { "Push to PR" } else { "Open PR" })
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .disabled(!can)
+            .help(if pr_live { "Push this thread's new commits to its pull request" } else { "Push this thread's branch to origin and open a pull request with gh" })
+            .on_press(move |s: &mut UiState| s.send(Command::OpenPr { slug: sl.clone(), tid: th.clone() }))
+            .build(k)
+            .press_scale(crate::theme::motion::PRESS_SCALE)
+            .key("review-open-pr")
+    });
+    let pr_link = pr.clone().map(|p| {
+        let url = p.url.clone();
+        let (sl, th) = (slug.clone(), r.tid.clone());
+        row().gap(6.0).center_y()
+            .child(pr_pill(k, &p).key("review-pr"))
+            .child(Button::new("View on GitHub").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press_tx(move |s: &mut UiState, tx: &mut Tx| {
+                if tx.open_url(&url).is_err() {
+                    tx.copy(url.clone());
+                    s.toast("Could not open the browser; the pull request link was copied");
+                }
+                s.send(Command::RefreshPr { slug: sl.clone(), tid: th.clone() });
+            }).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-pr-view"))
+    });
     let refresh = Button::new("Refresh").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(move |s: &mut UiState| s.send(Command::LoadReview { slug: c.clone(), tid: tc.clone() })).build(k).press_scale(crate::theme::motion::PRESS_SCALE).key("review-refresh");
 
     let files = s.diff.files();
@@ -74,11 +106,14 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
             theme::pill(k, d.label(), theme::state_color(k, d))
         })
         .child({
-            let said = format!("{} · +{adds} −{dels} · never pushed", loom_core::words::phrase(files.len(), "file", "changed"));
+            let pushed = if pr.is_some() { "pushed for a pull request" } else { "never pushed" };
+            let said = format!("{} · +{adds} −{dels} · {pushed}", loom_core::words::phrase(files.len(), "file", "changed"));
             trunc::end(theme::muted(k, said.clone()), said).grow(1.0).shrink()
         })
+        .children(pr_link)
         .child(fix)
         .child(copy)
+        .children(open_pr)
         .child(merge)
         .key("review-summary");
     // Comments: how many are open, and one button that sends the unsent ones as a batch.
@@ -154,6 +189,19 @@ pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         }))
     };
     super::surface(cx, s, k, back, format!("Review · {title}"), vec![refresh], body)
+}
+
+/// A thread's pull request as a pill: "PR #12 open · Approved", coloured by state.
+pub fn pr_pill(k: &Kit, pr: &loom_core::pr::PullRequest) -> El {
+    use loom_core::pr::PrState;
+    let ink = match (pr.state, pr.review.as_deref()) {
+        (PrState::Merged, _) => k.c.success.icon,
+        (PrState::Closed, _) => k.c.text_muted,
+        (_, Some("Changes requested")) => k.c.warning.icon,
+        (_, Some("Approved")) => k.c.success.icon,
+        _ => k.c.text_accent,
+    };
+    theme::pill(k, pr.summary(), ink).help(pr.url.clone())
 }
 
 /// What sits under a commented line: a saved comment, or the one being written.

@@ -8,7 +8,10 @@ branch. Projects carry instructions, memory, a library of context files, and an 
 **What "local" means here.** The app, its data, the sessions and all coordination live on this
 Mac. Inference goes through your own signed-in `claude` / `pi` CLI, which talks to its hosted
 provider. Loom holds no credentials and passes your `HOME` and auth environment through
-untouched. It never pushes, fetches, or sends anything anywhere itself.
+untouched. It never pushes, fetches, or sends anything anywhere itself, with one opt-in
+exception: turn on **Pull requests** in a project's Settings and Review gains **Open PR**, which
+pushes that thread's branch to `origin` and opens a pull request through your own `gh`. The
+PR's state (open, draft, merged, closed, review decision) then shows on the thread.
 
 ## Since phase 4 (merged to `main`)
 
