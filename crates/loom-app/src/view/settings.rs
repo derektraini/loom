@@ -11,7 +11,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedContr
 
 const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-const PERMISSION_MODES: [&str; 3] = ["auto", "acceptEdits", "manual"];
+const PERMISSION_MODES: [&str; 3] = ["acceptEdits", "manual", "auto"];
 
 fn patch(s: &mut UiState, patch: ProjectPatch) {
     if let Some(slug) = s.current.clone() {
@@ -194,7 +194,7 @@ fn general(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(setting(k, "Provider", "Which of your signed-in CLIs does the work. pi threads never stop to ask permission.", sv("settings-thread-provider", thread_provider)))
         .child(setting(k, "Model", "The model new threads run on.", sv("settings-thread-model", thread_model)))
         .child(setting(k, "Effort", "How long a thread thinks before it acts. Higher is slower and more thorough.", sv("settings-thread-effort", thread_effort)))
-        .child(setting(k, "Permission mode", "When a thread stops to ask you. auto: rarely; the CLI judges what is safe. acceptEdits: edits go ahead, commands ask. manual: edits and commands both ask. You answer in the thread.", sv("settings-permission-mode", perm)))
+        .child(setting(k, "Permission mode", "When a thread stops to ask you. acceptEdits (default): edits go ahead, commands ask. manual: edits and commands both ask. auto: rarely; the CLI judges what is safe, and it can run destructive commands outside the worktree without asking. You answer in the thread.", sv("settings-permission-mode", perm)))
         .child(setting(k, "Threads running at once", "How many threads work at the same time; the rest wait their turn. At most 2, or 4 for a fan-out's attempts.", sv("settings-max-parallel", cap)))
         .child(setting(k, "Ask before starting threads", "The coordinator proposes threads and starts nothing until you say go.", sv("settings-go-ahead", go_switch)))
         .child(setting(k, "Continue when limits reset", "A thread stopped by a usage limit carries on by itself when the limit resets. Off: you resume it.", sv("settings-auto-continue", auto_switch)))
