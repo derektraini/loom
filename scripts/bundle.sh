@@ -1,15 +1,28 @@
 #!/bin/bash
-# Build Loom.app into $LOOM_BUILD_ROOT (the external drive), ad-hoc signed.
+# Build Loom.app into $LOOM_BUILD_ROOT, signed with scripts/sign.sh (a stable identity when the
+# keychain has one, so macOS permissions survive rebuilds).
 #   scripts/bundle.sh            # release build with Rune's headless tooling, then bundle
 #   scripts/bundle.sh --no-build # bundle whatever release binaries exist
 # Nothing is installed: the bundle is a plain folder you can run in place or copy to /Applications.
+#
+# scripts/dev.sh reuses this for the side-by-side "Loom Dev" bundle through:
+#   LOOM_BUNDLE_NAME  (default Loom)          the .app name and the name macOS shows
+#   LOOM_BUNDLE_ID    (default dev.loom.app)  a different id keeps permissions and Dock apart
+#   LOOM_BUNDLE_ENV   ("K=V;K=V")             LSEnvironment, applied when opened from Finder
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/env.sh
 VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
 [ "${1:-}" = "--no-build" ] || cargo build --release -p loom-app --features tooling -p loomctl
-APP="$LOOM_BUILD_ROOT/Loom.app"
-STAGE="$LOOM_BUILD_ROOT/Loom.app.staging"
+NAME="${LOOM_BUNDLE_NAME:-Loom}"
+BUNDLE_ID="${LOOM_BUNDLE_ID:-dev.loom.app}"
+APP="$LOOM_BUILD_ROOT/$NAME.app"
+STAGE="$LOOM_BUILD_ROOT/$NAME.app.staging"
+LSENV=""
+IFS=';' read -ra _kvs <<<"${LOOM_BUNDLE_ENV:-}"
+for kv in ${_kvs[@]+"${_kvs[@]}"}; do
+  [ -n "$kv" ] && LSENV="$LSENV<key>${kv%%=*}</key><string>${kv#*=}</string>"
+done
 rm -rf "$STAGE"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 cp "$CARGO_TARGET_DIR/release/loom" "$STAGE/Contents/MacOS/loom"
@@ -33,9 +46,10 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Loom</string>
-  <key>CFBundleDisplayName</key><string>Loom</string>
-  <key>CFBundleIdentifier</key><string>dev.loom.app</string>
+  <key>CFBundleName</key><string>$NAME</string>
+  <key>CFBundleDisplayName</key><string>$NAME</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+  <key>LSEnvironment</key><dict>$LSENV</dict>
   <key>CFBundleExecutable</key><string>loom</string>
   <key>CFBundleIconFile</key><string>Loom</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -49,8 +63,7 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$STAGE/Contents/MacOS/loomctl" >/dev/null 2>&1
-codesign --force --sign - "$STAGE" >/dev/null 2>&1
+scripts/sign.sh "$STAGE" >&2
 rm -rf "$APP"
 mv "$STAGE" "$APP"
 echo "$APP"

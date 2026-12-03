@@ -288,8 +288,9 @@ fn draft(k: &Kit, s: &UiState) -> El {
                     .on_edit(|s: &mut UiState| &mut s.comment_edit)
                     .on_submit(|s: &mut UiState, _: &mut Tx| s.save_comment())
                     // Escape cancels the comment (the field would otherwise only lose focus).
-                    .on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| {
+                    .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| {
                         if matches!(ev.key, rune::Key::Escape) {
+                            tx.instant();
                             s.cancel_comment();
                             return true;
                         }

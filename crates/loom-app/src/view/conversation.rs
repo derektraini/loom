@@ -430,6 +430,7 @@ fn composer(s: &UiState, k: &Kit, p: &Project, busy: bool) -> El {
                 // Cmd+Enter interrupts and sends; Option+Enter queues.
                 .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
                     Some(mode) => {
+                        tx.instant();
                         s.submit(mode);
                         true
                     }

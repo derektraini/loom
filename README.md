@@ -130,14 +130,37 @@ Settings that change behaviour (per project in Settings, app-wide in `LOOM_HOME/
 
 ## Build
 
-No system Rust is needed or touched. `scripts/env.sh` points at a private toolchain and puts
-build output on the external drive (`/Volumes/Mini-External/Development/Builds/loom`).
+`scripts/env.sh` points at a private toolchain and puts build output on the external drive
+(`/Volumes/Mini-External/Development/Builds/loom`) when it is mounted; anywhere else it uses the
+toolchain on PATH and `<checkout>/target`. It remembers the choice in `.scratch/env.stamp`.
 
 ```sh
 . scripts/env.sh
 cargo build --workspace            # debug: loom, loomctl, fakeagent
-scripts/bundle.sh                  # release build + Loom.app (ad-hoc signed)
+scripts/bundle.sh                  # release build + Loom.app (signed by scripts/sign.sh)
+scripts/dev.sh start               # "Loom Dev.app" beside the installed Loom, own data folder
 ```
+
+`scripts/sign.sh` uses the first valid `Apple Development:` identity in the keychain, so macOS
+keeps notification and folder permissions across rebuilds; with none it signs ad-hoc and warns.
+`scripts/dev.sh` keeps its data in `LOOM_DEV_HOME` (default `~/Library/Application Support/Loom
+Dev`), titles its window "Loom Dev", and refuses to touch `/Applications/Loom.app` or its data.
+
+## Fast checks
+
+```sh
+./bin/agent-cli gate               # static checks + workspace tests + every scene + motion budget
+./bin/agent-cli test -- some_name  # one pass, fake CLI, clean git config
+./bin/agent-cli scenes --png       # every scene, light and dark, from one `loom --scene-batch`
+./bin/agent-cli tla                # model-check the hub protocol (needs Java)
+```
+
+Output is `key=value` lines (`--json` for one object); a failure prints `why=` and `fix=`.
+`loom --scene-batch jobs.json` renders a list of `(scene, size, theme, scale, tree, snap)` jobs
+from one process start. `crates/loom-app/tests/motion_budget.rs` counts view builds, allocations
+and animation frames for key transitions against `motion_budget.json`; `motion_rules.rs` checks
+that keyboard actions call `tx.instant()`. Moving Rune: [docs/rune-ingestion.md](docs/rune-ingestion.md).
+The hub protocol's TLA+ model: [.claude/skills/verify-hub-protocol](.claude/skills/verify-hub-protocol/SKILL.md).
 
 ## Verify
 

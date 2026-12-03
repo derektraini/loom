@@ -1,0 +1,32 @@
+{
+  "leave-settings-key": {
+    "view_builds": 2,
+    "allocs": 19844,
+    "max_frame_allocs": 19843,
+    "anim_frames": 0
+  },
+  "open-settings-key": {
+    "view_builds": 1,
+    "allocs": 9848,
+    "max_frame_allocs": 9847,
+    "anim_frames": 0
+  },
+  "open-thread": {
+    "view_builds": 1,
+    "allocs": 7447,
+    "max_frame_allocs": 7441,
+    "anim_frames": 0
+  },
+  "stream-delta": {
+    "view_builds": 10,
+    "allocs": 14444,
+    "max_frame_allocs": 14400,
+    "anim_frames": 0
+  },
+  "toggle-rail-key": {
+    "view_builds": 1,
+    "allocs": 2016,
+    "max_frame_allocs": 2015,
+    "anim_frames": 0
+  }
+}
