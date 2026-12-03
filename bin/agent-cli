@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""One entry point for agents (and people) working on Loom. Stdlib only.
+
+    ./bin/agent-cli status            branch, dirty files, ahead/behind, Rune pin, toolchain
+    ./bin/agent-cli build [--release] cargo build of the workspace
+    ./bin/agent-cli test [CRATE] [-- FILTER...]
+                                      one pass of the tests with the fake CLI and a clean git
+                                      config (GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
+    ./bin/agent-cli lint              every static check in scripts/check_*.py
+    ./bin/agent-cli scenes [--png] [--scene NAME...]
+                                      every fixture scene, light and dark, through one
+                                      `loom --scene-batch` process (trees; PNGs with --png)
+    ./bin/agent-cli motion            motion_rules + motion_budget (deterministic counters)
+    ./bin/agent-cli tla               model-check the hub protocol: each known finding, then
+                                      all fixes on (.claude/skills/verify-hub-protocol)
+    ./bin/agent-cli gate              lint + test + scenes + motion: the fast pre-PR check
+    ./bin/agent-cli dev start|stop|status
+                                      the side-by-side Loom Dev app (scripts/dev.sh, macOS)
+    ./bin/agent-cli pr-check          gate, then a clean tree and a pushed branch
+
+Output is terse `key=value` lines (`--json` for one JSON object). A failed check prints
+`why=` (what failed) and `fix=` (the next step) and the command exits non-zero.
+"""
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CLEAN_GIT = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+OUT = {}
+JSON = "--json" in sys.argv
+if JSON:
+    sys.argv.remove("--json")
+
+
+def emit(key, value):
+    OUT[key] = value
+    if not JSON:
+        print(f"{key}={value}")
+
+
+def fail(why, fix, code=1):
+    emit("why", why)
+    emit("fix", fix)
+    finish(code)
+
+
+def finish(code=0):
+    if JSON:
+        print(json.dumps(OUT))
+    sys.exit(code)
+
+
+def target_dir() -> Path:
+    if os.environ.get("CARGO_TARGET_DIR"):
+        return Path(os.environ["CARGO_TARGET_DIR"])
+    own = ROOT / ".loom-target"
+    if own.exists():
+        return Path(own.read_text().strip())
+    return ROOT / "target"
+
+
+def env(extra=None):
+    e = dict(os.environ)
+    e.setdefault("CARGO_TARGET_DIR", str(target_dir()))
+    e.update(CLEAN_GIT)
+    e.update(extra or {})
+    return e
+
+
+def sh(cmd, capture=True, extra=None, cwd=ROOT):
+    t0 = time.monotonic()
+    r = subprocess.run(cmd, cwd=cwd, env=env(extra), text=True, capture_output=capture)
+    return r, time.monotonic() - t0
+
+
+def tail(r, n=25):
+    text = (r.stdout or "") + (r.stderr or "")
+    return "\n".join(text.strip().splitlines()[-n:])
+
+
+# ---- commands -------------------------------------------------------------------------------
+
+
+def status(_):
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+    emit("branch", git("rev-parse", "--abbrev-ref", "HEAD"))
+    emit("head", git("rev-parse", "--short", "HEAD"))
+    dirty = [l for l in git("status", "--porcelain").splitlines() if l]
+    emit("dirty", len(dirty))
+    counts = git("rev-list", "--left-right", "--count", "origin/main...HEAD")
+    if counts:
+        behind, ahead = counts.split()
+        emit("behind_main", behind)
+        emit("ahead_main", ahead)
+    import tomllib
+
+    pin = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["dependencies"]["rune"]["rev"]
+    emit("rune", pin[:12])
+    emit("cargo", shutil.which("cargo") or "missing")
+    emit("target", target_dir())
+    emit("os", platform.system())
+    finish()
+
+
+def build(args):
+    cmd = ["cargo", "build", "--workspace", "--locked"] + (["--release"] if "--release" in args else [])
+    r, secs = sh(cmd)
+    emit("build", "ok" if r.returncode == 0 else "failed")
+    emit("secs", round(secs, 1))
+    if r.returncode:
+        print(tail(r))
+        fail("cargo build failed", "read the errors above; run `cargo build -p <crate>` to narrow it")
+    finish()
+
+
+def run_tests(args, quiet=False):
+    filt = args[args.index("--") + 1:] if "--" in args else []
+    crates = [a for a in (args[: args.index("--")] if "--" in args else args) if not a.startswith("-")]
+    cmd = ["cargo", "test", "--locked"] + ([f"-p={c}" for c in crates] if crates else ["--workspace"]) + (["--", *filt] if filt else [])
+    r, secs = sh(cmd)
+    passed = failed = 0
+    failures = []
+    for line in (r.stdout + r.stderr).splitlines():
+        if line.startswith("test result:"):
+            parts = line.replace(";", "").split()
+            passed += int(parts[parts.index("passed") - 1])
+            failed += int(parts[parts.index("failed") - 1])
+        elif line.startswith("test ") and line.endswith("FAILED"):
+            failures.append(line[5:-8].strip())
+    emit("tests", "ok" if r.returncode == 0 else "failed")
+    emit("passed", passed)
+    emit("failed", failed)
+    emit("secs", round(secs, 1))
+    if r.returncode:
+        for f in failures[:20]:
+            emit("failing", f)
+        if not failures:
+            print(tail(r))
+        rerun = " ".join(failures[:3]) or "<name>"
+        return False, f"rerun only what failed: ./bin/agent-cli test -- {rerun}"
+    return True, ""
+
+
+def test(args):
+    ok, fix = run_tests(args)
+    if not ok:
+        fail("tests failed", fix)
+    finish()
+
+
+def checks():
+    return sorted(p for p in (ROOT / "scripts").glob("check_*.py") if p.name != "check_visual.py")
+
+
+def run_lints():
+    bad = []
+    for p in checks():
+        r, _ = sh([sys.executable, str(p)])
+        ok = r.returncode == 0
+        emit(f"lint.{p.stem.removeprefix('check_')}", "ok" if ok else "failed")
+        if not ok:
+            bad.append((p.name, tail(r, 8)))
+    for name, out in bad:
+        print(f"--- {name}\n{out}")
+    return not bad
+
+
+def lint(_):
+    if not run_lints():
+        fail("a static check failed", "each failing script prints its own why=/fix= above")
+    finish()
+
+
+def scene_names():
+    r, _ = sh(["cargo", "run", "-q", "--locked", "-p", "loom-app", "--bin", "loom", "--", "--list-scenes"])
+    if r.returncode:
+        print(tail(r))
+        fail("could not list scenes", "build loom-app first: ./bin/agent-cli build")
+    return r.stdout.split()
+
+
+def run_scenes(args):
+    png = "--png" in args
+    only = [args[i + 1] for i, a in enumerate(args) if a == "--scene" and i + 1 < len(args)]
+    names = only or scene_names()
+    out = ROOT / ".scratch" / "scenes"
+    out.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for s in names:
+        for theme in ("light", "dark"):
+            j = {"scene": s, "theme": theme, "tree": str(out / f"{s}-{theme}.json")}
+            if png:
+                j["snap"] = str(out / f"{s}-{theme}.png")
+            jobs.append(j)
+    (out / "jobs.json").write_text(json.dumps(jobs))
+    loom = target_dir() / "debug" / "loom"
+    r, secs = sh([str(loom), "--scene-batch", str(out / "jobs.json")])
+    bad = [l for l in r.stdout.splitlines() if " error=" in l]
+    emit("scenes", "ok" if r.returncode == 0 else "failed")
+    emit("renders", len(jobs))
+    emit("secs", round(secs, 1))
+    emit("out", out)
+    for b in bad[:20]:
+        emit("broken", b)
+    if r.returncode and not bad:
+        print(tail(r))
+    return r.returncode == 0
+
+
+def scenes(args):
+    if not run_scenes(args):
+        fail("a scene did not render", "run it alone: loom --scene NAME --snap /tmp/x.png")
+    finish()
+
+
+def run_motion():
+    ok = True
+    for t in ("motion_rules", "motion_budget"):
+        r, _ = sh(["cargo", "test", "--locked", "-p", "loom-app", "--test", t])
+        emit(f"motion.{t}", "ok" if r.returncode == 0 else "failed")
+        if r.returncode:
+            print(tail(r, 15))
+            ok = False
+    return ok
+
+
+def motion(_):
+    if not run_motion():
+        fail("a motion check failed", "see the test output above; LOOM_BUDGET_WRITE=1 re-records a deliberate budget change")
+    finish()
+
+
+def tla(_):
+    script = ROOT / ".claude" / "skills" / "verify-hub-protocol" / "spec" / "check.sh"
+    if not shutil.which("java"):
+        fail("TLC needs Java 11+", "install a JDK (brew install openjdk) and run again")
+    r, secs = sh([str(script), "--isolate"])
+    for line in r.stdout.splitlines():
+        kv = dict(p.split("=", 1) for p in line.split(" ") if "=" in p)
+        if "finding" in kv:
+            emit(f"tla.{kv['finding']}", kv.get("breaks", "?"))
+        elif "all_fixed" in kv:
+            emit("tla.all_fixed", kv["all_fixed"])
+    emit("secs", round(secs, 1))
+    if r.returncode:
+        print(tail(r))
+        fail("the hub protocol model changed behaviour", "read .claude/skills/verify-hub-protocol/SKILL.md")
+    finish()
+
+
+def gate(args):
+    t0 = time.monotonic()
+    steps = [("lint", run_lints), ("tests", lambda: run_tests([])[0]), ("scenes", lambda: run_scenes([])), ("motion", run_motion)]
+    failed = []
+    for name, f in steps:
+        if not f():
+            failed.append(name)
+    emit("gate", "ok" if not failed else "failed")
+    emit("gate_secs", round(time.monotonic() - t0, 1))
+    if failed:
+        fail(f"gate failed at {', '.join(failed)}", f"./bin/agent-cli {failed[0] if failed[0] != 'tests' else 'test'} for the details")
+    finish()
+
+
+def dev(args):
+    if platform.system() != "Darwin":
+        fail("Loom Dev is a macOS app bundle", "run it on the Mac: ./bin/agent-cli dev start")
+    sub = args[0] if args else "status"
+    r = subprocess.run([str(ROOT / "scripts" / "dev.sh"), sub], cwd=ROOT)
+    emit("dev", sub if r.returncode == 0 else "failed")
+    finish(r.returncode)
+
+
+def pr_check(args):
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if git("status", "--porcelain"):
+        fail("the working tree has uncommitted changes", "commit or stash them first")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if branch in ("main", "HEAD"):
+        fail(f"on {branch}", "create a branch for the change")
+    upstream = git("rev-parse", "--abbrev-ref", "@{u}")
+    if not upstream or git("rev-list", "--count", "@{u}..HEAD") != "0":
+        fail("the branch is not pushed", f"git push -u origin {branch}")
+    gate(args)
+
+
+COMMANDS = {"tla": tla, "status": status, "build": build, "test": test, "lint": lint, "scenes": scenes, "motion": motion, "gate": gate, "dev": dev, "pr-check": pr_check}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        sys.exit(0)
+    cmd = sys.argv[1]
+    if cmd not in COMMANDS:
+        fail(f"unknown command {cmd}", f"one of: {', '.join(COMMANDS)}", 2)
+    COMMANDS[cmd](sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()

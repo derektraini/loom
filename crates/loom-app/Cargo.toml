@@ -31,3 +31,5 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 loom-fakeagent = { path = "../loom-fakeagent" }
+# Per-thread CPU time in the motion budget (`CLOCK_THREAD_CPUTIME_ID`).
+libc = { workspace = true }

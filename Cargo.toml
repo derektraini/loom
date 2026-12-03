@@ -9,9 +9,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf", features = ["markdown"] }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a", features = ["markdown"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -23,17 +23,28 @@ loom-engine = { path = "crates/loom-engine" }
 
 # Rune requires its patched forks at the same URL and rev (a dependency's [patch] is not inherited).
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7f12372ecb722e27dd97efaca56a1fc1698bc4bf" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
 
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# Optimized enough to time UI frames honestly, quick enough to build often:
+# `cargo test --profile bench-ui -p loom-app --test motion_budget`.
+[profile.bench-ui]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+debug-assertions = false
+incremental = true

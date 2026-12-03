@@ -275,6 +275,7 @@ pub fn view(s: &UiState, k: &Kit, tid: &str, layer: &mut Vec<El>) -> El {
                 // Cmd+Enter interrupts and sends; Option+Enter queues.
                 .on_key(|s: &mut UiState, ev: &rune::KeyEvent, tx: &mut Tx| match crate::compose::send_mode(ev) {
                     Some(mode) => {
+                        tx.instant();
                         s.submit_thread(mode);
                         true
                     }

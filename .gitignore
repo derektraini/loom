@@ -6,3 +6,8 @@
 
 # Build evidence (screenshots, scene dumps) stays local; scorecards are in docs/history/REPORT-phases-1-4.md
 evidence/
+
+# Nested worktrees and scratch output (scene renders, Rune ingestion, TLC states)
+.worktrees/
+.scratch/
+__pycache__/

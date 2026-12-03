@@ -1,0 +1,92 @@
+# Offline snapshot of upstream Rune's [patch.crates-io], written by scripts/ingest_rune.py bump.
+# Cargo does not inherit a git dependency's patches, so Loom repeats them in Cargo.toml;
+# scripts/check_rune_pins.py checks that both name the same crates at the same rev.
+# rune-rev: 75cb4df281b5a16d7f306a98e3a4e2721ff2d36a
+
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+# naga as published plus `vendor/naga.patch`: `back::pipeline_constants::process_function` remaps
+# `Statement::Emit` ranges from the per-expression index spans newly appended to
+# `function.expressions` rather than `Range::new_from_bounds(new_pos[first], new_pos[last])`, so
+# constant-folding an expression (such as indexing a `let`-bound constant vector or composite) to an
+# earlier handle neither stretches an `Emit` backwards over earlier emits
+# (`ExpressionAlreadyInScope`) nor inverts it (`NotInScope`; gfx-rs/wgpu#7793). Re-made by
+# `scripts/vendor-naga.sh <version>` when wgpu/naga is bumped; apps that build Rune patch it too.
+naga = { path = "vendor/naga" }
+# winit as published plus `vendor/winit.patch`: on Windows a new window isn't added again to the
+# taskbar it's already on (that took CoInitializeEx and a TaskbarList COM object, about 7,800 µs
+# and nine shell DLLs, before every window's first frame), a window given a position is made there, so it is
+# born at that display's scale instead of crossing to it and being resized, and Windows system DLLs
+# (`uxtheme.dll`, `user32.dll`, `shcore.dll`, `ntdll.dll`) load via `LoadLibraryExA` with
+# `LOAD_LIBRARY_SEARCH_SYSTEM32`; and
+# `WindowExtWayland::content_corner_radius` tells an app the radius its content leaves its bottom
+# corners to while a client-side frame rounds the window (see `vendor/sctk-adwaita`); and on a Wayland
+# compositor without the decoration protocol the client-side frame's two system reads start with
+# the event loop (`sctk_adwaita::read_system_config_early`). Re-made by
+# `scripts/vendor-winit.sh <version>` when winit is bumped; apps that build Rune patch it too.
+winit = { path = "vendor/winit" }
+# sctk-adwaita as published plus `vendor/sctk-adwaita.patch`: the visible one-point border a
+# Wayland client-side frame draws follows the window's rounded bottom corners, as the headerbar it
+# draws above them rounds the top two, instead of drawing a square L over the shadow's rounded
+# cut-out; and `AdwaitaFrame::content_corner_radius` says what radius the content's own bottom
+# corners take, for the app to clear outside (`window/surface/corners.rs`); and
+# `read_system_config_early` starts the first frame's system reads (colour scheme and button
+# layout via `dbus-send`, plus the `ab_glyph` titlebar font via `gsettings` and `fc-match` when
+# enabled) on threads of their own instead of in the window's first configure. Re-made by
+# `scripts/vendor-sctk-adwaita.sh <version>` when sctk-adwaita is bumped; apps that build Rune
+# patch it too.
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
+# parley_engine as published plus `vendor/parley_engine.patch`: UAX #9 rule L1 for a paragraph's
+# trailing whitespace and isolates (BidiTest.txt 770,241 of 770,241; 644,283 without it), and
+# shaping that stops redoing work from the same inputs: an analyzer keeps the ICU segmenters it
+# made, and a run's or a style's font metrics are made once per font instance and size (14% off
+# a text's shaping, layouts identical). Re-made by `scripts/vendor-parley-engine.sh <version>` when parley is bumped; apps that build
+# Rune patch it too.
+parley_engine = { path = "vendor/parley_engine" }
+# accesskit_windows as published plus `vendor/accesskit_windows.patch`: headings and landmarks reach
+# UI Automation (HeadingLevel, LandmarkType, LocalizedLandmarkType), which Narrator's and NVDA's
+# heading and landmark navigation read; a field past Rune's 64 KiB text-run limit keeps its text
+# pattern, its lines answered from its value when a reader asks (`src/long_text.rs`); item roles
+# read their own `size_of_set` before falling back to `size_of_set_from_container`, so levelled
+# items in a flat tree report their own level's set size without leaking container sizes onto
+# containers; `State::Placeholder` caches its `unspecified_root` COM provider in `Context`, and
+# `Adapter::drop` detaches the HWND (`UiaReturnRawElementProvider(hwnd, 0, 0, None)`) and
+# disconnects all cached UIA COM providers on window teardown; and table cells and tables have
+# UIA's GridItem and Grid patterns (a merged cell's span). Re-made by
+# `scripts/vendor-accesskit-windows.sh <version>` when AccessKit is bumped; apps that build Rune
+# patch it too.
+accesskit_windows = { path = "vendor/accesskit_windows" }
+# accesskit_atspi_common as published plus `vendor/accesskit_atspi_common.patch`: item roles read
+# their own `size_of_set` before falling back to `size_of_set_from_container`, so levelled items in
+# a flat tree report their own level's `setsize` to AT-SPI without leaking container sizes onto
+# containers; `aria_current` maps to the AT-SPI2 `current` object attribute (W3C Core-AAM 1.2);
+# and custom accessibility actions (`Action::CustomAction`) are exposed on AT-SPI's `Action`
+# interface; and a table cell with its row and column has the TableCell interface's place, span
+# and table (`accesskit_unix` serves it). Re-made by `scripts/vendor-accesskit-atspi-common.sh <version>` when AccessKit is
+# bumped; apps that build Rune patch it too.
+accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
+# accesskit_unix as published plus `vendor/accesskit_unix.patch`: a table cell with its row and column
+# reaches AT-SPI as a TableCell (its place, span and table), which Orca reads with a merged cell; the
+# published adapter registers none. Re-made by `scripts/vendor-accesskit-unix.sh <version>` when
+# AccessKit is bumped; apps that build Rune patch it with accesskit_atspi_common (that one lists the
+# TableCell interface this one serves: without it, Linux readers are told of an interface nobody answers).
+accesskit_unix = { path = "vendor/accesskit_unix" }
+# accesskit_macos as published plus `vendor/accesskit_macos.patch`: headings reach NSAccessibility as
+# AppKit's `AXHeading` with their level as the value (the published role, `Heading`, is none VoiceOver
+# knows), so VoiceOver's rotor and VO-Command-H find them and say their level; scroll views reach
+# NSAccessibility as AppKit's `AXScrollArea` (`NSAccessibilityScrollAreaRole`, matching WebKit and
+# Chromium) instead of `AXUnknown`; `aria_current` reaches VoiceOver as WebKit/Chromium's
+# `AXARIACurrent` attribute; custom accessibility actions reach VoiceOver's Actions rotor as
+# `NSAccessibilityCustomAction` via `accessibilityCustomActions`; and the accessibility
+# children, focused element and hit test leave the adapter alone off the main thread, which AppKit
+# calls them on while the process queries itself, so they answer from the superclass instead of
+# racing or panicking on the main thread's borrow; on the main thread those three methods also
+# include native AppKit subviews (merging `[super accessibilityChildren]`, delegating
+# `accessibilityHitTest:` to visible native subviews before AccessKit, and forwarding
+# `accessibilityFocusedUIElement` to a focused descendant native `NSView`) so embedded native
+# views such as `WKWebView` remain reachable by VoiceOver; and a field past Rune's 64 KiB text-run
+# limit keeps its line, string and selection ranges, answered from its value when a reader asks;
+# and a table cell's rows and columns reach AppKit (`AXRowIndexRange`, `AXColumnIndexRange`) for
+# a merged cell. Re-made by
+# `scripts/vendor-accesskit-macos.sh <version>` when AccessKit is bumped; apps that build Rune patch it too.
+accesskit_macos = { path = "vendor/accesskit_macos" }

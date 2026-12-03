@@ -10,6 +10,7 @@ pub mod icons;
 pub mod notify;
 pub mod prose;
 pub mod rail;
+pub mod scene_batch;
 pub mod scenes;
 pub mod state;
 pub mod strip;
@@ -21,6 +22,16 @@ use rune::{App, AppSpec, Chrome, KeyEvent, Tx};
 use state::{Screen, UiState};
 
 pub const TITLE: &str = "Loom";
+
+/// The window title: `LOOM_TITLE` when set (`scripts/dev.sh` runs "Loom Dev" beside the installed
+/// app, so the two windows are told apart), else "Loom".
+pub fn title() -> &'static str {
+    static T: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    T.get_or_init(|| match std::env::var("LOOM_TITLE") {
+        Ok(t) if !t.trim().is_empty() => Box::leak(t.trim().to_owned().into_boxed_str()),
+        _ => TITLE,
+    })
+}
 pub const SIZE: (f32, f32) = (1280.0, 800.0);
 
 fn init() -> UiState {
@@ -82,7 +93,7 @@ fn on_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The app's spec: what `loom`, the headless CLI and `headless_runtime` tests all run.
 pub fn spec() -> AppSpec<UiState> {
-    AppSpec { min_size: Some((900.0, 560.0)), scenes: scenes::SCENES, setup: Some(bridge::setup), poll: Some(bridge::poll), on_key: Some(on_key), ..AppSpec::new(TITLE, SIZE, init, view::view) }
+    AppSpec { min_size: Some((900.0, 560.0)), scenes: scenes::SCENES, setup: Some(bridge::setup), poll: Some(bridge::poll), on_key: Some(on_key), ..AppSpec::new(title(), SIZE, init, view::view) }
 }
 
 pub fn chrome() -> Chrome {
@@ -94,6 +105,10 @@ pub fn app() -> App<UiState> {
 }
 
 pub fn run() {
+    // `loom --scene-batch JOBS.json`: render many scenes from one process start, then exit.
+    if let Some(jobs) = scene_batch::arg() {
+        std::process::exit(scene_batch::run(&jobs));
+    }
     // `loom --loom-notify-check`: say whether desktop notifications can be posted from this
     // launch (only a bundled .app can) and exit. Used by the bundle check in scripts/verify.py.
     if std::env::args().any(|a| a == "--loom-notify-check") {
