@@ -562,10 +562,10 @@ impl Pi {
 
     /// The work of one rule, inside a run that is already open.
     fn body(&mut self, rule: &Value) -> Flow {
-        if let Some(ms) = rule["delay_ms"].as_u64()
-            && !self.pump(Duration::from_millis(ms), true) {
-                return Flow::Abort;
-            }
+        let delayed = rule["delay_ms"].as_u64().is_none_or(|ms| self.pump(Duration::from_millis(ms), true));
+        if !delayed || !rule["wait_for"].as_str().is_none_or(|path| self.pump_until(path)) {
+            return Flow::Abort;
+        }
         if rule["hang"].as_bool().unwrap_or(false) {
             // `ignore_abort`: hung inside a tool call, so an abort is acknowledged but never
             // ends the turn. Only a signal ends this process.
@@ -641,6 +641,16 @@ impl Pi {
                 return Err(Flow::Abort);
             }
         }
+    }
+
+    /// Wait until `path` exists. Returns false once an abort arrived.
+    fn pump_until(&mut self, path: &str) -> bool {
+        while !Path::new(path).exists() {
+            if !self.pump(Duration::from_millis(10), true) {
+                return false;
+            }
+        }
+        true
     }
 
     fn step_text(&mut self, text: &str, step: &Value) -> Flow {
@@ -800,7 +810,7 @@ impl Pi {
             self.say("", "error", Some(msg));
             return Flow::End;
         } else if let Some(path) = step["wait_for"].as_str() {
-            while !Path::new(path).exists() { if !self.pump(Duration::from_millis(10), true) { return Flow::Abort; } }
+            return if self.pump_until(path) { Flow::Next } else { Flow::Abort };
         } else if let Some(rl) = step.get("rate_limit") {
             return self.step_rate_limit(rl);
         } else if let Some(code) = step["exit"].as_i64() {
@@ -815,6 +825,11 @@ impl Pi {
         if let Some(ms) = step["run_ms"].as_u64()
             && !self.pump(Duration::from_millis(ms), true) {
                 Self::emit_tool_end(id, name, "Aborted.", true, ms);
+                return Flow::Abort;
+            }
+        if let Some(path) = step["run_until"].as_str()
+            && !self.pump_until(path) {
+                Self::emit_tool_end(id, name, "Aborted.", true, 1);
                 return Flow::Abort;
             }
         let is_error = step["is_error"].as_bool().unwrap_or(false);
