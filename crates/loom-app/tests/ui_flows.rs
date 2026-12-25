@@ -987,7 +987,7 @@ fn generative_ui_in_a_thread_answers_the_thread_and_waits_while_streaming() {
         coord("check the fix", "Started **Check**.", json!([{"type": "start_thread", "title": "Check", "prompt": "check the fix job", "repo": null, "kind": "research"}])),
         quiet_reports(),
         {"when": {"role": "thread", "contains": "Approve the fix now"}, "script": [{"report": {"status": "done", "summary": "Approved and wrapped up"}}]},
-        {"when": {"role": "thread", "contains": "check the fix job"}, "script": [{"text": reply, "delay_ms": 400}, {"report": {"status": "done", "summary": "Checked the fix"}}]},
+        {"when": {"role": "thread", "contains": "check the fix job"}, "script": [{"text": reply, "delay_ms": 2000}, {"report": {"status": "done", "summary": "Checked the fix"}}]},
     ]);
     let f = Fake::new("genui-thread", rules);
     let mut rt = f.boot();
