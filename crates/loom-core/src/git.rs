@@ -1030,14 +1030,8 @@ pub fn patch_id_of_diff(diff: &str) -> Option<String> {
     if diff.trim().is_empty() {
         return None;
     }
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.args(["patch-id", "--verbatim"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = loom_engine::proc::spawn_locked(&mut cmd).ok()?;
+    let mut cmd = git_cmd(Path::new("."), &["patch-id", "--verbatim"]);
+    let mut child = loom_engine::proc::spawn_locked(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     {
         use std::io::Write;
         let mut stdin = child.stdin.take()?;
