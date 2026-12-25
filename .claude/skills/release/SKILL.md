@@ -51,17 +51,7 @@ Review the `photos` section of `scripts/release_checks.py preflight --version X.
 
 1. Fix every **broken image reference** (`photo_broken_ref`) and **missing dark/light pair** (`photo_missing_pair`).
 2. Remove or link any **unreferenced image** in `docs/images/` (`photo_unreferenced`).
-3. If `photos_potentially_stale` warns that UI views or theme files changed since `vPREV` after the last `docs/images/` commit, inspect the changed views and decide with the user whether to refresh screenshots. To regenerate them from fixture scenes (see `docs/README.md#images`):
-
-```sh
-./bin/agent-cli build -p loom-app
-for s in queue thread-open review-checks-done overview-plan terminal-split; do
-  ./bin/agent-cli scene "$s" --theme dark --out .scratch/s
-  ./bin/agent-cli scene "$s" --theme light --out .scratch/s
-  sips -Z 1600 ".scratch/s/$s-dark.png" --out "docs/images/$s-dark.png"
-  sips -Z 1600 ".scratch/s/$s-light.png" --out "docs/images/$s-light.png"
-done
-```
+3. If `photos_potentially_stale` warns that UI views or theme files changed since `vPREV` after the last `docs/images/` commit, inspect the changed views and decide with the user whether to refresh screenshots. To regenerate them from fixture scenes, run the build and the loop in `docs/README.md#images`.
 
 ---
 

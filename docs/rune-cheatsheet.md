@@ -1270,50 +1270,7 @@ DiffView::new(|s: &App| &s.diff, |s: &mut App| &mut s.diff).scroll_bar(true).bui
 
 ---
 
-## 13. Table and Tree / FileTree
-
-```rust
-TableState::new() -> TableState      // .key(key) ("table" default) .multi_select(on: bool); select(id), selected(), is_selected(id), sort(), set_sort(col, SortDir)
-Table::new(get: impl Fn(&S) -> &TableState + 'static, get_mut: impl Fn(&mut S) -> &mut TableState + 'static,
-           len: impl Fn(&S) -> usize + 'static, row_id: impl for<'a> Fn(&'a S, usize) -> Cow<'a, str> + 'static)
-.column(c: TableColumn) .cell(f: impl Fn(&S, usize, &str /*column id*/) -> Cell + 'static)
-.row(f: impl Fn(&S, usize, El) -> El + 'static) .zebra(on: bool) .style(s: TableStyle)
-.on_sort(f: impl Fn(&mut S, &str, SortDir, &mut Tx) + 'static) .on_select(f: impl Fn(&mut S, &str, &mut Tx) + 'static)
-.on_open(f: impl Fn(&mut S, &str, &mut Tx) + 'static)
-.build(self, s: &S, k: &Kit) -> El
-TableColumn::new(id, title).width(w: f32).flex(weight: f32).min(w).max(w).align(a: Align).sortable().resizable(on: bool)
-Cell::text(t: impl Into<String>) -> Cell   Cell::el(e: El) -> Cell   .mono() .muted() .color(c: Color)
-```
-
-```rust
-Table::new(|s: &App| &s.table, |s: &mut App| &mut s.table, |s: &App| s.rows.len(),
-           |s: &App, i| Cow::Borrowed(s.rows[i].id.as_str()))
-    .column(TableColumn::new("name", "Name"))
-    .column(TableColumn::new("size", "Size").width(80.0).align(rune::Align::End))   // Align::End variant UNVERIFIED (doc mentions Align::Start)
-    .cell(|s: &App, i, col| match col { "name" => Cell::text(s.rows[i].name.clone()), _ => Cell::text(s.rows[i].size.to_string()).mono().muted() })
-    .build(s, &k)
-```
-
-Tree:
-
-```rust
-TreeModel::<T>::new()  // .key(key) .multi_select(on); insert(&mut self, parent: Option<&str>, id, data: T) -> bool; insert_branch(..);
-                       // set_expanded(id, open), toggle(id), expand_to(id), selected(), is_selected(id), children(id: Option<&str>)
-Tree::new(get: impl for<'a> Fn(&'a S) -> &'a TreeModel<T> + 'static,
-          get_mut: impl for<'a> Fn(&'a mut S) -> &'a mut TreeModel<T> + 'static,
-          label: impl for<'a> Fn(&'a T) -> &'a str + 'static)
-.row(f: impl for<'a> Fn(&T, &TreeRow<'a>) -> TreeItem + 'static)
-.on_select(f: impl Fn(&mut S, &str, &mut Tx) + 'static) .on_open(f: impl Fn(&mut S, &str, &mut Tx) + 'static)
-.on_toggle(f: impl Fn(&mut S, &str, bool, &mut Tx) + 'static) .on_menu(f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static)
-.build(self, s: &S, k: &Kit) -> El
-FileTree::new().build<P: AsRef<str>, D>(self, files: impl IntoIterator<Item = (P, D)>) -> TreeModel<FileNode<D>>   // paths -> folder tree
-```
-
-`FileNode` fields and `rune_kit::file_icon` signature UNVERIFIED.
-
----
-
-## 14. rune-notify
+## 13. rune-notify
 
 ```rust
 pub fn available() -> bool                      // macOS: true only from a .app bundle with a bundle id
@@ -1347,25 +1304,12 @@ if rune_notify::available() && !rune_notify::app_focused() {
 
 ---
 
-## 15. Gotchas
+## 14. Gotchas
 
-- **Sibling keys must be unique.** Duplicates are renamed `key#dup1`, … with a one-time warning
-  (`El::key` doc). `rt.find(key)` then hits the first. `--tree` enables key warnings.
-- **`AppSpec` takes `fn` pointers**. Element handlers take `'static` closures. Clone ids/strings
-  into each closure. Never capture `&S` data or a row index `i` for virtual rows.
+- Clone ids/strings into each `'static` handler closure. Never capture `&S` data or a row index `i`
+  for virtual rows.
 - **Annotate `S`** in handler closures (`|s: &mut App, tx: &mut Tx|`). A wrong `S` type is a
   runtime downcast, not a compile error (handlers downcast `S`: `downcast::<S>(s)`).
-- **Scroll viewports need bounded height + `.min_h(0.0)`** on every column in between (§3).
-  `.grow()` in an auto-height column gives 0 pt.
-- **`virtual_rows` requires `.growth(GrowthSpec::default())` on the same element**, inside a
-  `.scroll(..)`, with no other children.
-- **Text does not wrap by default**: add `.wrap()` (and give it a width, e.g. `w_full()` in a
-  column or `grow(1.0).shrink()` in a row). `.truncate()` for one-line ellipsis.
-- **`text_input` needs `.on_edit(..)`** or typing goes nowhere. Kit `TextInput`/`TextArea` too.
-- **`El::on_key` is skipped while a text field has focus**. Use `on_key_preview`, the field's
-  `on_input_key`/kit `.on_key`, or `AppSpec::on_key` (step 9) for shortcuts in the composer.
-- **Kit controls: key the built El**, not the builder (`.build(&k).key("id")`). Disabled kit
-  controls attach no handlers.
 - **Overlays are controlled** and must be built every frame with `open(flag)` so they can animate
   out. They mount via `&mut layer` → `rune_kit::root(body, layer)`. Forgetting `root` = nothing shows.
 - **`poll` returns `true` only when visible state changed**. An idle window must draw nothing. A
@@ -1376,10 +1320,5 @@ if rune_notify::available() && !rune_notify::app_focused() {
 - Start slow work from **`App::on_ready`** (after first frame). Land early-arriving state with
   `tx.instant()` so startup does not animate.
 - Read sizes with `Cx::layout_size`/`layout_with`, not whole rects, so scrolling doesn't re-run the view.
-- `memo(id, version, ..)`: stale UI if `version` omits something the closure reads.
-- `Color` is linear sRGB. Build colours with `oklch(..)` / `Color::hex("#..")`, not raw `Color { r, g, b, a }` from sRGB bytes.
 - Headless/tooling flags are parsed by `run()`. Release builds need rune's `tooling` feature. Read
   your own flags from `rune::extra_args()`.
-- `Dialog::build` returns `()`. `Menu`/`Popover`/`Select`/`Tooltip::build` return the trigger El.
-- Conditional elements: `.children(Option<El>)`. Removing a keyed element plays its exit transition.
-- macOS-only hooks: `on_open_files`, `on_open_url`, `on_reopen`, `on_quit_request`, `standard_menus`.

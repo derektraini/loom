@@ -39,21 +39,9 @@ picker) to run a true one-shot release across all seven steps: docs, stale scree
 `CHANGELOG.md`, release notes, `scripts/release.sh`, local `/Applications/Loom.app` update, and
 post-release update-path validation (`scripts/release_checks.py`).
 
-Because agent sandboxes can block commit signing, DMG packaging (`hdiutil`/`codesign`), host-side
-`gh release create`, and `/Applications/Loom.app` swaps, `/release` splits cleanly into two phases:
-
-- **Phase A (Prep, in the worktree/branch):** Preflight, docs, screenshots, `CHANGELOG.md`,
-  version bump, release notes draft, `./bin/agent-cli gate`, and the prep PR.
-- **Phase B (Host publish, auto-driven via Rex pane):** Once the prep PR is merged to `origin/main`
-  (or when `/release` is invoked on an already-merged release), `/release` runs
-  `python3 scripts/release_checks.py publish-plan --version X.Y.Z --json` to resolve the main host
-  checkout, absolute worktree release-notes path, and exact commands, then
-  drives every host-only step automatically via a Rex pane (`pane_run` / `pane_wait` /
-  `pane_close`, or directly when already in a host/Rex shell): syncing `main`, dry-run, explicit
-  approval gate, signed tag (`needs_human` → `pane_wait` for Touch ID), `scripts/dist.sh --no-notarize`,
-  GitHub Release, local `/Applications/Loom.app` update
-  (handed off to a persistent Rex pane when running inside a Loom worker thread so the swap runs
-  the moment the turn ends), and `scripts/release_checks.py postflight`.
+Agent sandboxes can block commit signing, disk image packaging, `gh release create` and the
+`/Applications/Loom.app` swap. So the skill prepares the release in a branch, then runs those steps
+on the host.
 
 A release is a version bump on its own branch, a tag on the merge commit, and a GitHub Release
 with the disk image. When running manually outside `/release`, run the signing, packaging, and

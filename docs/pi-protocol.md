@@ -22,7 +22,8 @@ These are the facts about the `pi` CLI (pi-coding-agent 1.7.0) that shape Loom's
   itself.
 - Usage arrives per assistant message (`message_end.message.usage`, with `cost.total` for that
   message), not per turn. The adapter adds up a turn's messages. It reports a cumulative cost
-  that starts from `get_session_stats.cost` when the session starts.
+  that starts from `get_session_stats.cost` when the session starts. The same reply has `tokens` (`input`,
+  `output`, `cacheRead`, `cacheWrite`, `total`) and `contextUsage` (`tokens`, `contextWindow`, `percent`).
 
 ## Loom's extensions
 
@@ -69,8 +70,7 @@ thinking (`pi-1.7.0-json-coordinator-{neon,opus}.capture.txt`) show:
 
 ## Other captures
 
-`fixtures/pi/` also has `pi-1.7.0-rpc-turn1.capture.txt` (a first RPC turn),
-`pi-1.7.0-rpc-set-model.capture.txt` (a model switch in a live session), and
+`fixtures/pi/` also has `pi-1.7.0-rpc-set-model.capture.txt` (a model switch in a live session), and
 `pi-1.7.0-rpc-steer.capture.txt` (a message sent while a turn runs).
 
 ## History
