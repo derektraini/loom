@@ -7,6 +7,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
+- **Review opens faster with many new files:** Loom reads all untracked files with one `git diff`, not one for each file. Review no longer stops at 200 new files, and it shows new files with accents or quotes in their names. It loads up to 2,000 new files and 64 MB. If there are more, a last entry says how many are not shown and names the first 50.
 
 ## 0.14.0 (2026-12-24)
 
