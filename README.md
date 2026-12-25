@@ -6,7 +6,7 @@
 
 **A local macOS desktop workspace for coordinating parallel `pi` coding-agent threads in isolated git worktrees.**
 
-`macOS 13+ (Apple silicon)` · `Rust + Rune` · `v0.14.0` · `Powered by pi`
+`macOS 13+ (Apple silicon)` · `Rust + Rune` · `v0.14.1` · `Powered by pi`
 
 [Install](#install) · [Highlights](#highlights) · [How it works](#how-it-works) · [Safety and merges](#safety-and-merges) · [CLI](#command-line-tools) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
 
@@ -52,11 +52,11 @@ loomctl update
 <details>
 <summary><strong>Install from a release DMG instead</strong></summary>
 
-1. Download `Loom-0.14.0.dmg` and `Loom-0.14.0.dmg.sha256` from [GitHub Releases](https://github.com/derektraini/loom/releases).
+1. Download `Loom-0.14.1.dmg` and `Loom-0.14.1.dmg.sha256` from [GitHub Releases](https://github.com/derektraini/loom/releases).
 2. Check the checksum:
 
 ```bash
-shasum -a 256 -c Loom-0.14.0.dmg.sha256
+shasum -a 256 -c Loom-0.14.1.dmg.sha256
 ```
 
 3. Open the disk image and drag **Loom** to **Applications**.

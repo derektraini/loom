@@ -22,7 +22,7 @@ bash <(gh api repos/derektraini/loom/contents/scripts/install.sh -H "Accept: app
 To install a specific release, pass the version or tag:
 
 ```bash
-bash <(gh api repos/derektraini/loom/contents/scripts/install.sh -H "Accept: application/vnd.github.raw") v0.14.0
+bash <(gh api repos/derektraini/loom/contents/scripts/install.sh -H "Accept: application/vnd.github.raw") v0.14.1
 ```
 
 The script checks for Apple silicon and installs `pi-coding-agent` via Homebrew if `pi` is missing.
@@ -41,7 +41,7 @@ loomctl update
 ```
 
 Pass `--check` to see whether a newer release is available without downloading. Pass a version or
-tag (for example `loomctl update v0.14.0`) to install a specific release. `loomctl update`
+tag (for example `loomctl update v0.14.1`) to install a specific release. `loomctl update`
 downloads the release DMG with a live progress bar and checks its SHA-256 checksum before touching
 `/Applications/Loom.app`. It then swaps the app bundle and relaunches Loom if it was running.
 
@@ -88,7 +88,7 @@ Check `pi --list-models` in Terminal first so you know pi works and is signed in
 
 1. Download `Loom-<version>.dmg` and `Loom-<version>.dmg.sha256` from the latest release into
    `~/Downloads`. Check the image against the checksum. Replace `VERSION` with the release's
-   version, for example `0.14.0`:
+   version, for example `0.14.1`:
 
    ```bash
    cd ~/Downloads && shasum -a 256 -c Loom-VERSION.dmg.sha256
