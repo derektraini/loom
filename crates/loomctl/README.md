@@ -28,7 +28,7 @@ The newest smoke checks are these:
 - `r27`, `r28` and `r30`: the Pi-only gate: the tool gate in `acceptEdits` (`r27`), a question card (`r28`), and an outbox deliverable (`r30`).
 - `r31`: real-model thread-to-thread `loom-report` `messages` delivery between two live `pi` threads. Checks that Hub delivery wakes the receiver for turn 2 and it acts on the payload.
 - `r32`: opt-in multi-turn soak check (`LOOM_SOAK_TURNS`, default 4) driving one `pi` code thread across consecutive turns, checking session continuity, incremental commits, checkpoints, usage, and final-turn recall.
-- `r26`: a real coordinator gets eight generative UI requests (`status`, `choice`, `budget`, `confirm`, `trend`, `endpoints`, `deploy`, `prosaic`), each in a fresh home. The prompts never name a component. Expected components, `@Sum`, restraint, and `confirm:` rules stay in `cmd/smoke_openui.rs`, hidden from the model. A block that does not parse or a delete button without `confirm:` is a FAIL. No view at all is BLOCKED. The rest is a score, to compare a change to `openui::prompt_section()` before and after. The idea comes from the vibe tests of `meta/astryx`.
+- `r26`: a real coordinator gets the generative UI requests in `BATTERY` (`cmd/smoke_openui.rs`), each in a fresh home. The prompts never name a component. Expected components, `@Sum`, restraint, and `confirm:` rules stay in `cmd/smoke_openui.rs`, hidden from the model. A block that does not parse or a delete button without `confirm:` is a FAIL. No view at all is BLOCKED. The rest is a score, to compare a change to `openui::prompt_section()` before and after. The idea comes from the vibe tests of `meta/astryx`.
 
 ## Testing
 

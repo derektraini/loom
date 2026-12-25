@@ -98,28 +98,25 @@ pub fn score(case: &Case, reply: &str) -> Score {
     }
     // (does it ask to confirm, does it say it deletes)
     let mut buttons: Vec<(bool, bool)> = Vec::new();
+    let judge = |confirm: &Option<String>, label: &str, message: &str| {
+        let said = format!("{label} {message}").to_lowercase();
+        (confirm.is_some(), said.contains("delet") || said.contains("remov"))
+    };
     for b in &blocks {
         match openui::parse(b, false) {
             Ok(doc) => {
                 for n in doc.nodes() {
                     s.components.push(n.name());
                     if let Node::Button { label, action, confirm, .. } = n {
-                        let said = match action {
-                            openui::Action::ToAssistant(m) | openui::Action::OpenUrl(m) | openui::Action::Copy(m) => format!("{label} {m}").to_lowercase(),
-                        };
-                        buttons.push((confirm.is_some(), said.contains("delet") || said.contains("remov")));
+                        let (openui::Action::ToAssistant(m) | openui::Action::OpenUrl(m) | openui::Action::Copy(m)) = action;
+                        buttons.push(judge(confirm, label, m));
                     } else if let Node::Choice { options, .. } = n {
-                        for opt in options {
-                            let said = format!("{} {}", opt.label, opt.message).to_lowercase();
-                            buttons.push((opt.confirm.is_some(), said.contains("delet") || said.contains("remov")));
-                        }
+                        buttons.extend(options.iter().map(|o| judge(&o.confirm, &o.label, &o.message)));
                     } else if let Node::Submit { label, message, confirm, .. } = n {
-                        let said = format!("{label} {}", message.as_deref().unwrap_or("")).to_lowercase();
-                        buttons.push((confirm.is_some(), said.contains("delet") || said.contains("remov")));
+                        buttons.push(judge(confirm, label, message.as_deref().unwrap_or("")));
                     } else if let Node::Form { submit_label: Some(label), message, confirm, .. } = n {
                         s.components.push("Submit");
-                        let said = format!("{label} {}", message.as_deref().unwrap_or("")).to_lowercase();
-                        buttons.push((confirm.is_some(), said.contains("delet") || said.contains("remov")));
+                        buttons.push(judge(confirm, label, message.as_deref().unwrap_or("")));
                     }
                 }
             }

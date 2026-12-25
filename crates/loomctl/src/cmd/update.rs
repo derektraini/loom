@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use loom_core::build_identity::{BuildChannel, BuildIdentity};
 use loom_core::model::DisplayState;
-use loom_core::store::Store;
+use loom_core::store::{Store, signal_pid};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -200,10 +200,6 @@ impl TempWorkspace {
             detach_dmg(&mnt);
         }
     }
-
-    fn take_staging(&mut self) -> Option<PathBuf> {
-        self.staging_app.take()
-    }
 }
 
 impl Drop for TempWorkspace {
@@ -228,10 +224,7 @@ fn parse_options(args: &mut Args) -> Result<UpdateOptions> {
     let json = args.flag("--json");
     let app_path = match args.opt("--app")? {
         Some(p) => PathBuf::from(p),
-        None => std::env::var_os("LOOM_UPDATE_APP_PATH")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_APP_PATH)),
+        None => PathBuf::from(DEFAULT_APP_PATH),
     };
     let home = args.opt("--home")?.map(PathBuf::from);
     let stage_to = args.opt("--stage-to")?.map(PathBuf::from);
@@ -386,7 +379,7 @@ fn finish_stage_only(
     eprintln!("LOOM_STAGE_PROGRESS phase=staging pct=88 detail=Staging Loom {}…", release.version);
     copy_app_bundle(src_app, dest)?;
     clear_quarantine(dest);
-    let _ = ws.take_staging();
+    ws.staging_app = None;
     ws.detach_mount();
     eprintln!("LOOM_STAGE_PROGRESS phase=staged pct=100 detail=Staged Loom {} (SHA-256 verified)", release.version);
     if opts.json {
@@ -441,7 +434,7 @@ fn install_mounted_release(
     }
     let _ = inspect_installed_app(&opts.app_path)?;
     swap_app_bundle(&staging_app, &opts.app_path, &backup_app)?;
-    let _ = ws.take_staging();
+    ws.staging_app = None;
     ws.detach_mount();
     let (relaunched, relaunch_error) = relaunch_after_install(opts, release, was_running);
     if opts.json {
@@ -871,18 +864,12 @@ pub(crate) fn format_progress_line(downloaded: u64, total: u64, elapsed: Duratio
         let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
         let pct = (ratio * 100.0).round() as u64;
         let filled = ((ratio * PROGRESS_WIDTH as f64).round() as usize).min(PROGRESS_WIDTH);
-        let mut bar = String::with_capacity(PROGRESS_WIDTH);
-        for i in 0..PROGRESS_WIDTH {
-            if i < filled {
-                bar.push('=');
-            } else if i == filled && filled < PROGRESS_WIDTH {
-                bar.push('>');
-            } else {
-                bar.push(' ');
-            }
+        let mut bar = "=".repeat(filled);
+        if filled < PROGRESS_WIDTH {
+            bar.push('>');
         }
         format!(
-            "[{bar}] {pct:>3}%  {} / {}  {speed}   ",
+            "[{bar:<PROGRESS_WIDTH$}] {pct:>3}%  {} / {}  {speed}   ",
             format_bytes(downloaded),
             format_bytes(total)
         )
@@ -1020,7 +1007,7 @@ pub(crate) fn swap_app_bundle(staging: &Path, target: &Path, backup: &Path) -> R
     Ok(())
 }
 
-fn loom_pids(app_path: &Path) -> Vec<String> {
+pub(crate) fn loom_pids(app_path: &Path) -> Vec<u32> {
     let pattern = format!("^{}/Contents/MacOS/loom([[:space:]]|$)", app_path.display());
     let Ok(out) = Command::new("pgrep").args(["-f", &pattern]).output() else {
         return Vec::new();
@@ -1030,16 +1017,7 @@ fn loom_pids(app_path: &Path) -> Vec<String> {
     }
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-        .map(ToOwned::to_owned)
-        .collect()
-}
-
-pub(crate) fn loom_pids_u32(app_path: &Path) -> Vec<u32> {
-    loom_pids(app_path)
-        .into_iter()
-        .filter_map(|s| s.parse::<u32>().ok())
+        .filter_map(|s| s.trim().parse::<u32>().ok())
         .filter(|&p| p != 0)
         .collect()
 }
@@ -1081,14 +1059,8 @@ fn quit_loom(app_path: &Path, timeout: Duration) -> Result<()> {
     }
 
     // 2. Fallback: send SIGTERM to the exact Loom PIDs matched for this app bundle.
-    let pids = loom_pids(app_path);
-    if !pids.is_empty() {
-        let _ = Command::new("kill")
-            .arg("-TERM")
-            .args(&pids)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    for pid in loom_pids(app_path) {
+        signal_pid(pid, false);
     }
 
     while start.elapsed() < timeout {
@@ -1314,6 +1286,7 @@ mod tests {
     fn format_progress_line_renders_bar_and_speed() {
         let line = format_progress_line(5 * 1024 * 1024, 10 * 1024 * 1024, Duration::from_secs(1));
         assert!(line.contains(" 50%"), "{line}");
+        assert!(line.starts_with("[============>           ]"), "{line}");
         assert!(line.contains("5.0 MiB / 10.0 MiB"), "{line}");
         assert!(line.contains("5.0 MiB/s"), "{line}");
 

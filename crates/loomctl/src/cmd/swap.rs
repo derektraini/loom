@@ -30,7 +30,7 @@ use loom_core::store::{default_home, hub_lock_holder_pid, pid_alive, signal_pid}
 
 use crate::args::Args;
 use crate::cmd::update::{
-    clear_quarantine, copy_app_bundle, inspect_installed_app, loom_pids_u32, relaunch_loom,
+    clear_quarantine, copy_app_bundle, inspect_installed_app, loom_pids, relaunch_loom,
     swap_app_bundle_keep_backup,
 };
 
@@ -81,7 +81,7 @@ impl SwapEnv for OsSwapEnv {
     }
 
     fn running_pids(&mut self, app_path: &Path) -> Vec<u32> {
-        loom_pids_u32(app_path)
+        loom_pids(app_path)
     }
 
     fn terminate_pids(&mut self, pids: &[u32]) {
@@ -169,10 +169,6 @@ fn parse_options(args: &mut Args) -> Result<SwapOptions> {
         Some(p) => PathBuf::from(p),
         None => default_home(),
     };
-    let wait_timeout_secs: u64 = match args.opt("--wait-timeout-secs")? {
-        Some(v) => v.parse().context("invalid --wait-timeout-secs")?,
-        None => DEFAULT_WAIT_TIMEOUT_SECS,
-    };
     let health_timeout_secs: u64 = match args.opt("--health-timeout-secs")? {
         Some(v) => v.parse().context("invalid --health-timeout-secs")?,
         None => DEFAULT_HEALTH_TIMEOUT_SECS,
@@ -191,7 +187,7 @@ fn parse_options(args: &mut Args) -> Result<SwapOptions> {
         staged,
         app_path,
         home,
-        wait_timeout: Duration::from_secs(wait_timeout_secs),
+        wait_timeout: Duration::from_secs(DEFAULT_WAIT_TIMEOUT_SECS),
         health_timeout: Duration::from_secs(health_timeout_secs),
         settle: Duration::from_millis(settle_ms),
         json,
@@ -674,7 +670,50 @@ mod tests {
         dir
     }
 
+    struct SwapDirs {
+        dir: PathBuf,
+        home: PathBuf,
+        target: PathBuf,
+        staged: PathBuf,
+    }
+
+    /// A temp folder with a Loom home and the paths of an installed and a staged bundle.
+    fn swap_dirs(name: &str) -> SwapDirs {
+        let dir = make_temp_dir(name);
+        let (apps, home) = (dir.join("Apps"), dir.join("Home"));
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        SwapDirs { home, target: apps.join("Loom.app"), staged: apps.join(".Loom.app.staging.1"), dir }
+    }
+
+    /// Options with nothing to wait for. A test overrides the fields that it is about.
+    fn swap_options(staged: &Path, target: &Path, home: &Path) -> SwapOptions {
+        SwapOptions {
+            wait_pid: 0,
+            staged: staged.to_path_buf(),
+            app_path: target.to_path_buf(),
+            home: home.to_path_buf(),
+            wait_timeout: Duration::from_secs(3),
+            health_timeout: Duration::from_secs(3),
+            settle: Duration::from_millis(100),
+            json: false,
+        }
+    }
+
     fn write_bundle(app_path: &Path, bundle_id: &str, version: &str, channel: &str, sha: &str, marker: &str) {
+        let build_keys = format!(
+            r#"  <key>LOOM_BUILD_CHANNEL</key><string>{channel}</string>
+  <key>LOOM_BUILD_SHA</key><string>{sha}</string>
+  <key>LOOM_BUILD_BRANCH</key><string>main</string>
+  <key>LOOM_BUILD_DIRTY</key><false/>
+"#
+        );
+        write_bundle_plist(app_path, bundle_id, version, &build_keys, marker);
+    }
+
+    /// A bundle whose Info.plist has `build_keys` (raw XML) after the id and version. Official
+    /// releases from before `hub.lock` have none.
+    fn write_bundle_plist(app_path: &Path, bundle_id: &str, version: &str, build_keys: &str, marker: &str) {
         let contents = app_path.join("Contents");
         fs::create_dir_all(contents.join("MacOS")).unwrap();
         let plist = format!(
@@ -683,11 +722,7 @@ mod tests {
 <dict>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleShortVersionString</key><string>{version}</string>
-  <key>LOOM_BUILD_CHANNEL</key><string>{channel}</string>
-  <key>LOOM_BUILD_SHA</key><string>{sha}</string>
-  <key>LOOM_BUILD_BRANCH</key><string>main</string>
-  <key>LOOM_BUILD_DIRTY</key><false/>
-</dict>
+{build_keys}</dict>
 </plist>
 "#
         );
@@ -746,14 +781,7 @@ mod tests {
 
     #[test]
     fn healthy_atomic_swap_archives_backup_and_writes_receipt() {
-        let dir = make_temp_dir("healthy");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.1");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("healthy");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "old-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "3f8a9c1", "new-tot");
 
@@ -772,16 +800,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged: staged.clone(),
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_secs(3),
-            settle: Duration::from_millis(120),
-            json: false,
-        };
+        let opts = swap_options(&staged, &target, &home);
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Swapped);
@@ -801,37 +820,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn write_legacy_release_bundle(app_path: &Path, version: &str, marker: &str) {
-        let contents = app_path.join("Contents");
-        fs::create_dir_all(contents.join("MacOS")).unwrap();
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>dev.loom.app</string>
-  <key>CFBundleShortVersionString</key><string>{version}</string>
-</dict>
-</plist>
-"#
-        );
-        fs::write(contents.join("Info.plist"), plist).unwrap();
-        fs::write(contents.join("marker.txt"), marker).unwrap();
-    }
-
     #[test]
     fn revert_to_lockless_older_release_succeeds_via_live_process_fallback() {
         // Safeguard #4: an existing official release published before hub.lock support (no
         // LOOM_BUILD_CHANNEL key) never takes hub.lock, yet starts cleanly at `<app>/Contents/MacOS/loom`.
-        let dir = make_temp_dir("lockless-release");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.lockless");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("lockless-release");
         write_bundle(&target, "dev.loom.app", "0.10.0", "tot", "3f8a9c1", "running-tot");
-        write_legacy_release_bundle(&staged, "0.10.0", "older-release-no-lock");
+        write_bundle_plist(&staged, "dev.loom.app", "0.10.0", "", "older-release-no-lock");
 
         let pids: Arc<Mutex<Vec<u32>>> = Arc::default();
         let pids_ref = pids.clone();
@@ -842,16 +837,7 @@ mod tests {
         });
         env.pids = pids;
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_secs(2),
-            settle: Duration::from_millis(150),
-            json: false,
-        };
+        let opts = swap_options(&staged, &target, &home);
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Swapped, "lock-less official release must pass health check: {res:?}");
@@ -870,14 +856,7 @@ mod tests {
         // Safeguard #7 / Advisor #2: a ToT bundle (with LOOM_BUILD_CHANNEL=tot) MUST acquire
         // hub.lock. If its process stays alive without acquiring hub.lock (e.g. hung before Hub
         // startup or refused second Hub), swapper rejects it, terminates it, and rolls back.
-        let dir = make_temp_dir("tot-no-lock-rollback");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.tot-nolock");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("tot-no-lock-rollback");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "good-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "bad0002", "hung-tot-no-lock");
 
@@ -894,16 +873,7 @@ mod tests {
         });
         env.pids = pids;
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_millis(350),
-            settle: Duration::from_millis(100),
-            json: false,
-        };
+        let opts = SwapOptions { health_timeout: Duration::from_millis(350), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::RolledBack, "ToT target without hub.lock must roll back: {res:?}");
@@ -918,14 +888,7 @@ mod tests {
         // Safeguard #5: if a swapped-in process is lingering when rollback begins (e.g. launch
         // returned an error after spawning or health check failed), rollback terminates it before
         // restoring the backup and relaunching previous Loom.
-        let dir = make_temp_dir("terminate-lingering");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.linger");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("terminate-lingering");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "good-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "bad0001", "lingering-tot");
 
@@ -948,16 +911,7 @@ mod tests {
         });
         env.pids = pids;
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_millis(300),
-            settle: Duration::from_millis(100),
-            json: false,
-        };
+        let opts = SwapOptions { health_timeout: Duration::from_millis(300), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::RolledBack);
@@ -969,14 +923,7 @@ mod tests {
 
     #[test]
     fn crashed_launch_auto_rolls_back_and_relaunches_previous_loom() {
-        let dir = make_temp_dir("rollback");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.2");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("rollback");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "good-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "bad0000", "broken-tot");
 
@@ -995,16 +942,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_millis(350),
-            settle: Duration::from_millis(100),
-            json: false,
-        };
+        let opts = SwapOptions { health_timeout: Duration::from_millis(350), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::RolledBack);
@@ -1020,14 +958,7 @@ mod tests {
 
     #[test]
     fn early_crash_during_settle_triggers_auto_rollback() {
-        let dir = make_temp_dir("settle-crash");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.3");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("settle-crash");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "good-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "crash99", "flaky-tot");
 
@@ -1047,16 +978,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_secs(2),
-            settle: Duration::from_millis(500),
-            json: false,
-        };
+        let opts = SwapOptions { settle: Duration::from_millis(500), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::RolledBack);
@@ -1071,14 +993,7 @@ mod tests {
         // Safeguard #6: if swap fails AFTER old Loom quit (for example staging vanishes between
         // pre-flight and rename), execute_swap must NOT bail without writing tot-swap-result.json
         // and relaunching the surviving bundle.
-        let dir = make_temp_dir("post-quit-err");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.vanish");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("post-quit-err");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "surviving-release");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "3f8a9c1", "vanishing-tot");
 
@@ -1103,16 +1018,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(3),
-            health_timeout: Duration::from_secs(1),
-            settle: Duration::from_millis(50),
-            json: false,
-        };
+        let opts = SwapOptions { wait_pid, ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Failed);
@@ -1131,14 +1037,7 @@ mod tests {
 
     #[test]
     fn refuses_a_foreign_bundle_id_without_modifying_target() {
-        let dir = make_temp_dir("bundle-guard");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.4");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("bundle-guard");
         write_bundle(&target, "com.example.other.Loom", "1.0.0", "release", "aaaaaaa", "other-channel");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "3f8a9c1", "new-tot");
 
@@ -1149,16 +1048,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged: staged.clone(),
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(1),
-            health_timeout: Duration::from_secs(1),
-            settle: Duration::from_millis(50),
-            json: false,
-        };
+        let opts = swap_options(&staged, &target, &home);
 
         let err = execute_swap(&opts, &mut env).unwrap_err();
         assert!(err.to_string().contains("com.example.other.Loom"), "{err:#}");
@@ -1170,14 +1060,7 @@ mod tests {
 
     #[test]
     fn wait_pid_timeout_aborts_without_modifying_target() {
-        let dir = make_temp_dir("wait-timeout");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.5");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("wait-timeout");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "existing");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "3f8a9c1", "new-tot");
 
@@ -1188,16 +1071,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid: std::process::id(),
-            staged: staged.clone(),
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_millis(0),
-            health_timeout: Duration::from_secs(1),
-            settle: Duration::from_millis(50),
-            json: false,
-        };
+        let opts = SwapOptions { wait_pid: std::process::id(), wait_timeout: Duration::from_millis(0), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Failed);
@@ -1213,14 +1087,7 @@ mod tests {
         // Safeguard #8: when spawned by a quitting Loom (`wait_pid != 0`) and a pre-wait check
         // fails (e.g. missing staged bundle), swapper waits for old pid, writes Failed receipt,
         // and relaunches the installed dev.loom.app.
-        let dir = make_temp_dir("pre-wait-quitting");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let missing_staged = apps.join(".Loom.app.staging.missing");
+        let SwapDirs { dir, home, target, staged: missing_staged } = swap_dirs("pre-wait-quitting");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "installed-release");
 
         let mut child = std::process::Command::new("/bin/sleep").arg("0.15").spawn().unwrap();
@@ -1239,16 +1106,7 @@ mod tests {
             Ok(())
         });
 
-        let opts = SwapOptions {
-            wait_pid,
-            staged: missing_staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(3),
-            health_timeout: Duration::from_secs(1),
-            settle: Duration::from_millis(50),
-            json: false,
-        };
+        let opts = SwapOptions { wait_pid, ..swap_options(&missing_staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Failed);
@@ -1264,14 +1122,7 @@ mod tests {
         // Safeguard #9: if the new build fails health check AND restoring temp_backup -> target
         // fails, fail_post_quit must launch the known-good temp_backup rather than the known-bad
         // app_path.
-        let dir = make_temp_dir("restore-fail-backup-first");
-        let apps = dir.join("Apps");
-        let home = dir.join("Home");
-        fs::create_dir_all(&apps).unwrap();
-        fs::create_dir_all(&home).unwrap();
-
-        let target = apps.join("Loom.app");
-        let staged = apps.join(".Loom.app.staging.bad");
+        let SwapDirs { dir, home, target, staged } = swap_dirs("restore-fail-backup-first");
         write_bundle(&target, "dev.loom.app", "0.10.0", "release", "1111111", "good-backup");
         write_bundle(&staged, "dev.loom.app", "0.10.0", "tot", "bad9999", "crashing-tot");
 
@@ -1291,16 +1142,7 @@ mod tests {
         });
         env.fail_restore = true;
 
-        let opts = SwapOptions {
-            wait_pid: 0,
-            staged,
-            app_path: target.clone(),
-            home: home.clone(),
-            wait_timeout: Duration::from_secs(2),
-            health_timeout: Duration::from_millis(250),
-            settle: Duration::from_millis(50),
-            json: false,
-        };
+        let opts = SwapOptions { health_timeout: Duration::from_millis(250), ..swap_options(&staged, &target, &home) };
 
         let res = execute_swap(&opts, &mut env).unwrap();
         assert_eq!(res.outcome, SwapOutcome::Failed);
