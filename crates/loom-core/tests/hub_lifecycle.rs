@@ -1090,6 +1090,8 @@ fn curation_maintains_subsystem_hubs_and_archives_dropped_entries() {
     h.wait("hub written and entry archived by curation", 15.0, |h| {
         h.memory().hub_files() == vec!["test-hygiene.md"]
             && !h.memory().sections(loom_core::memory::ARCHIVE_FILE).is_empty()
+            // The archive is written before the entry leaves its topic file.
+            && !h.memory().read("pitfalls.md").contains("UTC note 199")
     });
     assert!(h.memory().read_hub("test-hygiene.md").contains("Use UTC in tests"));
     assert!(h.memory().index().contains("hubs/test-hygiene.md"));

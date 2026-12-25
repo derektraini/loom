@@ -28,6 +28,22 @@ fn spawn(shell: Shell) -> Session {
     Session::spawn(Spec::new(std::env::temp_dir()).shell(shell), || {}).expect("spawn a PTY")
 }
 
+/// An interactive shell that has printed its prompt.
+#[cfg(test)]
+fn spawn_ready(shell: Shell) -> Session {
+    let s = spawn(shell);
+    wait_prompt(&s);
+    s
+}
+
+/// Wait for a bare prompt on the last line. Keys sent before it are echoed by the tty first, and the
+/// prompt then lands in front of the command's output, on the same line.
+fn wait_prompt(s: &Session) {
+    wait(s, 10, "the shell's prompt", |s| {
+        s.screen_text().trim_end().lines().last().is_some_and(|l| l.ends_with(['$', '#', '%']) && !l.contains(' '))
+    });
+}
+
 #[cfg(test)]
 /// Poll `f` every 20 ms until it returns true or `secs` pass. Prints the screen on failure.
 fn wait(s: &Session, secs: u64, what: &str, mut f: impl FnMut(&Session) -> bool) {
@@ -61,6 +77,7 @@ fn printf_output_reaches_the_snapshot() {
         },
     )
     .unwrap();
+    wait_prompt(&s);
     s.write("printf 'h''i\\n'\n");
     wait(&s, 10, "a line reading hi", |s| has_line(s, "hi"));
     let f = s.snapshot(true);
@@ -74,11 +91,12 @@ fn printf_output_reaches_the_snapshot() {
 
 #[test]
 fn resize_updates_stty_size() {
-    let s = spawn(Shell::sh());
+    let s = spawn_ready(Shell::sh());
     s.write("stty size\n");
     wait(&s, 10, "24 80", |s| has_line(s, "24 80"));
     assert!(s.resize(100, 30));
     assert!(!s.resize(100, 30), "same size is a no-op");
+    wait_prompt(&s);
     s.write("stty size\n");
     wait(&s, 10, "30 100", |s| has_line(s, "30 100"));
     assert_eq!(s.size(), (100, 30));
@@ -88,10 +106,11 @@ fn resize_updates_stty_size() {
 
 #[test]
 fn foreground_flips_during_sleep() {
-    let s = spawn(Shell::sh());
+    let s = spawn_ready(Shell::sh());
     s.write("echo ready\n");
     wait(&s, 10, "the prompt", |s| has_line(s, "ready"));
     assert_eq!(s.foreground(), Foreground::Idle);
+    wait_prompt(&s);
     s.write("sleep 1\n");
     wait(
         &s,
@@ -107,7 +126,7 @@ fn foreground_flips_during_sleep() {
 
 #[test]
 fn ctrl_c_ends_sleep_10() {
-    let s = spawn(Shell::sh());
+    let s = spawn_ready(Shell::sh());
     s.write("sleep 10\n");
     // Wait for the exec: a Ctrl+C that lands between fork and exec can be lost.
     wait(&s, 5, "sleep in the foreground", |s| {
@@ -136,7 +155,7 @@ fn exit_status_is_reported() {
 
 #[test]
 fn kill_hangs_up_the_shell() {
-    let s = spawn(Shell::sh());
+    let s = spawn_ready(Shell::sh());
     s.write("echo up\n");
     wait(&s, 10, "the prompt", |s| has_line(s, "up"));
     s.kill();
@@ -165,7 +184,7 @@ fn the_shell_env_is_scrubbed_and_names_loom() {
 
 #[test]
 fn the_login_shell_falls_back_to_sh_in_tests() {
-    let s = spawn(Shell::Login);
+    let s = spawn_ready(Shell::Login);
     s.write("echo $0\n");
     wait(&s, 10, "the shell name", |s| has_line(s, "/bin/sh"));
     // macOS /bin/sh is bash; what matters is that `env` exec'd the shell in place (same pid).
@@ -219,7 +238,8 @@ fn a_5_mb_burst_finishes_with_bounded_memory() {
         s.exit().is_some()
     });
     let elapsed = t.elapsed();
-    assert!(has_line(&s, "DONE"), "screen:\n{}", s.screen_text());
+    // The exit can be reported before the last of the output is parsed.
+    wait(&s, 10, "the end of the output", |s| has_line(s, "DONE"));
     let grid_lines = s.term().lock().grid().total_lines();
     assert!(
         grid_lines <= 24 + SCROLLBACK,
@@ -304,7 +324,7 @@ fn dropping_a_session_escalates_to_sigkill_when_child_ignores_hup_and_term() {
 
 #[test]
 fn resize_clamps_zero_and_tiny_dimensions_without_panicking() {
-    let s = spawn(Shell::sh());
+    let s = spawn_ready(Shell::sh());
     for &(in_c, in_r, want_c, want_r) in &[(0u16, 0u16, 2u16, 1u16), (1, 0, 2, 1), (0, 5, 2, 5)] {
         let _ = s.resize(in_c, in_r);
         assert_eq!(s.size(), (want_c, want_r));
