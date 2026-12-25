@@ -1,0 +1,3 @@
+role = "dev"
+title = "The agent lists files that may not exist with a bare glob"
+seen = "124 of 8,485 Bash calls; most often .github templates, licenses and logs"

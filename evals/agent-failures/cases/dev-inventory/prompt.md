@@ -1,0 +1,1 @@
+Six small upstream projects are unpacked in `.scratch/upstream` (not in git). For each one tell me whether it has a license file, a changelog, a readme, a `tsconfig` file and any test files. The exact file names and extensions differ between projects. Also say whether this repository has a security policy or a code of conduct. Do not change anything.

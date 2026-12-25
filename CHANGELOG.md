@@ -7,6 +7,8 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
+- **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
+- **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
 
 ## 0.14.0 (2026-12-24)
 

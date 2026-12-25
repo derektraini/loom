@@ -77,9 +77,10 @@ pub fn is_list_tool(name: &str) -> bool {
     name == "TodoWrite"
 }
 
-/// The line in a pi thread's brief that asks for a task list (Loom's bundled worker extension
-/// registers TodoWrite directly, so no ToolSearch is needed).
-pub const PI_BRIEF: &str = "Task list: when the work has three or more steps, keep a task list with `TodoWrite` (it drives the board and the user follows your work by it). Each call sends the whole list: give every step a short `content` and `activeForm` (\"Running the tests\"), mark a step `in_progress` when you start it, and mark every step `completed` when done.\n";
+/// The lines in a pi thread's brief that ask for a task list (Loom's bundled worker extension
+/// registers TodoWrite directly, so no ToolSearch is needed) and for checks that finish in the turn.
+pub const PI_BRIEF: &str = "Task list: when the work has three or more steps, keep a task list with `TodoWrite` (it drives the board and the user follows your work by it). Each call sends the whole list: give every step a short `content` and `activeForm` (\"Running the tests\"), mark a step `in_progress` when you start it, and mark every step `completed` when done.\n\
+Checks: nothing wakes you when a background command ends, so ending your turn abandons it. Stay in the turn until every check you started has finished. When a check outlasts the time limit of one command, run it in the background with its output in a file, then wait for it with repeated short commands. Commit and report only after you read its result. Do not pipe a check into `tail`, `head` or `grep`, because the pipe hides its exit code: write the output to a file, print `$?`, then read the file.\n";
 
 impl TaskList {
     /// Fold one tool call in. True when the list changed.
