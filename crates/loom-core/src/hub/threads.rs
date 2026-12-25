@@ -130,8 +130,13 @@ impl Hub {
     pub(crate) fn rt(&mut self, slug: &str, tid: &str) -> Option<&mut ThreadRt> {
         let rt = self.projects.get_mut(slug)?.rt.entry(tid.to_owned()).or_default();
         if !rt.is_loaded() {
-            rt.items = self.store.transcript(slug, tid);
+            let folded;
+            (rt.items, folded) = self.store.transcript_folded(slug, tid);
             rt.load_state = TranscriptLoad::Loaded;
+            if folded {
+                // A crash mid-turn left replaced rows: leave the file as every Loom reads it.
+                rt.file.superseding = u64::from(self.store.write_rows(&self.store.transcript_path(slug, tid), &rt.items).is_err());
+            }
         }
         Some(rt)
     }
@@ -144,7 +149,14 @@ impl Hub {
         let n = rt.items.iter().map(|i| i.n).max().map_or(1, |n| n + 1);
         let item = TranscriptItem { n, ts: now, body };
         rt.items.push(item.clone());
-        let _ = self.store.append_jsonl(&path, &item);
+        let mut saved = self.store.append_jsonl(&path, &item);
+        if saved.is_ok() && matches!(item.body, Item::User { .. }) {
+            // The user's own words outlive a power loss.
+            saved = self.store.sync_appended(&path);
+        }
+        if saved.is_err() && let Some(rt) = self.rt(slug, tid) {
+            rt.file.unsaved = true;
+        }
         self.emit(UiEvent::TranscriptItem { slug: slug.to_owned(), tid: tid.to_owned(), item });
         n
     }
@@ -161,21 +173,72 @@ impl Hub {
 
     /// Update the newest item matching `pick` and rewrite the transcript atomically.
     pub(crate) fn tr_update(&mut self, slug: &str, tid: &str, pick: impl Fn(&TranscriptItem) -> bool, f: impl FnOnce(&mut Item)) {
-        self.tr_edit(slug, tid, Persist::Yes, |items| newest(items, pick, f));
+        self.tr_edit(slug, tid, Persist::Whole, |items| newest(items, pick, f));
     }
 
-    /// Edit the transcript with `edit`, which returns the items it changed: rewrite the file when
-    /// `persist` says so, and show each changed item.
-    fn tr_edit(&mut self, slug: &str, tid: &str, persist: Persist, edit: impl FnOnce(&mut [TranscriptItem]) -> Vec<TranscriptItem>) {
+    /// Write the whole transcript as it is in memory, one row a line. Returns whether it did.
+    pub(crate) fn save_transcript(&mut self, slug: &str, tid: &str) -> bool {
+        let store = self.store.clone();
+        let Some(rt) = self.rt(slug, tid) else { return false };
+        let saved = store.write_rows_sized(&store.transcript_path(slug, tid), &rt.items);
+        rt.file.unsaved = saved.is_err();
+        if let Ok(len) = saved {
+            (rt.file.whole_len, rt.file.superseding) = (len, 0);
+        }
+        !rt.file.unsaved
+    }
+
+    /// A turn is over: write the transcript whole if replaced rows (or a failed write) are left in
+    /// the file. Outside a turn the file always holds each row once, as every Loom reads it.
+    pub(crate) fn settle_transcript(&mut self, slug: &str, tid: &str) {
+        let Some(unsaved) = self.projects.get(slug).and_then(|p| p.rt.get(tid)).filter(|rt| rt.is_loaded() && (rt.file.unsaved || rt.file.superseding > 0)).map(|rt| rt.file.unsaved) else { return };
+        if !self.save_transcript(slug, tid)
+            && let Some(rt) = self.rt(slug, tid)
+        {
+            // The replaced rows still read right; only a failed append is missing from the file.
+            rt.file.unsaved = unsaved;
+        }
+    }
+
+    /// Append the rows `changed` in the running turn as replacements instead of writing the whole
+    /// file. The sync covers every row appended before them too, as a whole write would. False when
+    /// the file has to be written whole.
+    fn append_changed(&mut self, slug: &str, tid: &str, changed: &[TranscriptItem]) -> bool {
+        if !self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn) {
+            return false;
+        }
         let store = self.store.clone();
         let path = store.transcript_path(slug, tid);
+        let Some(rt) = self.rt(slug, tid) else { return false };
+        if rt.file.unsaved || rt.file.superseding > rt.file.whole_len.max(MAX_SUPERSEDING) {
+            return false;
+        }
+        for item in changed {
+            // A replacement names its row by `n`, so that must name one row only.
+            if rt.items.iter().filter(|i| i.n == item.n).count() != 1 {
+                return false;
+            }
+            let Ok(len) = store.append_superseding(&path, item) else { return false };
+            rt.file.superseding += len;
+        }
+        store.sync_appended(&path).is_ok()
+    }
+
+    /// Edit the transcript with `edit`, which returns the items it changed: save them as `persist`
+    /// says, and show each one.
+    fn tr_edit(&mut self, slug: &str, tid: &str, persist: Persist, edit: impl FnOnce(&mut [TranscriptItem]) -> Vec<TranscriptItem>) {
         let Some(rt) = self.rt(slug, tid) else { return };
         let changed = edit(&mut rt.items);
         if changed.is_empty() {
             return;
         }
-        if persist == Persist::Yes {
-            let _ = store.write_rows(&path, &rt.items);
+        let saved = match persist {
+            Persist::No => true,
+            Persist::Whole => false,
+            Persist::Append => self.append_changed(slug, tid, &changed),
+        };
+        if !saved {
+            self.save_transcript(slug, tid);
         }
         for item in changed {
             self.emit(UiEvent::TranscriptItem { slug: slug.to_owned(), tid: tid.to_owned(), item });
@@ -436,7 +499,7 @@ impl Hub {
             .and_then(|p| p.rt.get(src_tid))
             .filter(|rt| rt.is_loaded())
             .map(|rt| rt.items.clone())
-            .unwrap_or_else(|| self.store.read_rows(&self.store.transcript_path(slug, src_tid)));
+            .unwrap_or_else(|| self.store.transcript(slug, src_tid));
         let summary = crate::handoff::mechanical_summary(&src_items, &src.last_report);
         let instructions = self.store.instructions(slug);
         let packet = crate::handoff::packet(&crate::handoff::PacketParts {
@@ -804,7 +867,7 @@ impl Hub {
         if unsent.is_empty() {
             return;
         }
-        self.tr_edit(slug, tid, Persist::Yes, |items| {
+        self.tr_edit(slug, tid, Persist::Whole, |items| {
             items
                 .iter_mut()
                 .filter_map(|i| {
@@ -1347,14 +1410,16 @@ impl Hub {
         live.in_turn = true;
         live.idle_since = None;
         let waiting_on_prompt = !live.rules.is_empty();
-        self.tr_update(slug, tid, |i| i.n == n, |b| {
+        // `Sending` was written whole before the send, so even a Loom that cannot read a
+        // replacement never sees this message as unsent.
+        self.tr_edit(slug, tid, Persist::Append, |items| newest(items, |i| i.n == n, |b| {
             if let Item::User { status, steer, .. } = b {
                 *status = Delivery::Sent;
                 if mid_turn {
                     *steer = Some(Steer::Steering);
                 }
             }
-        });
+        }));
         if let Some(t) = self.thread_mut(slug, tid) {
             t.pending_prompt = false;
             if prep.had_seed {
@@ -1670,7 +1735,8 @@ impl Hub {
     /// A permission prompt dies with its turn or its process: mark any still shown as open so the
     /// card stops offering buttons and a later launch does not mistake it for a live request.
     pub(crate) fn expire_permissions(&mut self, slug: &str, tid: &str) {
-        self.tr_edit(slug, tid, Persist::Yes, |items| items.iter_mut().filter_map(|i| expire_permission(&mut i.body).then(|| i.clone())).collect());
+        self.tr_edit(slug, tid, Persist::Whole, |items| items.iter_mut().filter_map(|i| expire_permission(&mut i.body).then(|| i.clone())).collect());
+        self.settle_transcript(slug, tid);
     }
 
     /// Handle a structured in-thread decision card action: resolve single/multi picks (with
@@ -2171,7 +2237,7 @@ impl Hub {
             }
         }
         self.close_session(slug, tid);
-        self.tr_edit(slug, tid, Persist::Yes, |items| {
+        self.tr_edit(slug, tid, Persist::Whole, |items| {
             items.iter_mut().filter_map(|i| {
                 if let Item::Tool(ToolCall { status: s @ ToolStatus::Running, .. }) = &mut i.body {
                     *s = ToolStatus::Interrupted;
@@ -2575,13 +2641,13 @@ impl Hub {
         live.gap_since = (live.pending_turns > 0).then_some(mono_after);
         live.idle_since = (live.pending_turns == 0).then_some(mono_after);
         live.stream.text.clear();
-        let had_prompt = !live.rules.is_empty();
-        live.rules.clear();
+        let had_prompt = !std::mem::take(&mut live.rules).is_empty();
         live.scopes.clear();
         live.cancel_perm_reviews();
         if had_prompt {
             self.expire_permissions(slug, tid);
         }
+        self.settle_transcript(slug, tid);
         if usage.is_some() {
             let already_booked = self.projects.get_mut(slug).and_then(|p| p.rt.get_mut(tid)).map_or(0.0, |rt| std::mem::take(&mut rt.telemetry.mid_turn_cost_booked));
             let remaining_cost = recorded_cost.map(|c| (c - already_booked).max(0.0));
@@ -2686,9 +2752,9 @@ impl Hub {
                     live.turn_started = now;
                     live.turn_started_mono = Some(mono_now);
                 }
-                self.tr_update(slug, tid, |i| i.n == n, |b| {
+                self.tr_edit(slug, tid, Persist::Append, |items| newest(items, |i| i.n == n, |b| {
                     if let Item::User { steer, .. } = b { *steer = mid_turn.then_some(Steer::Steered); }
-                });
+                }));
             }
             AgentEvent::Message { blocks } => self.on_agent_message(slug, tid, blocks, now),
             AgentEvent::ToolStarted { id, name, input } => self.on_agent_tool_started(slug, tid, id, name, input),
@@ -2769,7 +2835,7 @@ impl Hub {
             live.tool_started_at.remove(&id).map(|t| mono_now.saturating_duration_since(t).as_millis() as u64)
         });
         let final_duration_ms = duration_ms.or(elapsed_ms);
-        self.tr_update(slug, tid, |i| is_tool_call(i, &id), |b| {
+        self.tr_edit(slug, tid, Persist::Append, |items| newest(items, |i| is_tool_call(i, &id), |b| {
             if let Item::Tool(ToolCall { tool, text, status, duration_ms: d, exit_code: ec, .. }) = b {
                 *status = if is_error { ToolStatus::Error } else { ToolStatus::Ok };
                 let is_cmd = crate::logstream::is_command_tool(tool);
@@ -2777,7 +2843,7 @@ impl Hub {
                 *d = final_duration_ms;
                 *ec = exit_code.or_else(|| if is_cmd { parse_exit_code_from_output(&excerpt, is_error) } else { None });
             }
-        });
+        }));
     }
 
     fn name_action(live: &mut Live, ev: &AgentEvent, now: i64, mono_now: MonoInstant) {
@@ -3526,9 +3592,16 @@ fn parse_exit_code_from_output(output: &str, is_error: bool) -> Option<i32> {
 /// The permission request (or question) `req`.
 #[derive(PartialEq)]
 enum Persist {
-    Yes,
+    /// Rewrite the file, synced. For what decides whether something is sent or done again.
+    Whole,
+    /// While a turn runs, append the changed rows, synced (`Whole` outside one).
+    Append,
     No,
 }
+
+/// Replacement rows a turn may append (or the size of the file, when that is larger) before the
+/// file is written whole again.
+const MAX_SUPERSEDING: u64 = 4 * 1024 * 1024;
 
 /// Apply `f` to the newest item `pick` matches; returns that item if there was one.
 fn newest(items: &mut [TranscriptItem], pick: impl Fn(&TranscriptItem) -> bool, f: impl FnOnce(&mut Item)) -> Vec<TranscriptItem> {
@@ -3721,7 +3794,7 @@ impl PendingPermReview {
     }
 }
 
-fn new_live(run: u64, now: MonoInstant) -> Live {
+pub(super) fn new_live(run: u64, now: MonoInstant) -> Live {
     Live { session: None, run, pgid: 0, in_turn: false, idle_since: None, stream: StreamBuf::new(now), rules: HashMap::new(), scopes: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 0, gap_since: None, steering: VecDeque::new(), action: String::new(), action_since: 0, turn_started: 0, turn_started_mono: None, last_event: 0, stop_deadline: None, progress_at: 0, api_retry: None, running: Vec::new(), planned_wait: None, read_roots: Vec::new(), write_roots: Vec::new(), requested_effort: None, session_cost_usd: 0.0, tool_started_at: HashMap::new(), loop_guard: Default::default(), denials: Default::default(), pending_writes: HashMap::new(), turn_declared_writes: Vec::new(), turn_declared_omitted: 0, perm_reviews: HashMap::new(), perm_review_seq: 0 }
 }
 

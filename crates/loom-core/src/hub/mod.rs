@@ -1331,11 +1331,23 @@ pub(crate) struct TurnTelemetry {
     pub mid_turn_cost_booked: f64,
 }
 
+/// How a loaded thread's `transcript.jsonl` differs from its items.
+#[derive(Default)]
+pub(crate) struct TranscriptFile {
+    /// The file misses something `items` has: a write failed. The next edit writes it whole.
+    pub unsaved: bool,
+    /// Bytes of replacement rows appended since the file was last written whole.
+    pub superseding: u64,
+    /// Size of the file when it was last written whole (0: not since it was loaded).
+    pub whole_len: u64,
+}
+
 /// Per-thread runtime state that is not persisted in `thread.json`.
 #[derive(Default)]
 pub(crate) struct ThreadRt {
     pub items: Vec<TranscriptItem>,
     pub load_state: TranscriptLoad,
+    pub file: TranscriptFile,
     /// Messages accepted (and persisted as `pending`) but not yet delivered: `(transcript n, text)`.
     pub outbox: VecDeque<(u64, String)>,
     /// Messages queued by the user until the current turn ends (persisted as `queued`).
@@ -4103,4 +4115,10 @@ mod bench_offload {
         assert!(crate::store::HubLock::try_acquire(&root).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(test)]
+mod transcript {
+    use super::*;
+    mod tests;
 }

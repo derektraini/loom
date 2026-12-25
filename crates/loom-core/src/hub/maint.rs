@@ -365,6 +365,7 @@ impl Hub {
             if let Some(l) = self.projects.get_mut(slug).and_then(|p| p.live.remove(&tid)) {
                 self.unregister_child(l.pgid);
             }
+            self.settle_transcript(slug, &tid);
             self.tr_note(slug, &tid, "The worker process disappeared. Nothing was re-sent; send a message to continue.");
             self.set_state(slug, &tid, &Ev::Lost("The worker process disappeared".into()));
             self.hold_failure(slug, &tid, "the worker process disappeared");
@@ -609,7 +610,9 @@ impl Hub {
         let RecoveryJob { tid, state, pending_prompt, waiting_legacy } = job;
         let (items, queued) = match scan {
             TranscriptScan::Quiet { queued } => (None, queued),
-            TranscriptScan::Full { items, maybe_handoff } => {
+            TranscriptScan::Full { items, maybe_handoff, folded } => {
+                // Cut off mid-turn: leave the file as every Loom reads it.
+                let _ = folded.then(|| self.store.write_rows(&self.store.transcript_path(slug, &tid), &items));
                 let items = if maybe_handoff { self.recover_handoffs_items(slug, &tid, items) } else { items };
                 let queued: VecDeque<(u64, String)> = items.iter().filter(|i| i.delivery() == Some(Delivery::Queued)).map(|i| (i.n, i.text().to_owned())).collect();
                 (Some(items), queued)
@@ -652,10 +655,11 @@ impl Hub {
                 if let Some(mut items) = items
                     && items.iter_mut().fold(false, |any, i| expire_permission(&mut i.body) | any)
                 {
-                    let _ = self.store.write_rows(&self.store.transcript_path(slug, &tid), &items);
+                    let unsaved = self.store.write_rows(&self.store.transcript_path(slug, &tid), &items).is_err();
                     if let Some(rt) = self.projects.get_mut(slug).and_then(|p| p.rt.get_mut(&tid))
                         && rt.is_loaded()
                     {
+                        rt.file.unsaved = unsaved;
                         rt.items = items;
                     }
                     self.set_state(slug, &tid, &Ev::Halted("Interrupted when Loom quit".into()));
@@ -712,10 +716,11 @@ impl Hub {
     fn halt_in_flight_thread(&mut self, slug: &str, tid: &str, mut items: Vec<TranscriptItem>) {
         // A turn was in flight. Its outcome is unknown, so it is not resumed or re-sent.
         if settle_after_crash(&mut items) {
-            let _ = self.store.write_rows(&self.store.transcript_path(slug, tid), &items);
+            let unsaved = self.store.write_rows(&self.store.transcript_path(slug, tid), &items).is_err();
             if let Some(rt) = self.projects.get_mut(slug).and_then(|p| p.rt.get_mut(tid))
                 && rt.is_loaded()
             {
+                rt.file.unsaved = unsaved;
                 rt.items = items;
             }
         }
@@ -1990,7 +1995,8 @@ pub(crate) struct RecoveryJob {
 
 pub(crate) enum TranscriptScan {
     Quiet { queued: VecDeque<(u64, String)> },
-    Full { items: Vec<TranscriptItem>, maybe_handoff: bool },
+    /// `folded`: the file holds replaced rows (`store::fold_transcript`).
+    Full { items: Vec<TranscriptItem>, maybe_handoff: bool, folded: bool },
 }
 
 fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
@@ -2025,10 +2031,10 @@ struct RecoveryProbe<'a> {
 /// `Delivery::Sending`, or `ReqStatus::Open` without containing the corresponding quoted ASCII
 /// literal or a `\u` escape.
 static QUIET_RECOVERY_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = std::sync::LazyLock::new(|| {
-    regex::bytes::Regex::new(r#"\\u|"preparing"|"queued"|"sending""#).ok()
+    regex::bytes::Regex::new(r#"\\u|\{"supersedes":true,|"preparing"|"queued"|"sending""#).ok()
 });
 static WAITING_RECOVERY_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = std::sync::LazyLock::new(|| {
-    regex::bytes::Regex::new(r#"\\u|"preparing"|"queued"|"sending"|"open""#).ok()
+    regex::bytes::Regex::new(r#"\\u|\{"supersedes":true,|"preparing"|"queued"|"sending"|"open""#).ok()
 });
 static HANDOFF_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = std::sync::LazyLock::new(|| {
     regex::bytes::Regex::new(r#"\\u|"preparing""#).ok()
@@ -2060,22 +2066,23 @@ pub(crate) fn read_file_reusing<'a>(path: &std::path::Path, buf: &'a mut Vec<u8>
     }
 }
 
+fn full_scan(raw: &[u8], maybe_handoff: bool) -> TranscriptScan {
+    let (text, folded) = store::fold_transcript(raw);
+    TranscriptScan::Full { items: store::read_rows_from_str(&text), maybe_handoff, folded }
+}
+
 pub(crate) fn scan_transcript_into(path: &std::path::Path, state: StateKind, buf: &mut Vec<u8>) -> TranscriptScan {
     let Some(raw) = read_file_reusing(path, buf) else {
         return TranscriptScan::Quiet { queued: VecDeque::new() };
     };
     if matches!(state, StateKind::Working | StateKind::Landing | StateKind::Queued) {
         let maybe_handoff = HANDOFF_RE.as_ref().is_none_or(|re| re.is_match(raw));
-        let Ok(text) = std::str::from_utf8(raw) else {
-            return TranscriptScan::Quiet { queued: VecDeque::new() };
-        };
-        return TranscriptScan::Full { items: store::read_rows_from_str(text), maybe_handoff };
+        return full_scan(raw, maybe_handoff);
     }
     let Some(re) = (if state == StateKind::WaitingOnYou { WAITING_RECOVERY_RE.as_ref() } else { QUIET_RECOVERY_RE.as_ref() }) else {
         return TranscriptScan::Quiet { queued: VecDeque::new() };
     };
     let mut queued = VecDeque::new();
-    let mut file_utf8_checked = false;
     let mut last_line_start: Option<usize> = None;
     for m in re.find_iter(raw) {
         let line_start = raw[..m.start()].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
@@ -2083,6 +2090,10 @@ pub(crate) fn scan_transcript_into(path: &std::path::Path, state: StateKind, buf
             continue;
         }
         last_line_start = Some(line_start);
+        // A replaced row: what the lines say one by one is out of date.
+        if m.start() == line_start && m.as_bytes().starts_with(b"{") {
+            return full_scan(raw, true);
+        }
         let line_end = raw[m.end()..].iter().position(|&b| b == b'\n').map_or(raw.len(), |i| m.end() + i);
         let lb = raw[line_start..line_end].strip_suffix(b"\r").unwrap_or(&raw[line_start..line_end]);
         let Ok(line) = std::str::from_utf8(lb) else { continue };
@@ -2094,23 +2105,12 @@ pub(crate) fn scan_transcript_into(path: &std::path::Path, state: StateKind, buf
         if !(hit_handoff || hit_perm || hit_sending || hit_queued) {
             continue;
         }
-        // Validate whole-file UTF-8 once before committing to a parsed recovery result, matching
-        // `fs::read_to_string`.
-        if !file_utf8_checked {
-            if std::str::from_utf8(raw).is_err() {
-                return TranscriptScan::Quiet { queued: VecDeque::new() };
-            }
-            file_utf8_checked = true;
-        }
         let item = <TranscriptItem as store::Line>::parse(line);
         if matches!(item.body, Item::Handoff { status: HandoffStatus::Preparing, .. })
             || item.delivery() == Some(Delivery::Sending)
             || (state == StateKind::WaitingOnYou && matches!(item.body, Item::Permission(PermissionAsk { status: ReqStatus::Open, .. })))
         {
-            let Ok(text) = std::str::from_utf8(raw) else {
-                return TranscriptScan::Quiet { queued: VecDeque::new() };
-            };
-            return TranscriptScan::Full { items: store::read_rows_from_str(text), maybe_handoff: true };
+            return full_scan(raw, true);
         }
         if item.delivery() == Some(Delivery::Queued) {
             queued.push_back((item.n, item.text().to_owned()));

@@ -38,6 +38,15 @@ def settings(tmp):
     })
 
 
+# What a grader runs is code the agent could edit, so it gets the same limits as the agent's own
+# commands: it can write only in its throwaway repository, and has no network.
+SANDBOX = """(version 1)
+(deny default)
+(import "system.sb")
+(allow process-fork process-exec)
+(allow file-read*)
+(allow file-write* (subpath (param "REPO")) (literal "/dev/null"))
+"""
 TOOLS = "Bash,Read,Edit,Write"
 # The person's own shell is what Claude Code uses in this repository; Loom's pi workers use bash.
 SHELLS = {"dev": "/bin/zsh", "worker": "/bin/bash"}
@@ -80,24 +89,46 @@ class Run:
         if not done:
             self.failed = "no result"
 
+    def sandboxed(self, *cmd, timeout=60):
+        """Run a command in the agent's repository, inside the sandbox. Graders use nothing else."""
+        full = ["/usr/bin/sandbox-exec", "-D", f"REPO={self.repo.resolve()}", "-p", SANDBOX, *cmd]
+        p = subprocess.Popen(full, cwd=self.repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, errors="replace", start_new_session=True)
+        try:
+            out = p.communicate(timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, 9)  # Its children too: one could hold the pipe open.
+            p.communicate()
+            return subprocess.CompletedProcess(cmd, 124, "", "")
+        return subprocess.CompletedProcess(cmd, p.returncode, out, "")
+
     def git(self, *args):
-        p = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True)
-        return p.stdout.strip()
+        return self.sandboxed("git", *args).stdout.strip()
 
     def report(self):
         m = re.findall(r"```loom-report\s*\n(.*?)\n```", self.text, re.S)
-        try:
-            return json.loads(m[-1]) if m else {}
-        except json.JSONDecodeError:
-            return {}
+        return parsed(m[-1]) if m else {}
 
     def reply(self):
         """The coordinator's JSON envelope."""
         m = re.search(r"\{.*\}", self.text, re.S)
-        try:
-            return json.loads(m.group(0)) if m else {}
-        except json.JSONDecodeError:
-            return {}
+        said = parsed(m.group(0)) if m else {}
+        # The model may put anything here. Graders read `say` as text and `actions` as a list of objects.
+        if not isinstance(said.get("say", ""), str):
+            del said["say"]
+        acts = said.get("actions")
+        if "actions" in said:
+            said["actions"] = [x for x in acts if isinstance(x, dict)] if isinstance(acts, list) else []
+        return said
+
+
+def parsed(text):
+    """The JSON object in a model's reply, or {} when it is anything else."""
+    try:
+        value = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def git(repo, *args):
@@ -198,17 +229,22 @@ def run_one(case, trial, a):
     log, t0, spent = OUT / a.label / f"{case['name']}.{trial}.jsonl", time.time(), 0.0
     log.parent.mkdir(parents=True, exist_ok=True)
     prompt, digest = (case["dir"] / "prompt.md").read_text(), case["dir"] / "digest.md"
+    cut = ""
     with log.open("w") as f:
         events = turn(cmd, prompt, repo, child_env(case, outbox), case.get("timeout", 240), f, a)
         first = Run(case["role"], repo, outbox, events, base)
         # Loom answers `read_thread` with one more turn, whose event holds the digest and the original request.
-        if digest.exists() and any(x.get("type") == "read_thread" for x in first.reply().get("actions") or []):
+        asks = digest.exists() and any(x.get("type") == "read_thread" for x in first.reply().get("actions") or [])
+        if asks and stop.is_set():
+            cut = "stopped before the digest turn: --max-usage reached"
+        elif asks:
             spent = first.cost
             head, event = prompt.split("<event", 1)
             event = event.split(">", 1)[1].rsplit("</event>", 1)[0].strip()
             events = turn(cmd, f'{head}<event type="thread_digest">\n{digest.read_text().strip()}\nYou asked to read this thread. Now answer the original request:\n{event}\n</event>\n',
                           repo, child_env(case, outbox), case.get("timeout", 240), f, a)
     run = Run(case["role"], repo, outbox, events, base)
+    run.failed = cut or run.failed
     checks = [] if run.failed else [(n, bool(ok), why) for n, ok, why in case["grade"](run)]
     if not a.keep:
         shutil.rmtree(work, ignore_errors=True)
@@ -226,7 +262,7 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=4)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--effort")
-    ap.add_argument("--label", default="run", help="name of the results folder under .scratch/agent-failures/")
+    ap.add_argument("--label", default=time.strftime("%Y-%m-%d-%H%M%S"), help="name of a new results folder under .scratch/agent-failures/ (default: the time)")
     ap.add_argument("--brief", type=Path, help="worker brief to try instead of env/worker-brief.md")
     ap.add_argument("--coordinator", type=Path, help="coordinator prompt to try instead of env/coordinator.md")
     ap.add_argument("--max-usage", type=float, default=0.75, help="start no more runs above this share of the plan's 5-hour limit")
@@ -236,16 +272,29 @@ def main():
     if bad := [c for c in a.cases if c not in names]:
         ap.error(f"unknown case: {', '.join(bad)}")
     cases = [load(n) for n in a.cases or names]
+    try:
+        (OUT / a.label).mkdir(parents=True)
+    except FileExistsError:
+        ap.error(f"{OUT / a.label} holds an earlier run; choose another --label")
     results = []
     with cf.ThreadPoolExecutor(a.jobs) as pool:
-        for f in cf.as_completed([pool.submit(run_one, c, t, a) for t in range(a.trials) for c in cases]):
-            if not (r := f.result()):
+        jobs = {pool.submit(run_one, c, t, a): (c, t) for t in range(a.trials) for c in cases}
+        for f in cf.as_completed(jobs):
+            try:
+                r = f.result()
+            except Exception as e:  # One broken run must not lose the scores of the others.
+                c, t = jobs[f]
+                r = {"case": c["name"], "trial": t, "pass": False, "invalid": f"the runner failed: {e!r}"[:200], "checks": [],
+                     "seconds": 0, "cost_usd": 0.0, "model": "", "log": str(OUT / a.label / f"{c['name']}.{t}.jsonl")}
+            if not r:
                 continue
             results.append(r)
+            saved = OUT / a.label / "results.json"
+            part = saved.with_suffix(".tmp")  # A full disk must not cost the scores already saved.
+            part.write_text(json.dumps(results, indent=1))
+            part.replace(saved)
             why = r["invalid"] or "; ".join(f"{n}: {w}" for n, ok, w in r["checks"] if not ok)
             print(f"{'----' if r['invalid'] else 'pass' if r['pass'] else 'FAIL'} {r['case']}.{r['trial']} {r['seconds']}s {why[:220]}", flush=True)
-    (OUT / a.label).mkdir(parents=True, exist_ok=True)
-    (OUT / a.label / "results.json").write_text(json.dumps(results, indent=1))
     print(f"\n{'case':<26}{'passed':>8}   model={a.model} label={a.label}")
     for c in cases:
         ok = [r["pass"] for r in results if r["case"] == c["name"] and not r["invalid"]]
