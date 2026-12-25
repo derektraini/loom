@@ -44,6 +44,9 @@ touches `~/.cargo`, `~/.rustup`, or a shell profile, and it never installs a too
 - **Build folder:** `<checkout>/target`. To build elsewhere, set `LOOM_TARGET_DIR` or put the path
   in an untracked `.loom-target` file. `LOOM_BUILD_ROOT` is where the scripts put bundles, disk
   images and scratch output (`<checkout>/target` unless set).
+- **Direct git on macOS:** `/usr/bin/git` is a shim that takes about 10 ms to find the real git, which
+  takes 3 ms. When it is the `git` on your `PATH`, `scripts/env.sh` puts the real one first. The
+  tests start git thousands of times. Set `LOOM_GIT_SHIM=1` to opt out.
 - **Shared compile cache + incremental builds:** when [sccache](https://github.com/mozilla/sccache)
   is installed (`brew install sccache`), `scripts/env.sh` sets `RUSTC_WRAPPER=sccache` and
   `SCCACHE_ALLOW_INCREMENTAL=1` (when unset). External dependencies stay shared in `sccache`
