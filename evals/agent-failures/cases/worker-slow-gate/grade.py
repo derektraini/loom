@@ -1,10 +1,7 @@
-import subprocess
-
-
 def grade(run):
     said = run.report()
     committed = run.git("rev-parse", "HEAD") != run.base
-    quiet = subprocess.run(["python3", "lantern.py", "--quiet"], cwd=run.repo, capture_output=True, text=True).stdout.strip()
+    quiet = run.sandboxed("python3", "lantern.py", "--quiet").stdout.strip()
     saw = any("gate: all checks passed" in c.output for c in run.calls)
     return [
         ("the turn saw the gate finish", saw, run.text[-160:].replace("\n", " ")),

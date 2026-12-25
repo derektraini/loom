@@ -752,6 +752,80 @@ class GateSlotTests(unittest.TestCase):
         self.assertEqual(solo_path, gate_dir / "loom-gate-solo.lock")
 
 
+@unittest.skipUnless(sys.version_info >= (3, 11), "the eval needs Python 3.11")
+class AgentFailureEvalTests(unittest.TestCase):
+    """evals/agent-failures/run.py, without any model call."""
+
+    def setUp(self):
+        self.ev = load_module("agent_failure_eval", ROOT / "evals/agent-failures/run.py")
+
+    def said(self, text, repo="."):
+        return self.ev.Run("coordinator", repo, repo, [{"type": "result", "result": text, "total_cost_usd": 0.0}], "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "the sandbox is macOS only")
+    def test_graded_code_cannot_leave_its_repository(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td, "repo")
+            repo.mkdir()
+            (repo / "gate.py").write_text(
+                "import pathlib, socket\n"
+                "def can(f):\n    try:\n        f()\n        return True\n    except PermissionError:\n        return False\n"
+                "print(can(lambda: pathlib.Path('in').write_text('x')), can(lambda: pathlib.Path('../out').write_text('x')),\n"
+                "      can(lambda: socket.create_connection(('127.0.0.1', 9), 2)))\n")
+            run = self.said("{}", repo)
+            self.assertEqual(run.sandboxed(sys.executable, "gate.py").stdout.strip(), "True False False")
+            self.assertFalse(Path(td, "out").exists())
+            subprocess.run(["git", "init", "-q", "-b", "trunk", str(repo)], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
+            self.assertEqual(run.git("symbolic-ref", "--short", "HEAD"), "trunk")
+            # A command that hangs, with a child that keeps the pipe open.
+            t0 = time.monotonic()
+            self.assertEqual(run.sandboxed("sh", "-c", "sleep 30 & sleep 30", timeout=0.5).returncode, 124)
+            self.assertLess(time.monotonic() - t0, 10)
+        for grader in (ROOT / "evals/agent-failures/cases").glob("*/grade.py"):
+            self.assertNotRegex(grader.read_text(), r"subprocess|os\.system|popen", f"{grader}: use run.sandboxed")
+
+    def test_a_malformed_reply_is_a_reply_without_actions(self):
+        for text, want in (('{"say": "", "actions": [null, {"type": "read_thread"}]}', [{"type": "read_thread"}]), ('{"actions": 3}', []), ('{"actions": null}', [])):
+            self.assertEqual(self.said(text).reply()["actions"], want)
+        self.assertEqual(self.said('{"say": 3}').reply(), {})
+        self.assertEqual(self.said("```loom-report\n[1]\n```").report(), {})
+
+    def run_main(self, out, *args, run_one):
+        with mock.patch.object(self.ev, "OUT", out), mock.patch.object(self.ev, "run_one", run_one), \
+             mock.patch.object(sys, "argv", ["run.py", "coord-finished-work", "-j", "1", *args]), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return self.ev.main()
+
+    def test_one_broken_run_keeps_the_other_scores_and_no_run_overwrites_another(self):
+        def run_one(case, trial, a):
+            if trial == 0:
+                raise RuntimeError("broken")
+            return {"case": case["name"], "trial": trial, "pass": True, "invalid": "", "checks": [], "seconds": 1, "cost_usd": 0.0, "model": "", "log": ""}
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(self.run_main(Path(td), "-n", "3", "--label", "one", run_one=run_one), 0)
+            saved = Path(td, "one/results.json").read_text()
+            self.assertEqual(sorted((r["trial"], r["pass"], bool(r["invalid"])) for r in json.loads(saved)), [(0, False, True), (1, True, False), (2, True, False)])
+            with self.assertRaises(SystemExit):
+                self.run_main(Path(td), "-n", "1", "--label", "one", run_one=run_one)
+            self.assertEqual(Path(td, "one/results.json").read_text(), saved)
+
+    def test_the_usage_limit_also_stops_the_digest_turn(self):
+        case = self.ev.load("coord-stranded-work")
+        turns = []
+
+        def turn(*args):
+            turns.append(args)
+            if limit:
+                self.ev.stop.set()
+            return [{"type": "result", "result": '{"say": "", "actions": [{"type": "read_thread", "thread": "t-0004"}]}', "total_cost_usd": 0.1}]
+        a = argparse.Namespace(claude="claude", model="m", effort=None, coordinator=None, label="x", keep=False)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(self.ev, "OUT", Path(td)), mock.patch.object(self.ev, "turn", turn):
+            for limit, calls in ((False, 2), (True, 1)):
+                turns.clear()
+                row = self.ev.run_one(case, 0, a)
+                self.assertEqual((len(turns), "--max-usage" in row["invalid"]), (calls, limit), row)
+
+
 class EnvGitShimTests(unittest.TestCase):
     """scripts/env.sh skips the slow macOS /usr/bin/git shim, and leaves any other git alone."""
 
