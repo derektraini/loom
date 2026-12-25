@@ -2073,6 +2073,16 @@ mod tests {
     use loom_core::hub::UiEvent;
     use std::path::PathBuf;
 
+    /// The note `git::diff` ends with when it leaves new files out: a file entry with no lines, so
+    /// Review counts no change in it and offers no comment or edit.
+    #[test]
+    fn the_note_about_files_not_shown_has_no_lines() {
+        let title = "2 new files not shown, too many or too large: a b/c, d";
+        let files = rune_kit::diff::parse(&format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}\n"));
+        assert_eq!(files.len(), 2);
+        assert_eq!((files[1].path(), files[1].additions(), files[1].hunks.len()), (title, 0, 0));
+    }
+
     #[test]
     fn review_verification_disclosure_persists_across_refresh_and_auto_expands_on_failures() {
         let mut s = UiState::blank();

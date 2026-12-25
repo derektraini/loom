@@ -358,10 +358,15 @@ fn run_bounded(mut c: Command, limit: Duration) -> Result<std::process::Output> 
     Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
-struct TempIndex(PathBuf);
+/// A private `GIT_INDEX_FILE`, removed when dropped.
+pub(crate) struct TempIndex(PathBuf);
 
 impl TempIndex {
-    fn new() -> TempIndex {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn new() -> TempIndex {
         let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
         TempIndex(std::env::temp_dir().join(format!("loom-index-{}-{n}", std::process::id())))
     }

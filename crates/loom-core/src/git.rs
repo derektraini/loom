@@ -1015,18 +1015,126 @@ pub fn facts_and_base(worktree: &Path, base_oid: &str, repo: &Path, base_branch:
     (GitFacts { ahead, dirty, landed, head }, eff)
 }
 
+/// Most untracked files whose contents [`diff`] loads. A build folder that is not ignored can hold
+/// tens of thousands; the rest are counted in [`left_out_section`].
+const UNTRACKED_MAX_FILES: usize = 2_000;
+/// Most bytes of untracked files [`diff`] loads, all files together.
+const UNTRACKED_MAX_BYTES: u64 = 64 << 20;
+/// Most untracked files diffed one process at a time when [`diff_untracked_at_once`] fails.
+const UNTRACKED_MAX_SPAWNS: usize = 200;
+/// Most names [`left_out_section`] writes.
+const LEFT_OUT_MAX_NAMES: usize = 5;
+
 /// Everything the thread changed relative to its pinned base: commits, staged, unstaged and
-/// untracked files, as one unified diff.
+/// untracked files, as one unified diff. Tracked files come first, then untracked files in
+/// `git ls-files` order, then a note that names the untracked files that were too many or too big.
 pub fn diff(worktree: &Path, base_oid: &str) -> Result<String> {
     let mut out = git(worktree, &["diff", "--no-color", "--no-ext-diff", base_oid])?.stdout;
-    let untracked = git_ok(worktree, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
-    for f in untracked.lines().filter(|l| !l.is_empty()).take(200) {
+    let listed = git(worktree, &["ls-files", "-z", "--others", "--exclude-standard"]).ok().filter(|o| o.ok).map(|o| o.stdout).unwrap_or_default();
+    let (shown, mut left_out) = pick_untracked(worktree, &listed, UNTRACKED_MAX_FILES, UNTRACKED_MAX_BYTES);
+    if !shown.is_empty() {
+        match diff_untracked_at_once(worktree, &shown, base_oid.len()) {
+            Ok(d) => out.push_str(&d),
+            Err(_) => {
+                let (now, rest) = shown.split_at(shown.len().min(UNTRACKED_MAX_SPAWNS));
+                out.push_str(&diff_untracked_one_by_one(worktree, now));
+                left_out.splice(0..0, rest.iter().map(|f| f.0));
+            }
+        }
+    }
+    out.push_str(&left_out_section(&left_out));
+    Ok(out)
+}
+
+/// An untracked file: its path and its git file mode.
+type Untracked<'a> = (&'a str, &'static str);
+
+/// Split a `ls-files -z --others` listing into the files to diff and the paths over a limit.
+/// Nested repositories (listed as `dir/`) and files that are already gone are in neither.
+fn pick_untracked<'a>(worktree: &Path, listed: &'a str, max_files: usize, max_bytes: u64) -> (Vec<Untracked<'a>>, Vec<&'a str>) {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut shown, mut left_out, mut bytes) = (Vec::new(), Vec::new(), 0u64);
+    for path in listed.split('\0').filter(|p| !p.is_empty() && !p.ends_with('/')) {
+        if shown.len() >= max_files {
+            left_out.push(path);
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(worktree.join(path)) else { continue };
+        if bytes.saturating_add(meta.len()) > max_bytes {
+            left_out.push(path);
+            continue;
+        }
+        bytes += meta.len();
+        let executable = meta.permissions().mode() & 0o100 != 0;
+        let mode = if meta.is_symlink() { "120000" } else if executable { "100755" } else { "100644" };
+        shown.push((path, mode));
+    }
+    (shown, left_out)
+}
+
+/// The sections of `files`, from one `git diff` of the empty tree against a private index that
+/// lists only them. The worktree's own index is never opened for writing, and no object is
+/// written: the entries carry a placeholder id and no file times, so git reads the files.
+fn diff_untracked_at_once(worktree: &Path, files: &[Untracked<'_>], oid_len: usize) -> Result<String> {
+    // Index paths start at the top of the worktree; the listing starts at `worktree`.
+    if !worktree.join(".git").exists() {
+        bail!("{} is not the top of a worktree", worktree.display());
+    }
+    let empty_tree = if oid_len == 64 { "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" };
+    let entries: String = files.iter().map(|f| format!("{} {empty_tree} 0\t{}\0", f.1, f.0)).collect();
+    let index = crate::checkpoint::TempIndex::new();
+    let run = |args: &[&str], input: &str| -> Result<String> {
+        use std::io::Write;
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
+        cmd.arg("-C")
+            .arg(worktree)
+            // A split index would leave its shared half in the repository.
+            .args(["-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_INDEX_FILE", index.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = loom_engine::proc::spawn_locked(&mut cmd)?;
+        let wrote = child.stdin.take().map_or(Ok(()), |mut pipe| pipe.write_all(input.as_bytes()));
+        let out = child.wait_with_output()?;
+        wrote?;
+        if !out.status.success() {
+            bail!("git {}: {}", args.join(" "), out.status);
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    run(&["update-index", "-z", "--index-info"], &entries)?;
+    // `-O/dev/null` cancels a `diff.orderFile`, which never applied across untracked files.
+    run(&["diff", "--no-color", "--no-ext-diff", "-O/dev/null", empty_tree], "")
+}
+
+fn diff_untracked_one_by_one(worktree: &Path, files: &[Untracked<'_>]) -> String {
+    let mut out = String::new();
+    for f in files {
         // `--no-index` exits 1 when files differ; that is the success case here.
-        if let Ok(o) = git(worktree, &["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", f]) {
+        if let Ok(o) = git(worktree, &["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", f.0]) {
             out.push_str(&o.stdout);
         }
     }
-    Ok(out)
+    out
+}
+
+/// A last section that says which untracked files the diff does not show, so Review never drops
+/// one silently. Empty when nothing was left out. It has no lines, which Review would count as
+/// changes and offer to edit.
+fn left_out_section(paths: &[&str]) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let mut names: Vec<String> = paths.iter().take(LEFT_OUT_MAX_NAMES).map(|p| p.escape_debug().to_string()).collect();
+    if paths.len() > LEFT_OUT_MAX_NAMES {
+        names.push(format!("and {} more", paths.len() - LEFT_OUT_MAX_NAMES));
+    }
+    let title = format!("{} not shown, too many or too large: {}", crate::words::plural(paths.len(), "new file"), names.join(", "));
+    format!("diff --git a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}\n")
 }
 
 /// Committed diff (`base_oid..HEAD`) as `(stat, unified_diff)`, used by the pre-land Advisor.
@@ -2380,6 +2488,284 @@ pub(crate) mod tests {
         // Collisions fail safely.
         assert!(worktree_add(&repo, "loom/t-0001-a", &home.join("wt/c"), &base).is_err());
         assert!(worktree_add(&repo, "loom/t-0003-c", &a, &base).is_err());
+    }
+
+    /// [`diff`] as it was: one process per untracked file, 200 at most, names read line by line.
+    fn old_diff(worktree: &Path, base_oid: &str) -> String {
+        let mut out = git(worktree, &["diff", "--no-color", "--no-ext-diff", base_oid]).unwrap().stdout;
+        let untracked = git_ok(worktree, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+        for f in untracked.lines().filter(|l| !l.is_empty()).take(200) {
+            if let Ok(o) = git(worktree, &["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", f]) {
+                out.push_str(&o.stdout);
+            }
+        }
+        out
+    }
+
+    fn sections(diff: &str) -> Vec<String> {
+        format!("\n{diff}").split("\ndiff --git ").skip(1).map(|s| s.trim_end_matches('\n').to_owned()).collect()
+    }
+
+    /// Every path under `dir` with its size, mode and change time. A shared index has no time
+    /// here: git renews it on every read of a split index, as it did before.
+    fn listing(dir: &Path) -> Vec<String> {
+        use std::os::unix::fs::MetadataExt;
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).unwrap() {
+            let (p, m) = { let e = e.unwrap(); (e.path(), e.metadata().unwrap()) };
+            let changed = if p.to_string_lossy().contains("/sharedindex.") { 0 } else { m.ctime() * 1_000_000_000 + m.ctime_nsec() };
+            out.push(format!("{} {} {:o} {changed}", p.display(), m.len(), m.mode()));
+            if m.is_dir() {
+                out.extend(listing(&p));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The new diff equals the old one, came from the constant-spawn path, and wrote nothing.
+    fn assert_same_as_old(wt: &Path, base: &str, case: &str) {
+        let old = old_diff(wt, base);
+        let before = listing(&wt.join(".git"));
+        let new = diff(wt, base).unwrap();
+        assert_eq!(listing(&wt.join(".git")), before, "{case}: the repository changed");
+        assert_eq!(sections(&new), sections(&old), "{case}");
+        assert_eq!(new, old, "{case}");
+        let listed = git(wt, &["ls-files", "-z", "--others", "--exclude-standard"]).unwrap().stdout;
+        let (shown, left_out) = pick_untracked(wt, &listed, UNTRACKED_MAX_FILES, UNTRACKED_MAX_BYTES);
+        assert!(left_out.is_empty(), "{case}");
+        assert!(diff_untracked_at_once(wt, &shown, base.len()).is_ok(), "{case}: fell back");
+        assert!(sections(&new).len() > 15, "{case}: {}", sections(&new).len());
+    }
+
+    /// A repository (in a folder with a space) with tracked changes and one untracked file of
+    /// each kind the old code could show.
+    fn untracked_repo(tag: &str, init: &[&str]) -> (PathBuf, String) {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let r = temp_home(tag).join("re po");
+        fs::create_dir_all(r.join("sub/deep")).unwrap();
+        let run = |args: &[&str]| { let o = test_git(&r, args); assert!(o.ok, "git {args:?}: {}", o.stderr); };
+        run(&[&["init", "-q", "-b", "main"], init].concat());
+        run(&["config", "diff.up.textconv", "tr a-z A-Z <"]);
+        run(&["config", "filter.swap.clean", "sed s/a/CLEAN/"]);
+        let w = |p: &str, b: &[u8]| fs::write(r.join(p), b).unwrap();
+        w(".gitattributes", b"*.nodiff -diff\n*.conv diff=up\n*.crlf text eol=crlf\n*.swap filter=swap\n*.bin binary\n");
+        w(".gitignore", b"ignored/\n*.log\n");
+        w("sub/.gitattributes", b"*.txt -diff\n");
+        for f in ["edited", "deleted", "staged", "moved", "sub/kept"] {
+            w(f, format!("{f}\n").repeat(20).as_bytes());
+        }
+        commit(&r, "README.md", "hello\n", "init");
+        let base = resolve_oid(&r, "HEAD").unwrap();
+        w("edited", b"new text\n");
+        fs::remove_file(r.join("deleted")).unwrap();
+        // The same content under a new, untracked name: never a rename in Review.
+        fs::rename(r.join("moved"), r.join("moved-to")).unwrap();
+        w("staged", b"staged\n");
+        w("staged-new", b"staged new\n");
+        run(&["add", "staged", "staged-new"]);
+        w("intent", b"intent to add\n");
+        run(&["add", "-N", "intent"]);
+        w("-dash", b"dash\n");
+        w("a b", b"space\n");
+        w("a.bin", b"text, but marked binary\n");
+        w("a.conv", b"textconv\n");
+        w("a.crlf", b"one\r\ntwo\r\n");
+        w("a.nodiff", b"no diff\n");
+        w("a.swap", b"a clean filter\n");
+        w("carriage", b"one\r\ntwo\r\n");
+        w("empty", b"");
+        w("no-newline", b"no newline");
+        w("nul", b"a\0b");
+        w("sub/deep/x", b"deep\n");
+        w("sub/quiet.txt", b"not shown by sub/.gitattributes\n");
+        w("sub.txt", b"sorts between sub and sub/\n");
+        w("run.sh", b"#!/bin/sh\n");
+        fs::set_permissions(r.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        w("noise.log", b"ignored\n");
+        fs::create_dir_all(r.join("ignored")).unwrap();
+        w("ignored/x", b"ignored\n");
+        symlink("edited", r.join("link")).unwrap();
+        symlink("/nonexistent", r.join("dangling")).unwrap();
+        fs::create_dir_all(r.join("nested")).unwrap();
+        assert!(test_git(&r.join("nested"), &["init", "-q"]).ok);
+        w("nested/inner", b"another repository\n");
+        (r, base)
+    }
+
+    #[test]
+    fn untracked_diff_equals_one_process_per_file_under_every_config() {
+        let (r, base) = untracked_repo("git-untracked-config", &[]);
+        assert_same_as_old(&r, &base, "plain");
+        let order = r.join(".git/order");
+        fs::write(&order, "s*\n*.nodiff\n").unwrap();
+        for (key, value) in [
+            ("diff.noprefix", "true"),
+            ("diff.renames", "copies"),
+            ("diff.orderFile", order.to_str().unwrap()),
+            ("diff.context", "0"),
+            ("diff.relative", "true"),
+            ("diff.algorithm", "histogram"),
+            ("diff.external", "false"),
+            ("core.splitIndex", "true"),
+            ("core.fileMode", "false"),
+            ("core.symlinks", "false"),
+            ("core.autocrlf", "true"),
+            ("core.autocrlf", "input"),
+            ("core.safecrlf", "true"),
+            ("core.checkStat", "minimal"),
+            ("core.bigFileThreshold", "12"),
+            ("feature.manyFiles", "true"),
+            ("color.ui", "always"),
+        ] {
+            assert!(test_git(&r, &["config", key, value]).ok);
+            assert_same_as_old(&r, &base, &format!("{key}={value}"));
+            assert!(test_git(&r, &["config", "--unset", key]).ok);
+        }
+    }
+
+    #[test]
+    fn untracked_diff_equals_one_process_per_file_in_every_index_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let (r, base) = untracked_repo("git-untracked-index", &[]);
+        let run = |args: &[&str]| { let o = test_git(&r, args); assert!(o.ok, "git {args:?}: {}", o.stderr); };
+        // Attributes of a `.gitattributes` that is only in the index never counted for these files.
+        fs::remove_file(r.join(".gitattributes")).unwrap();
+        fs::remove_file(r.join("sub/.gitattributes")).unwrap();
+        assert_same_as_old(&r, &base, "deleted .gitattributes");
+        assert!(!diff(&r, &base).unwrap().contains("+TEXTCONV"));
+        run(&["checkout", "--", ".gitattributes", "sub/.gitattributes"]);
+        assert!(diff(&r, &base).unwrap().contains("+TEXTCONV"));
+        run(&["update-index", "--split-index"]);
+        assert_same_as_old(&r, &base, "split index");
+        run(&["update-index", "--no-split-index"]);
+        fs::write(r.join(".git/index.lock"), "").unwrap();
+        assert_same_as_old(&r, &base, "held index.lock");
+        fs::remove_file(r.join(".git/index.lock")).unwrap();
+        for d in [".git", ".git/objects"] {
+            fs::set_permissions(r.join(d), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        assert_same_as_old(&r, &base, "read-only .git");
+        for d in [".git", ".git/objects"] {
+            fs::set_permissions(r.join(d), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // A nested repository added as a submodule entry, with an untracked file in it.
+        assert!(test_git(&r.join("nested"), &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "n"]).ok);
+        run(&["add", "nested"]);
+        assert_same_as_old(&r, &base, "submodule");
+        run(&["rm", "-q", "-f", "--cached", "nested"]);
+        // One path in conflict.
+        let blob = git_ok(&r, &["rev-parse", "HEAD:edited"]).unwrap();
+        run(&["update-index", "--force-remove", "edited"]);
+        for stage in 1..=3 {
+            let line = format!("100644 {blob} {stage}\tedited\n");
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&r).args(["update-index", "--index-info"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").stdin(Stdio::piped());
+            let mut child = loom_engine::proc::spawn_locked(&mut c).unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), line.as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        assert!(!git_ok(&r, &["ls-files", "--unmerged"]).unwrap().is_empty());
+        assert_same_as_old(&r, &base, "unmerged index");
+        run(&["reset", "-q"]);
+        run(&["sparse-checkout", "set", "--no-cone", "/edited", "/staged"]);
+        assert!(!r.join("README.md").exists() && !r.join(".gitattributes").exists());
+        assert_same_as_old(&r, &base, "sparse checkout");
+    }
+
+    #[test]
+    fn untracked_diff_works_in_a_sha256_repository_and_below_the_top() {
+        let (r, base) = untracked_repo("git-untracked-sha256", &["--object-format=sha256"]);
+        assert_eq!(base.len(), 64);
+        assert_same_as_old(&r, &base, "sha256");
+        // Below the top of the worktree the constant-spawn path refuses, and the old one runs.
+        let sub = r.join("sub");
+        assert_eq!(diff(&sub, &base).unwrap(), old_diff(&sub, &base));
+        assert!(diff(&sub, &base).unwrap().contains("+deep"));
+    }
+
+    #[test]
+    fn untracked_diff_shows_names_the_old_one_dropped() {
+        let (r, base) = untracked_repo("git-untracked-names", &[]);
+        let names = ["caf\u{e9}", "new\nline", "quo\"te", "tab\there", "back\\slash", ":(glob)*", "[a]*", "trailing "];
+        for n in names {
+            fs::write(r.join(n), "odd name\n").unwrap();
+        }
+        // The old code took a link to a folder for the folder, and showed nothing.
+        std::os::unix::fs::symlink("sub", r.join("folder-link")).unwrap();
+        let (old, new) = (sections(&old_diff(&r, &base)), sections(&diff(&r, &base).unwrap()));
+        let added: Vec<&String> = new.iter().filter(|s| !old.contains(s)).collect();
+        assert_eq!(new.iter().filter(|s| old.contains(s)).collect::<Vec<_>>(), old.iter().collect::<Vec<_>>(), "old sections stay, in order");
+        // Shown before too: the two globs and `trailing ` unless it sorted last.
+        assert!(added.iter().filter(|s| s.contains("+odd name")).count() >= 5, "{added:#?}");
+        assert_eq!(new.iter().filter(|s| s.contains("+odd name")).count(), names.len());
+        assert!(added.iter().any(|s| s.starts_with("a/folder-link b/folder-link\nnew file mode 120000")), "{added:#?}");
+    }
+
+    #[test]
+    fn untracked_diff_survives_vanished_and_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let (r, base) = untracked_repo("git-untracked-gone", &[]);
+        let listed = git(&r, &["ls-files", "-z", "--others", "--exclude-standard"]).unwrap().stdout;
+        let (shown, _) = pick_untracked(&r, &listed, 100, u64::MAX);
+        fs::remove_file(r.join("a b")).unwrap();
+        let after = diff_untracked_at_once(&r, &shown, base.len()).unwrap();
+        assert_eq!(sections(&after).len(), shown.len() - 1, "gone after the listing: only that file is missing");
+        assert!(!pick_untracked(&r, &listed, 100, u64::MAX).0.iter().any(|f| f.0 == "a b"));
+        fs::set_permissions(r.join("empty"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(r.join("carriage"), fs::Permissions::from_mode(0o000)).unwrap();
+        diff_untracked_at_once(&r, &shown, base.len()).unwrap_err();
+        assert_eq!(diff(&r, &base).unwrap(), old_diff(&r, &base), "falls back to one process per file");
+    }
+
+    #[test]
+    fn untracked_diff_is_bounded_and_says_what_it_left_out() {
+        let r = temp_home("git-untracked-bounds").join("repo");
+        init_repo(&r);
+        let base = resolve_oid(&r, "HEAD").unwrap();
+        fs::create_dir_all(r.join("gen")).unwrap();
+        for i in 0..UNTRACKED_MAX_FILES + 60 {
+            fs::write(r.join(format!("gen/{i:05}")), "x\n").unwrap();
+        }
+        // Sparse on disk: takes no space, and must not be read.
+        fs::File::create(r.join("a-huge")).unwrap().set_len(8 << 30).unwrap();
+        let d = diff(&r, &base).unwrap();
+        let s = sections(&d);
+        assert_eq!(s.len(), UNTRACKED_MAX_FILES + 1);
+        let note = s.last().unwrap();
+        let title = "61 new files not shown, too many or too large: a-huge, gen/02000, gen/02001, gen/02002, gen/02003, and 56 more";
+        assert_eq!(note.trim_end(), format!("a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}"));
+        // More than 200 files, none dropped and no note: the old code stopped at 200.
+        for i in 217..UNTRACKED_MAX_FILES + 60 {
+            fs::remove_file(r.join(format!("gen/{i:05}"))).unwrap();
+        }
+        fs::remove_file(r.join("a-huge")).unwrap();
+        assert_eq!(sections(&old_diff(&r, &base)).len(), 200);
+        let d = diff(&r, &base).unwrap();
+        assert_eq!(sections(&d).len(), 217);
+        assert!(!d.contains("not shown"));
+    }
+
+    /// Times the old and the new diff in turn on a worktree that exists:
+    /// `BENCH_WT=<worktree> BENCH_BASE=<oid> BENCH_N=<runs>`, and
+    /// `BENCH_NEW=1` to leave the old one out.
+    #[test]
+    #[ignore = "bench"]
+    fn bench_review_diff() {
+        let var = |k: &str| std::env::var(k).ok();
+        let (wt, base) = (PathBuf::from(var("BENCH_WT").unwrap()), var("BENCH_BASE").unwrap());
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for _ in 0..var("BENCH_N").and_then(|n| n.parse().ok()).unwrap_or(7) {
+            for (ms, run) in [(&mut old, &(|| old_diff(&wt, &base)) as &dyn Fn() -> String), (&mut new, &|| diff(&wt, &base).unwrap())].into_iter().skip(usize::from(var("BENCH_NEW").is_some())) {
+                let t = Instant::now();
+                let d = run();
+                ms.push((t.elapsed().as_secs_f64() * 1e3, sections(&d).len(), d.len()));
+            }
+        }
+        for (name, ms) in [("old", &mut old), ("new", &mut new)].into_iter().filter(|(_, ms)| !ms.is_empty()) {
+            ms.sort_by(|a, b| a.0.total_cmp(&b.0));
+            println!("{name}: median {:.1} ms, min {:.1} ms, {} sections, {} bytes", ms[ms.len() / 2].0, ms[0].0, ms[0].1, ms[0].2);
+        }
     }
 
     #[test]
