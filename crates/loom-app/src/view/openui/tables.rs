@@ -11,7 +11,7 @@ use loom_core::pills::{self, PillTone};
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
-use super::{Cx, selectable};
+use super::{Cx, selectable, tipped};
 use crate::genui::TableUiState;
 use crate::state::UiState;
 use crate::{emphasis, theme};
@@ -147,11 +147,7 @@ impl Cx<'_> {
     fn datatable_pager(&self, idx: usize, win: PageWindow) -> El {
         let k = self.k;
         let (sc, ek, ck) = self.owner_keys();
-        let range_label = if win.total == 0 {
-            "0 rows".to_owned()
-        } else {
-            format!("{}\u{2013}{} of {}", win.start + 1, win.end, win.total)
-        };
+        let range_label = format!("{}\u{2013}{} of {}", win.start + 1, win.end, win.total);
         let (sc_p, ek_p, ck_p) = (sc.clone(), ek.clone(), ck.clone());
         let prev_btn = Button::new("Previous")
             .variant(ButtonVariant::Ghost)
@@ -228,10 +224,7 @@ fn wrap_with_chrome(
     let mut head = row().w_full().justify_between().center_y().gap(8.0);
     if let Some(cap) = caption {
         let (shown, tip) = cx.resolve(cap);
-        let mut lbl = selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted)).grow(1.0).shrink().min_w(0.0);
-        if let Some(tip) = tip {
-            lbl = lbl.help(tip);
-        }
+        let lbl = tipped(selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted)).grow(1.0).shrink().min_w(0.0), tip);
         head = head.child(lbl);
     } else {
         head = head.child(rune::spacer());

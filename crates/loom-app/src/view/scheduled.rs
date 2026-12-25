@@ -24,8 +24,8 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView, slug: &str) -> El {
     let mut stack = col()
         .key("sched-scroll-body")
         .w_full()
-        .px(super::overview::SHEET_PAD)
-        .pb(super::overview::SHEET_PAD)
+        .px(theme::SHEET_PAD)
+        .pb(theme::SHEET_PAD)
         .gap(10.0);
 
     if s.schedule_form.mode == ScheduleFormMode::Editing {
@@ -103,7 +103,7 @@ fn header_bar(s: &UiState, k: &Kit, sched: &loom_core::schedule::ProjectSchedule
     row()
         .key("sched-head")
         .w_full()
-        .px(super::overview::SHEET_PAD)
+        .px(theme::SHEET_PAD)
         .gap(8.0)
         .center_y()
         .child(trunc::end(theme::tech(k, budget_line.clone()).key("sched-budget"), budget_line).grow(1.0).shrink().min_w(0.0))

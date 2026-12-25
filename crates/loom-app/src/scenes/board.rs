@@ -129,7 +129,7 @@ fn comment(id: u64, path: &str, line: u32, text: &str, sent: bool) -> DiffCommen
     DiffComment { id, path: path.into(), side: loom_core::comments::Side::New, line, end_line: line, line_text: String::new(), text: text.into(), state: loom_core::comments::CommentState::Open, created: NOW - 1_200, sent: sent.then_some(NOW - 600) }
 }
 
-fn pr(number: u64, state: PrState, review: Option<&str>) -> PullRequest {
+pub(super) fn pr(number: u64, state: PrState, review: Option<&str>) -> PullRequest {
     PullRequest { comments: Vec::new(), number, url: format!("https://github.example.com/acme/storefront/pull/{number}"), state, review: review.map(str::to_owned), head: None, checked: NOW - 180, mergeable: None, base_ref: None, head_ref: None, failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0 }
 }
 

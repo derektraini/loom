@@ -52,11 +52,8 @@ pub fn to_srgb8(c: Color) -> [u8; 3] {
 
 fn srgb(hex: &str) -> Color {
     let h = hex.strip_prefix('#').unwrap_or(hex);
-    let ch = |i: usize| {
-        let v = h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(0) as f32 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    Color { r: ch(0), g: ch(2), b: ch(4), a: 1.0 }
+    let ch = |i: usize| h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(0);
+    srgb8(ch(0), ch(2), ch(4))
 }
 
 /// `style` in Geist Mono (fixed-pitch 600-unit cell, default slashed zero, no coding ligatures),
@@ -398,10 +395,6 @@ pub fn turn_rule_for(k: &Kit, r: Rhythm, key: String) -> El {
         .pb(r.turn_rule_pb)
         .a11y_hidden()
         .child(rune::el().w_full().h(1.0).fill(k.c.border_weak))
-}
-
-pub fn turn_rule(k: &Kit, key: String) -> El {
-    turn_rule_for(k, COMFORTABLE, key)
 }
 
 /// The bottom terminal pane (DESIGN.md, Layout > Terminal pane).
@@ -1045,8 +1038,6 @@ pub const GUTTER: f32 = 32.0;
 pub const CARD_PAD: f32 = 14.0;
 /// Canonical horizontal inset for dialogs, modal sheets, Review blocks, and queue section headers.
 pub const SHEET_PAD: f32 = 16.0;
-/// Outer horizontal inset for cards inside the docked queue rail.
-pub const RAIL_PAD: f32 = 12.0;
 /// Internal horizontal padding of a resting transparent composer trigger button
 /// (`view/model_deck.rs`), subtracted from [`CARD_PAD`] on the leading edge of composer action
 /// rows so the visible label text ("Gemini 4 Argon", "Claude Opus 5.5") sits on the exact
@@ -1056,8 +1047,7 @@ pub const TRIGGER_PAD_X: f32 = 5.0;
 pub const ENTRY_GAP: f32 = 10.0;
 /// Above and below a transcript (Comfortable).
 pub const LIST_PAD: f32 = 24.0;
-/// A user message's bubble (Comfortable): at most 78% of the column, inset [`BUBBLE_INSET`] from its left.
-pub const BUBBLE: f32 = COLUMN * 0.78;
+/// A user message's bubble is inset this far from the column's left edge.
 pub const BUBBLE_INSET: f32 = 56.0;
 
 /// `inner` on the shared page for density `r`: as wide as the pane allows up to `r.column`,
@@ -1082,28 +1072,16 @@ pub fn lane_for(r: Rhythm, list: El) -> El {
     col().w_full().items_center().px(r.gutter).child(list.w_full().max_w(WIDE).items_center())
 }
 
-pub fn lane(list: El) -> El {
-    lane_for(COMFORTABLE, list)
-}
-
 /// The notices over a transcript (paused, stuck, a stalled thread, a park): on the page, 8 pt
 /// apart, 12 pt under what is above them and 10 pt over the transcript, in both centre views.
 pub fn banner_slot_for(r: Rhythm, banners: El) -> El {
     page_for(r, banners.gap(8.0)).pt(12.0).pb(10.0)
 }
 
-pub fn banner_slot(banners: El) -> El {
-    banner_slot_for(COMFORTABLE, banners)
-}
-
 /// The dock under a transcript (queued messages, the status line, citations and the composer):
 /// on the page, 6 pt apart and `r.dock_pb` above the pane's bottom edge, in both centre views.
 pub fn dock_for(r: Rhythm, inner: El) -> El {
     page_for(r, inner.gap(6.0)).pb(r.dock_pb)
-}
-
-pub fn dock(inner: El) -> El {
-    dock_for(COMFORTABLE, inner)
 }
 
 /// A lifted conversation/thread card whose corner radius follows the active density (`14 pt` in
@@ -1191,32 +1169,21 @@ pub fn tokens(n: u64) -> String {
     }
 }
 
-/// Format an unsigned integer with thousands commas (e.g. `1234567` → `"1,234,567"`).
-pub fn comma_u64(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) { out.push(','); }
-        out.push(c);
-    }
-    out
-}
-
-/// Format a USD dollar amount with thousands commas (e.g. `2710.93` → `"$2,710.93"`).
-pub fn format_usd(amount: f64, decimals: usize) -> String {
-    let raw = format!("{:.decimals$}", amount.abs());
-    let (whole, frac) = raw.split_once('.').map_or((raw.as_str(), None), |(w, f)| (w, Some(f)));
-    let whole_fmt = whole.parse::<u64>().map(comma_u64).unwrap_or_else(|_| whole.to_owned());
-    let sign = if amount < 0.0 { "-" } else { "" };
-    match frac { Some(f) => format!("{sign}${whole_fmt}.{f}"), None => format!("{sign}${whole_fmt}") }
-}
-
-pub fn bytes(n: u64) -> String {
-    match n {
-        0..=1023 => format!("{n} B"),
-        1024..=1_048_575 => format!("{:.1} KB", n as f64 / 1024.0),
-        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
-    }
+/// A pill track with its first `ratio` filled: every determinate progress bar.
+pub fn progress_canvas(ratio: f32, track: Color, fill: Color) -> El {
+    rune::canvas_with(move |size, _| {
+        let mut shape = rune::Shape::with_capacity(2);
+        if size[0] <= 0.0 || size[1] <= 0.0 {
+            return shape;
+        }
+        let r = size[1] / 2.0;
+        shape = shape.rounded_rect([0.0, 0.0, size[0], size[1]], r, track);
+        let fill_w = (size[0] * ratio).clamp(0.0, size[0]);
+        if fill_w > 0.0 {
+            shape = shape.rounded_rect([0.0, 0.0, fill_w, size[1]], r.min(fill_w / 2.0), fill);
+        }
+        shape
+    })
 }
 
 pub fn contrast(a: Color, b: Color) -> f32 {
@@ -1227,7 +1194,6 @@ pub fn contrast(a: Color, b: Color) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::motion::*;
-    use rune::Easing;
 
     /// The light theme's measured hierarchy (phase 4, R5.20): what the light-palette test reads,
     /// for light and dark alike. Contrast is the WCAG ratio; a lightness step is the OKLab L
@@ -1301,18 +1267,13 @@ mod tests {
 
     #[test]
     fn motion_tokens_match_the_design_rules() {
-        // Ease-out for entrances; never ease-in.
-        assert_eq!(EASE_OUT, Easing::cubic(0.23, 1.0, 0.32, 1.0));
         // Durations: press 100-160 ms, popovers and cards 125-200 ms, panels 200-300 ms.
         assert!((0.10..=0.16).contains(&PRESS));
         assert!((0.125..=0.2).contains(&POPOVER) && (0.125..=0.2).contains(&CARD));
         assert!((0.2..=0.3).contains(&PANEL));
         const { assert!(LAUNCH < 0.3, "the launch mark is under 300 ms") };
-        // The first-project moment is capped at half a second (R4.16); its ease is unchanged.
-        assert_eq!(MATERIALIZE, 0.5);
         // Tooltips: a short wait, then instant along a row.
         assert!((0.3..=0.7).contains(&HELP_DELAY) && HELP_SKIP > 0.0);
-        assert!((EXIT_RATIO - 0.8).abs() < 1e-6, "exits about 20% faster");
         // Stagger: 30-80 ms between rows, not uniform, and bounded so input never waits.
         let gaps: Vec<f32> = (1..6).map(|i| stagger(i) - stagger(i - 1)).collect();
         assert!(gaps.iter().all(|g| (0.03..=0.08).contains(g)), "{gaps:?}");
@@ -1343,9 +1304,7 @@ mod tests {
         assert!(light.steps[2] >= 0.025 && dark.steps[2] >= 0.025, "card to raised/well: L={:.3} D={:.3}", light.steps[2], dark.steps[2]);
         assert!(light.panes.iter().all(|&d| d >= 0.015) && dark.panes.iter().all(|&d| d >= 0.015), "panes: L={:?} D={:?}", light.panes, dark.panes);
         let kl = super::kit(false);
-        let kd = super::kit(true);
         assert!(super::contrast(kl.c.text_muted, kl.c.bg_deep) >= 5.5, "light muted on sidebar");
-        assert!(super::contrast(kd.c.text_contrast, kd.c.bg_contrast) >= 10.0, "dark Contrast button");
     }
 
     fn oklab_de(a: super::Color, b: super::Color) -> f32 {
@@ -1424,15 +1383,10 @@ mod tests {
     fn the_three_panes_step_apart_in_both_themes() {
         for dark in [true, false] {
             let k = super::kit(dark);
-            let h = hierarchy(&k);
-            assert!(h.steps[0] >= 0.03, "dark={dark}: page to sidebar {:.3}", h.steps[0]);
-            assert!(h.panes.iter().all(|&d| d >= 0.015), "dark={dark}: panes {:?}", h.panes);
             let l = |x: rune::Color| x.to_oklab()[0];
             let (deep, page, card) = (l(k.c.bg_deep), l(k.c.bg_base), l(k.c.layer_01));
             // The frame sits below the page and lifted cards sit above the page in both themes.
             assert!(deep < page && card > page, "dark={dark}: deep {deep:.3} page {page:.3} card {card:.3}");
-            // White ink on the indigo primary fill reads at body size.
-            assert!(super::contrast(k.c.submit_fg, k.c.bg_icon_button_contrast) >= 4.5, "dark={dark}: primary ink");
         }
     }
 

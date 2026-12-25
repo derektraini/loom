@@ -92,9 +92,6 @@ fn visible_entry(e: &FileEntry) -> bool {
 }
 
 impl Files {
-    pub fn count(&self, slug: &str) -> usize {
-        self.by_project.get(slug).map_or(0, |v| v.iter().map(|(_, f)| f.iter().filter(|e| visible_entry(e)).count()).sum())
-    }
     pub fn count_in(&self, slug: &str, v: &ProjectView) -> usize {
         self.by_project.get(slug).map_or(0, |s| s.iter().filter(|(tid, _)| v.threads.iter().any(|t| &t.id == tid)).map(|(_, f)| f.iter().filter(|e| visible_entry(e)).count()).sum())
     }
@@ -500,7 +497,7 @@ fn thread_file(s: &UiState, k: &Kit, tid: &str, f: &FileEntry, inside: Option<St
     let folder = f.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or_default();
     let lead = match f.change {
         Some(c) => Sub::default().word(c.word()),
-        None => Sub::default().tech(&theme::bytes(f.size)),
+        None => Sub::default().tech(&loom_core::principles::human_bytes(f.size)),
     };
     let mut sub = lead.folder(folder);
     if f.title.is_some() {

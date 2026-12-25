@@ -102,6 +102,11 @@ fn large_tool_run_state() -> UiState {
     let v = s.view_mut().expect("current project view");
     let items = v.transcripts.get_mut("t-0001").expect("t-0001 transcript");
     let base_n = items.iter().map(|i| i.n).max().unwrap_or(10) + 1;
+    let call = |n, id, tool: &str, detail, status, step: &str| TranscriptItem {
+        n,
+        body: Item::Tool(ToolCall { text: String::new(), tool: tool.into(), id, status, detail, step: step.into(), duration_ms: None, exit_code: None }),
+        ts: 0,
+    };
     // 73-call run with 8 failed calls (matching the reported regression).
     for i in 0..73u64 {
         let status = if i < 8 { ToolStatus::Error } else { ToolStatus::Ok };
@@ -111,38 +116,12 @@ fn large_tool_run_state() -> UiState {
             2 => ("codemode", format!("script_{i}")),
             _ => ("Bash", format!("git status --short #{i}")),
         };
-        items.push(TranscriptItem {
-            n: base_n + i,
-            body: Item::Tool(ToolCall {
-                text: String::new(),
-                tool: tool.into(),
-                id: format!("call-{i}"),
-                status,
-                detail,
-                step: "Auditing S5 Coordinator integration".into(),
-                duration_ms: None,
-                exit_code: None,
-            }),
-            ts: 0,
-        });
+        items.push(call(base_n + i, format!("call-{i}"), tool, detail, status, "Auditing S5 Coordinator integration"));
     }
     // A second folded run below it, so the 73-call run sits near the bottom of the
     // stick_bottom viewport (the exact geometry that used to flash a blank viewport).
     for i in 0..24u64 {
-        items.push(TranscriptItem {
-            n: base_n + 100 + i,
-            body: Item::Tool(ToolCall {
-                text: String::new(),
-                tool: "Read".into(),
-                id: format!("call2-{i}"),
-                status: ToolStatus::Ok,
-                detail: format!("crates/loom-core/src/mod_{i}.rs"),
-                step: "Updating user-facing strings".into(),
-                duration_ms: None,
-                exit_code: None,
-            }),
-            ts: 0,
-        });
+        items.push(call(base_n + 100 + i, format!("call2-{i}"), "Read", format!("crates/loom-core/src/mod_{i}.rs"), ToolStatus::Ok, "Updating user-facing strings"));
     }
     s
 }

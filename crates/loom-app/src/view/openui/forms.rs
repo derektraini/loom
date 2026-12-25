@@ -9,6 +9,7 @@ pub(super) struct RangeSpec<'a> {
     pub(super) unit: Option<&'a str>,
 }
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -130,7 +131,7 @@ impl Cx<'_> {
         let idx = self.next_btn();
         let enabled = self.replies_live();
         let controls = self.controls.clone();
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let target = self.target.clone();
         let label_owned = self.resolve(label).0;
         let tmpl = message.map(str::to_owned);
@@ -148,11 +149,11 @@ impl Cx<'_> {
                 let st = s.genui_cards.card(&ck);
                 let vals = merged_values(&controls, st);
                 let check = validate_form(&controls, &vals);
-                if !check.errors.is_empty() {
-                    s.genui_cards.set_form_errors(&sc, &ek, &ck, check.errors);
+                let bad = !check.errors.is_empty();
+                s.genui_cards.set_form_errors(&sc, &ek, &ck, check.errors);
+                if bad {
                     return;
                 }
-                s.genui_cards.clear_form_errors(&sc, &ek, &ck);
                 let out = format_submit_message(tmpl.as_deref(), title_owned.as_deref(), &check.fields);
                 let action = loom_core::openui::Action::ToAssistant(out);
                 let ctx = (sc.clone(), ek.clone(), ck.clone());
@@ -186,29 +187,20 @@ impl Cx<'_> {
         let k = self.k;
         let enabled = self.replies_live();
         let err = self.field_err(bind).map(str::to_owned);
-        let edit_ref = self.stored.and_then(|st| st.text_edits.get(bind));
-        let owned_fallback;
-        let shown_edit = match edit_ref {
-            Some(ed) => ed,
-            None if default.is_empty() => &*EMPTY_FIELD_EDIT,
-            None => {
-                owned_fallback = TextEdit::new(default);
-                &owned_fallback
-            }
-        };
+        let shown_edit = self.field_edit(bind, default);
         let ph = placeholder.map(str::to_owned).unwrap_or_else(|| match kind {
             InputKind::Text => format!("Enter {label}…"),
             InputKind::Number => "0".to_owned(),
             InputKind::Email => "name@example.com".to_owned(),
             InputKind::Url => "https://…".to_owned(),
         });
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let (sc2, ek2, ck2) = (sc.clone(), ek.clone(), ck.clone());
         let b1 = bind.to_owned();
         let b2 = bind.to_owned();
         let init_val = default.to_owned();
         let key = format!("{}:field:{bind}", self.key);
-        let ti = TextInput::new(shown_edit)
+        let ti = TextInput::new(&shown_edit)
             .label(label.to_owned())
             .placeholder(ph)
             .width(None)
@@ -216,11 +208,16 @@ impl Cx<'_> {
             .invalid(err.is_some())
             .on_edit(move |s: &mut UiState| s.genui_cards.field_edit_mut(&sc, &ek, &ck, &b1, &init_val))
             .on_change(move |s: &mut UiState, _: &mut Tx| s.genui_cards.on_field_text_change(&sc2, &ek2, &ck2, &b2));
-        let mut c = col().w_full().gap(4.0).child(field_label(k, label, required)).child(ti.build(k).key(key));
-        if let Some(e) = field_error(k, err.as_deref()) {
-            c = c.child(e);
+        col().w_full().gap(4.0).child(field_label(k, label, required)).child(ti.build(k).key(key)).children(field_error(k, err.as_deref()))
+    }
+
+    /// What a text field shows: the edit under way, else its default.
+    fn field_edit(&self, bind: &str, default: &str) -> Cow<'_, TextEdit> {
+        match self.stored.and_then(|st| st.text_edits.get(bind)) {
+            Some(ed) => Cow::Borrowed(ed),
+            None if default.is_empty() => Cow::Borrowed(&*EMPTY_FIELD_EDIT),
+            None => Cow::Owned(TextEdit::new(default)),
         }
-        c
     }
 
     pub(super) fn textarea_node(
@@ -235,23 +232,14 @@ impl Cx<'_> {
         let k = self.k;
         let enabled = self.replies_live();
         let err = self.field_err(bind).map(str::to_owned);
-        let edit_ref = self.stored.and_then(|st| st.text_edits.get(bind));
-        let owned_fallback;
-        let shown_edit = match edit_ref {
-            Some(ed) => ed,
-            None if default.is_empty() => &*EMPTY_FIELD_EDIT,
-            None => {
-                owned_fallback = TextEdit::new(default);
-                &owned_fallback
-            }
-        };
-        let (sc, ek, ck) = self.card_ctx();
+        let shown_edit = self.field_edit(bind, default);
+        let (sc, ek, ck) = self.owner_keys();
         let (sc2, ek2, ck2) = (sc.clone(), ek.clone(), ck.clone());
         let b1 = bind.to_owned();
         let b2 = bind.to_owned();
         let init_val = default.to_owned();
         let key = format!("{}:field:{bind}", self.key);
-        let ta = TextArea::new(shown_edit)
+        let ta = TextArea::new(&shown_edit)
             .label(label.to_owned())
             .placeholder(placeholder.unwrap_or("Enter details…").to_owned())
             .width(None)
@@ -260,11 +248,7 @@ impl Cx<'_> {
             .invalid(err.is_some())
             .on_edit(move |s: &mut UiState| s.genui_cards.field_edit_mut(&sc, &ek, &ck, &b1, &init_val))
             .on_change(move |s: &mut UiState, _: &mut Tx| s.genui_cards.on_field_text_change(&sc2, &ek2, &ck2, &b2));
-        let mut c = col().w_full().gap(4.0).child(field_label(k, label, required)).child(ta.build(k).key(key));
-        if let Some(e) = field_error(k, err.as_deref()) {
-            c = c.child(e);
-        }
-        c
+        col().w_full().gap(4.0).child(field_label(k, label, required)).child(ta.build(k).key(key)).children(field_error(k, err.as_deref()))
     }
 
     pub(super) fn select_node(
@@ -280,7 +264,7 @@ impl Cx<'_> {
         let cur = self.field_text_val(bind, default);
         let err = self.field_err(bind).map(str::to_owned);
         let open = enabled && self.stored.and_then(|st| st.open_select.as_deref()) == Some(bind);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let b_toggle = bind.to_owned();
         let key = format!("{}:field:{bind}", self.key);
         let picked = options.iter().find(|o| o.value == cur).map_or(cur.as_str(), |o| o.label.as_str());
@@ -313,15 +297,12 @@ impl Cx<'_> {
         if open {
             c = c.child(self.select_menu(bind, options, &cur));
         }
-        if let Some(e) = field_error(k, err.as_deref()) {
-            c = c.child(e);
-        }
-        c
+        c.children(field_error(k, err.as_deref()))
     }
 
     fn select_menu(&self, bind: &str, options: &[FieldOption], cur: &str) -> El {
         let k = self.k;
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let mut menu = col().w_full().px(4.0).py(4.0).gap(2.0).radius(8.0).fill(k.c.layer_02).border(1.0, k.c.border_weak);
         for (i, opt) in options.iter().enumerate() {
             let active = opt.value == cur;
@@ -359,7 +340,7 @@ impl Cx<'_> {
         let cur = self.field_text_val(bind, default);
         let selected = options.iter().position(|o| o.value == cur).unwrap_or(0);
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let b_s = bind.to_owned();
         let opts_owned = options.to_vec();
         let seg_kit = theme::segmented_kit(k);
@@ -389,7 +370,7 @@ impl Cx<'_> {
         let enabled = self.replies_live();
         let cur = self.field_text_val(bind, default);
         let err = self.field_err(bind).map(str::to_owned);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let mut group = RadioGroup::new();
         for opt in options {
             let (sc_o, ek_o, ck_o) = (sc.clone(), ek.clone(), ck.clone());
@@ -403,22 +384,18 @@ impl Cx<'_> {
                 });
             group = group.item(item);
         }
-        let mut c = col()
+        col()
             .w_full()
             .gap(4.0)
             .child(field_label(k, label, required))
-            .child(group.build(k).label(label.to_owned()).key(format!("{}:field:{bind}", self.key)));
-        if let Some(e) = field_error(k, err.as_deref()) {
-            c = c.child(e);
-        }
-        c
+            .child(group.build(k).label(label.to_owned()).key(format!("{}:field:{bind}", self.key))).children(field_error(k, err.as_deref()))
     }
 
     pub(super) fn toggle_node(&mut self, label: &str, bind: &str, default: bool, description: Option<&str>) -> El {
         let k = self.k;
         let enabled = self.replies_live();
         let on = self.field_bool_val(bind, default);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let b_t = bind.to_owned();
         let sw = Switch::new(on)
             .label(label.to_owned())
@@ -440,7 +417,7 @@ impl Cx<'_> {
         let k = self.k;
         let enabled = self.replies_live();
         let on = self.field_bool_val(bind, default);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let b_c = bind.to_owned();
         let mut cb = Checkbox::new(on)
             .label(label.to_owned())
@@ -463,7 +440,7 @@ impl Cx<'_> {
         let k = self.k;
         let enabled = self.replies_live();
         let cur = self.field_num_val(bind, r.default).clamp(r.min, r.max);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let (sc2, ek2, ck2) = (sc.clone(), ek.clone(), ck.clone());
         let (b1, b2) = (bind.to_owned(), bind.to_owned());
         let down_val = (cur - r.step).max(r.min);
@@ -508,7 +485,7 @@ impl Cx<'_> {
         let k = self.k;
         let enabled = self.replies_live();
         let cur = self.field_num_val(bind, r.default).clamp(r.min, r.max);
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let b_s = bind.to_owned();
         let shown = format_num(cur as f32, r.unit);
         let key = format!("{}:field:{bind}", self.key);
@@ -543,7 +520,7 @@ impl Cx<'_> {
             Some(FieldValue::List(bits)) if bits.len() == items.len() => bits.clone(),
             _ => defaults.clone(),
         };
-        let (sc, ek, ck) = self.card_ctx();
+        let (sc, ek, ck) = self.owner_keys();
         let mut c = col().w_full().gap(6.0);
         for (i, ((label, _), &on)) in items.iter().zip(current.iter()).enumerate() {
             let (sc_i, ek_i, ck_i) = (sc.clone(), ek.clone(), ck.clone());
@@ -566,62 +543,19 @@ impl Cx<'_> {
 
 /// Returns true if a node tree contains a chart or table worth expanding in the wide modal.
 pub(super) fn has_expandable_viz(nodes: &[Node]) -> bool {
-    for n in nodes {
-        match n {
+    nodes.iter().flat_map(Node::walk).any(|n| {
+        matches!(
+            n,
             Node::BarChart { .. }
-            | Node::BarList { .. }
-            | Node::LineChart { .. }
-            | Node::AreaChart { .. }
-            | Node::ShareBar { .. }
-            | Node::DonutChart { .. }
-            | Node::Table { .. }
-            | Node::DataTable { .. } => return true,
-            Node::Card { children, .. }
-            | Node::Stack { children, .. }
-            | Node::Row { children, .. }
-            | Node::Form { children, .. } => {
-                if has_expandable_viz(children) {
-                    return true;
-                }
-            }
-            Node::Tabs { items } => {
-                if items.iter().any(|t| has_expandable_viz(std::slice::from_ref(&t.content))) {
-                    return true;
-                }
-            }
-            Node::Disclosure { content, .. } => {
-                if has_expandable_viz(std::slice::from_ref(content.as_ref())) {
-                    return true;
-                }
-            }
-            Node::Heading { .. }
-            | Node::Text { .. }
-            | Node::Badge { .. }
-            | Node::KeyValue { .. }
-            | Node::Checklist { .. }
-            | Node::Progress { .. }
-            | Node::Button { .. }
-            | Node::Notice { .. }
-            | Node::Metrics { .. }
-            | Node::Metric(_)
-            | Node::Ring { .. }
-            | Node::Sparkline { .. }
-            | Node::Steps { .. }
-            | Node::Choice { .. }
-            | Node::Suggestions { .. }
-            | Node::Submit { .. }
-            | Node::Input { .. }
-            | Node::TextArea { .. }
-            | Node::Select { .. }
-            | Node::Segmented { .. }
-            | Node::Radio { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Stepper { .. }
-            | Node::Slider { .. } => {}
-        }
-    }
-    false
+                | Node::BarList { .. }
+                | Node::LineChart { .. }
+                | Node::AreaChart { .. }
+                | Node::ShareBar { .. }
+                | Node::DonutChart { .. }
+                | Node::Table { .. }
+                | Node::DataTable { .. }
+        )
+    })
 }
 
 /// Extract form control metadata for a parsed document once per render.

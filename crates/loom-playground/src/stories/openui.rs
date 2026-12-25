@@ -1,4 +1,4 @@
-//! Tier 1 lab: `Components/OpenUI Cards` — live `loom_app::view::openui::render` +
+//! Tier 1 lab: `Components/OpenUI Cards` — live `loom_app::view::openui::render_live` +
 //! `loom_core::openui::parse` DSL editor, real `Confirm::OpenUi` confirmation dialog, and
 //! parse-fallback inspection.
 

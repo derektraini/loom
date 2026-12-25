@@ -33,7 +33,7 @@ fn context_head(s: &UiState, k: &Kit) -> El {
     let search = search.on_edit(|s: &mut UiState| &mut s.files.query).on_key(|s: &mut UiState, ev: &rune::KeyEvent, _: &mut Tx| {
         if ev.key == rune::Key::Escape && !s.files.query.text.is_empty() { s.files.query.clear(); s.files.content.clear(); s.files.content_for.clear(); true } else { false }
     }).build(k).key("files-search");
-    row().w_full().px(super::overview::SHEET_PAD).pb(8.0).gap(6.0).center_y().child(col().grow(1.0).shrink().min_w(0.0).child(search)).child(add_files).child(add_folder)
+    row().w_full().px(theme::SHEET_PAD).pb(8.0).gap(6.0).center_y().child(col().grow(1.0).shrink().min_w(0.0).child(search)).child(add_files).child(add_folder)
 }
 
 /// Total visible files in the Files tab (pinned Lasting Principles + explicitly added library
@@ -101,7 +101,7 @@ fn context_list(k: &Kit, slug: &str, query: &str, lib_dir: PathBuf, rows: Vec<Fi
     let list = col()
         .key("context-list")
         .w_full()
-        .px(super::overview::SHEET_PAD - 8.0)
+        .px(theme::SHEET_PAD - 8.0)
         .pb(16.0)
         .gap(2.0)
         .growth(rune::GrowthSpec::default())
@@ -136,7 +136,7 @@ pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
                 s.files.query.clear(); s.files.content.clear(); s.files.content_for.clear(); tx.focus("files-search", false);
             }).build(k).press_scale(theme::motion::PRESS_SCALE).key("files-search-clear")
         });
-        col().key("context-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(text(title).font(k.ty.ui_medium).color(k.c.text_base)).child(text(words).font(k.ty.caption()).color(k.c.text_muted).wrap().align(rune::Align::Center).max_w(440.0)).children(clear_btn.map(|b| row().pt(4.0).child(b)))
+        col().key("context-empty").w_full().grow(1.0).center().padding(24.0).gap(6.0).child(crate::scope::empty_scope(96.0, 60.0, k.c.text_faint)).child(text(title).font(k.ty.ui_medium).color(k.c.text_base)).child(text(words).font(k.ty.caption()).color(k.c.text_muted).wrap().align(rune::Align::Center).max_w(440.0)).children(clear_btn.map(|b| row().pt(4.0).child(b)))
     } else {
         context_list(k, &slug, &query, lib_dir, rows)
     };
@@ -203,7 +203,7 @@ fn item(s: &UiState, k: &Kit, it: &LibItem, abs: PathBuf, slug: String) -> El {
     // `files/<folder>/<name>` for what you added; `artifacts/<thread>/<folder>/<name>` for what a thread kept.
     let rest = it.path.strip_prefix("files/").or_else(|| it.path.strip_prefix("artifacts/").and_then(|p| p.split_once('/').map(|(_, r)| r))).unwrap_or(&it.path);
     let folder = rest.rsplit_once('/').map(|(d, _)| d).unwrap_or_default();
-    let mut sub = Sub::default().tech(&theme::bytes(it.size));
+    let mut sub = Sub::default().tech(&loom_core::principles::human_bytes(it.size));
     if it.versions.len() > 1 {
         sub = sub.then().tech(&loom_core::words::plural(it.versions.len(), "version"));
     }
@@ -235,7 +235,7 @@ fn principle_item(s: &UiState, k: &Kit, pv: &loom_core::principles::PrincipleVie
     let abs = PathBuf::from(&pv.abs_path);
     let file_name = pv.display_path.rsplit('/').next().unwrap_or(&pv.display_path).to_owned();
     let bytes = if pv.current_bytes > 0 { pv.current_bytes } else { e.full_bytes };
-    let mut sub = Sub::default().tech(&theme::bytes(bytes));
+    let mut sub = Sub::default().tech(&loom_core::principles::human_bytes(bytes));
     if !e.digest.is_empty() {
         sub = sub.then().tech(&format!("{} digest", loom_core::principles::human_bytes(e.digest.len() as u64)));
     }

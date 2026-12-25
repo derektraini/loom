@@ -24,7 +24,6 @@ type CloseFn = std::rc::Rc<dyn Fn(&mut UiState)>;
 
 #[derive(Clone, Copy)]
 enum DialogHeight {
-    Standard,
     Fit,
     Fixed(f32),
     Max(f32),
@@ -44,8 +43,6 @@ pub struct Dialog {
     close: Option<CloseFn>,
 }
 
-/// The kit's standard dialog height, for a dialog that does not fit its content.
-const STANDARD_H: f32 = 368.0;
 /// The panel's padding at the top, sides and bottom, as the kit's.
 const PAD: f32 = theme::SHEET_PAD;
 /// The space between the header and the body: small, so the title leads into the form.
@@ -53,7 +50,7 @@ const BODY_TOP: f32 = 4.0;
 
 impl Dialog {
     pub fn new(key: impl Into<String>, title: impl Into<String>) -> Dialog {
-        Dialog { key: key.into(), title: title.into(), description: None, subtitle: None, body: Vec::new(), open: false, width: 480.0, height: DialogHeight::Standard, bleed: false, close: None }
+        Dialog { key: key.into(), title: title.into(), description: None, subtitle: None, body: Vec::new(), open: false, width: 480.0, height: DialogHeight::Fit, bleed: false, close: None }
     }
     pub fn open(mut self, open: bool) -> Dialog { self.open = open; self }
     pub fn description(mut self, d: impl Into<String>) -> Dialog { self.description = Some(d.into()); self }
@@ -69,8 +66,8 @@ impl Dialog {
     /// The body runs to the panel's sides and bottom: a scrolling list sets its own padding, so
     /// its scroll bar sits at the panel's edge.
     pub fn bleed(mut self) -> Dialog { self.bleed = true; self }
-    /// Size the panel to its content, not the standard height (a confirmation, a short form).
-    pub fn fit(mut self) -> Dialog { if !matches!(self.height, DialogHeight::Fixed(_)) { self.height = DialogHeight::Fit; } self }
+    /// Size the panel to its content (a confirmation, a short form).
+    pub fn fit(mut self) -> Dialog { self.height = DialogHeight::Fit; self }
     /// What the close button, Escape and a click outside do. Without it the dialog closes only
     /// from its own controls, and shows no close button.
     pub fn on_close(mut self, f: impl Fn(&mut UiState) + 'static) -> Dialog { self.close = Some(std::rc::Rc::new(f)); self }
@@ -97,7 +94,6 @@ impl Dialog {
             DialogHeight::Fixed(h) => (col().h(h), body.grow(1.0)),
             DialogHeight::Max(h) => (col().max_h(h), body),
             DialogHeight::Fit => (col(), body),
-            DialogHeight::Standard => (col().h(STANDARD_H), body.grow(1.0)),
         };
         let panel = panel
             .key(format!("{}-dialog", self.key))
@@ -172,30 +168,7 @@ pub fn fork_thread_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
                 .key("fork-prompt"),
         )
         .build(k);
-    let footer = row()
-        .w_full()
-        .pt(6.0)
-        .gap(8.0)
-        .center_y()
-        .child(rune::spacer())
-        .child(
-            rune_kit::Button::new("Cancel")
-                .variant(rune_kit::ButtonVariant::Ghost)
-                .control_size(rune_kit::ControlSize::Regular)
-                .on_press(|s: &mut UiState| s.fork_dialog = crate::state::ForkDialog::default())
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("fork-cancel"),
-        )
-        .child(
-            rune_kit::Button::new("Fork thread")
-                .variant(rune_kit::ButtonVariant::Contrast)
-                .control_size(rune_kit::ControlSize::Regular)
-                .on_press(|s: &mut UiState| submit_fork(s))
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("fork-submit"),
-        );
+    let footer = form_footer(k, "fork", |s| s.fork_dialog = crate::state::ForkDialog::default(), rune_kit::Button::new("Fork thread").on_press(submit_fork));
     Dialog::new("fork-thread", "Fork into new worktree")
         .subtitle(d.source_title.clone())
         .description("Duplicates committed HEAD into an independent worktree. Uncommitted edits stay in the original thread.")
@@ -241,33 +214,17 @@ fn checkout_pr_repo_picker(k: &Kit, repos: &[String], active_repo: Option<&str>)
     rune_kit::Field::new().label("Repository").control(picker).build(k)
 }
 
-fn checkout_pr_footer(k: &Kit, can_submit: bool) -> El {
+/// A form dialog's last row: Cancel, then `submit` in the Contrast fill.
+fn form_footer(k: &Kit, key: &str, cancel: fn(&mut UiState), submit: rune_kit::Button) -> El {
+    let button = |b: rune_kit::Button, variant, name: &str| b.variant(variant).control_size(rune_kit::ControlSize::Regular).build(k).press_scale(theme::motion::PRESS_SCALE).key(format!("{key}-{name}"));
     row()
         .w_full()
         .pt(6.0)
         .gap(8.0)
         .center_y()
         .child(rune::spacer())
-        .child(
-            rune_kit::Button::new("Cancel")
-                .variant(rune_kit::ButtonVariant::Ghost)
-                .control_size(rune_kit::ControlSize::Regular)
-                .on_press(|s: &mut UiState| s.checkout_pr_dialog = crate::state::CheckoutPrDialog::default())
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("checkout-pr-cancel"),
-        )
-        .child(
-            rune_kit::Button::new("Check out PR")
-                .variant(rune_kit::ButtonVariant::Contrast)
-                .control_size(rune_kit::ControlSize::Regular)
-                .disabled(!can_submit)
-                .help(if can_submit { "Fetch the pull request into a new worktree thread" } else { "Enter a pull request number or URL first" })
-                .on_press(|s: &mut UiState| submit_checkout_pr(s))
-                .build(k)
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("checkout-pr-submit"),
-        )
+        .child(button(rune_kit::Button::new("Cancel").on_press(cancel), rune_kit::ButtonVariant::Ghost, "cancel"))
+        .child(button(submit, rune_kit::ButtonVariant::Contrast, "submit"))
 }
 
 /// Modal to fetch a GitHub PR (`#123` or URL) into a new independent worktree thread.
@@ -314,12 +271,16 @@ pub fn checkout_pr_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         )
         .build(k);
     let can_submit = !d.pr_ref.text.trim().is_empty();
+    let submit = rune_kit::Button::new("Check out PR")
+        .disabled(!can_submit)
+        .help(if can_submit { "Fetch the pull request into a new worktree thread" } else { "Enter a pull request number or URL first" })
+        .on_press(submit_checkout_pr);
     Dialog::new("checkout-pr", "Check out pull request")
         .description("Fetches the PR commit into a fresh local worktree on `origin` and auto-links stacked PRs.")
         .fit()
         .width(460.0)
         .open(true)
         .on_close(|s: &mut UiState| s.checkout_pr_dialog = crate::state::CheckoutPrDialog::default())
-        .child(body.child(prompt_field).child(checkout_pr_footer(k, can_submit)))
+        .child(body.child(prompt_field).child(form_footer(k, "checkout-pr", |s| s.checkout_pr_dialog = crate::state::CheckoutPrDialog::default(), submit)))
         .build(k, layer);
 }

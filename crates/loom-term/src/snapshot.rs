@@ -10,7 +10,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{RenderableCursor, Term, TermDamage, TermMode, point_to_viewport};
+use alacritty_terminal::term::{RenderableCursor, Term, TermDamage, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
 
 /// A colour as the app should resolve it: roles and ANSI slots go through Loom's terminal
@@ -164,46 +164,6 @@ pub struct Selection {
     pub block: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct FrameModes(u8);
-
-impl FrameModes {
-    pub const NONE: Self = Self(0);
-    pub const APP_CURSOR: Self = Self(1 << 0);
-    pub const BRACKETED_PASTE: Self = Self(1 << 1);
-    pub const ALT_SCREEN: Self = Self(1 << 2);
-
-    pub const fn contains(self, mode: Self) -> bool {
-        (self.0 & mode.0) == mode.0
-    }
-
-    pub const fn app_cursor(self) -> bool {
-        self.contains(Self::APP_CURSOR)
-    }
-
-    pub const fn bracketed_paste(self) -> bool {
-        self.contains(Self::BRACKETED_PASTE)
-    }
-
-    pub const fn alt_screen(self) -> bool {
-        self.contains(Self::ALT_SCREEN)
-    }
-
-    fn from_term(mode: TermMode) -> Self {
-        let mut bits = 0u8;
-        if mode.contains(TermMode::APP_CURSOR) {
-            bits |= Self::APP_CURSOR.0;
-        }
-        if mode.contains(TermMode::BRACKETED_PASTE) {
-            bits |= Self::BRACKETED_PASTE.0;
-        }
-        if mode.contains(TermMode::ALT_SCREEN) {
-            bits |= Self::ALT_SCREEN.0;
-        }
-        Self(bits)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub cols: u16,
@@ -216,7 +176,6 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
     pub selection: Option<Selection>,
     pub display_offset: usize,
-    pub modes: FrameModes,
 }
 
 impl Frame {
@@ -299,7 +258,6 @@ fn frame<T: EventListener>(term: &Term<T>, full: bool, lines: &[usize]) -> Frame
         cursor: viewport_cursor(content.cursor, offset, screen),
         selection: content.selection.and_then(|s| viewport_selection(s, offset, screen, cols)),
         display_offset: offset,
-        modes: FrameModes::from_term(content.mode),
     }
 }
 
@@ -565,13 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn modes_follow_the_shell() {
-        let mut t = term(b"\x1b[?1h\x1b[?2004h", 10, 2);
-        let f = take(&mut t, false);
-        assert!(f.modes.app_cursor() && f.modes.bracketed_paste() && !f.modes.alt_screen());
-    }
-
-    #[test]
     fn osc8_links_and_soft_wraps_are_reported() {
         let mut t = term(
             b"\x1b]8;;https://x.test\x1b\\link\x1b]8;;\x1b\\ abcdefgh",
@@ -685,7 +636,6 @@ mod tests {
             assert_frame_valid(&got);
             assert_eq!(got.rows, expected.rows, "chunk_size={chunk_size} rows diverged");
             assert_eq!(got.cursor, expected.cursor, "chunk_size={chunk_size} cursor diverged");
-            assert_eq!(got.modes, expected.modes, "chunk_size={chunk_size} modes diverged");
         }
     }
 

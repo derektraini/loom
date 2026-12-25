@@ -2,7 +2,7 @@
 //! (`Runtime::accessibility_json` and `Runtime::accessibility_action`), not pointer coordinates.
 //!
 //! Ported in spirit from vercel-labs/ui (`@ui-sdk/core/agent` `snapshot`/`act` and
-//! `@ui-sdk/core/testing` `checkPattern`; see docs/research/vercel-labs-ui.md):
+//! `@ui-sdk/core/testing` `checkPattern`):
 //!
 //! - [`snapshot`] lists every control with its name, value, states and actions; [`find`] takes a
 //!   control by key or by the whole words of its name and refuses a name two controls share;

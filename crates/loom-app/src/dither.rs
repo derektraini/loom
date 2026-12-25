@@ -282,12 +282,6 @@ fn field_shape(frame: Frame, size: [f32; 2], ink: Color, accent: Color) -> Shape
 
 // ---- still pictures -------------------------------------------------------------------------
 
-/// A still Strand ideation picture for empty states: loose asymmetric filaments on a quiet dot
-/// bed, echoing Icon A (Converging Strands). No motion, ever.
-pub fn loom_illustration(w: f32, h: f32, ink: Color) -> El {
-    crate::scope::empty_scope(w, h, ink)
-}
-
 /// Unsigned Euclidean distance from `(u, v)` to the ellipse `(u / a)^2 + (v / b)^2 = 1`.
 fn ellipse_dist(u: f32, v: f32, a: f32, b: f32) -> f32 {
     let ((x, y), ab2) = ((u.abs(), v.abs()), b * b - a * a);

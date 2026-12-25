@@ -13,7 +13,7 @@ fn close(s: &mut UiState) {
     s.new_project = NewProject { explore: true, ..NewProject::default() };
 }
 
-fn create(s: &mut UiState) {
+pub(super) fn create(s: &mut UiState) {
     let name = s.new_project.name.text.trim().to_owned();
     if name.is_empty() {
         s.new_project.error = "Give the project a name.".into();
@@ -23,7 +23,7 @@ fn create(s: &mut UiState) {
     let repo_git = std::mem::take(&mut s.onboarding.repo_git);
     let (mut repos, mut files) = (Vec::new(), np.files);
     for p in np.repos {
-        if repo_git.get(&p) == Some(&None) { files.push(p); } else { repos.push(p); }
+        if repo_git.get(&p) != Some(&None) { repos.push(p); } else if !files.contains(&p) { files.push(p); }
     }
     s.startup.create_phase = crate::state::CreatePhase::Creating;
     s.send(Command::CreateProject { name, goal: np.goal.text.trim().to_owned(), repos, files, explore: np.explore });

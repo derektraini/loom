@@ -1,9 +1,10 @@
 //! Sidebar: the project list, New project, and archived projects. Pinned projects sit on top;
 //! both groups follow the chosen sort, and a filter narrows them by name or status.
 
-use crate::state::{ProjectView, RailHoverTarget, UiState};
+use crate::state::{ProjectView, UiState};
 use crate::theme;
 use crate::trunc;
+use crate::urgency::{needs_you_safeguards, unloaded, unrouted_messages};
 use loom_core::hub::Command;
 use loom_core::model::{DisplayState, Project, ProjectSort, ProjectStatus, SidebarMode, ThreadMeta, ThreadState, Wait};
 use loom_core::words::plural;
@@ -28,11 +29,11 @@ fn rail_hover_delay(s: &UiState) -> Duration {
     }
 }
 
-fn on_rail_hover(s: &mut UiState, target: RailHoverTarget, inside: bool) {
+fn on_rail_hover(s: &mut UiState, slug: String, inside: bool) {
     if crate::layers::has_overlay(s) { s.sidebar_ui.rail_hover = None; return; }
     if inside {
-        s.sidebar_ui.rail_hover = Some(target);
-    } else if s.sidebar_ui.rail_hover.as_ref() == Some(&target) {
+        s.sidebar_ui.rail_hover = Some(slug);
+    } else if s.sidebar_ui.rail_hover.as_ref() == Some(&slug) {
         s.sidebar_ui.rail_hover = None;
         s.sidebar_ui.rail_hover_warm_until = s.clock + theme::motion::HELP_SKIP;
     }
@@ -92,11 +93,10 @@ fn expanded_action_row(
 
 /// One-Spine utility button in Collapsed mode (`32×32 pt`, center `X = 28 pt`) with standardized `.help()` tooltip.
 fn collapsed_action_button(s: &UiState, k: &Kit, act: RailAction, selected: bool, on_press: impl Fn(&mut UiState, &mut Tx) + 'static) -> El {
-    let hovered = !crate::layers::has_overlay(s) && s.sidebar_ui.rail_hover.as_ref() == Some(&RailHoverTarget::Action(act.key));
-    let ink = if selected || hovered { k.c.text_base } else { k.c.text_muted };
+    let ink = if selected { k.c.text_base } else { k.c.text_muted };
     let base = attach_help(
         row().key(act.key).size(32.0, 32.0).center().radius(k.radius.md)
-            .border(0.5, if hovered { k.c.border_muted } else { Color::TRANSPARENT }).hover(k.c.layer_02)
+            .border(0.5, Color::TRANSPARENT).hover(k.c.layer_02)
             .role("button").label(act.label)
             .focusable(true).focus_selected(selected).press_scale(theme::motion::PRESS_SCALE)
             .on_press(move |s: &mut UiState, tx: &mut Tx| { s.sidebar_ui.rail_hover = None; on_press(s, tx); })
@@ -105,7 +105,7 @@ fn collapsed_action_button(s: &UiState, k: &Kit, act: RailAction, selected: bool
         format!("{} · {}", act.label, act.shortcut),
     );
     let mut btn = k.interactive(base);
-    if hovered { btn = btn.fill(k.c.layer_02); } else if selected { btn = btn.fill(theme::selected_fill(k)); }
+    if selected { btn = btn.fill(theme::selected_fill(k)); }
     row().w_full().justify_center().child(btn)
 }
 
@@ -519,18 +519,6 @@ impl ProjectRowStatus {
     }
 }
 
-/// Entries the hub flagged with the project list that the loaded conversation does not hold yet:
-/// a project the user has not opened since launch. A loaded entry replaces its flag.
-fn unloaded<'a>(v: &'a ProjectView, flagged: &'a [u64]) -> impl Iterator<Item = u64> + 'a {
-    flagged.iter().copied().filter(|n| !v.conv.iter().any(|e| e.n == *n))
-}
-
-/// Coordinator cards that hold work until the user acts: a message the coordinator could not
-/// route. The sidebar, the strip and the Dock badge all count these as waiting on you.
-pub fn unrouted_messages(v: &ProjectView) -> usize {
-    crate::urgency::unrouted_messages(v)
-}
-
 /// Open optional coordinator cards (suggestions, instructions proposal)
 /// newer than `seen`, the last entry the user had on screen. Nothing waits on them, so they
 /// never turn a row amber.
@@ -575,29 +563,11 @@ fn unrouted_status(n: usize) -> ProjectRowStatus {
     ProjectRowStatus { lead: "Waiting on you".into(), detail: Some(detail), secondary: None, tone: RowTone::Waiting, urgency: 0 }
 }
 
-fn stall_age_text(secs: i64) -> String {
-    let mins = (secs.max(0) / 60).max(1);
-    let h = mins / 60;
-    let m = mins % 60;
-    match (h, m) {
-        (0, m) => format!("{m}m"),
-        (h, 0) => format!("{h}h"),
-        (h, m) => format!("{h}h {m}m"),
-    }
-}
-
-/// Safeguards on a thread that reported done (`ReadyForReview` or `Idle`, not yet landed) which
-/// the agent explicitly marked `Needs you`. Only these turn the sidebar amber: `Open` and `Stale`
-/// belong to the agent.
-fn needs_you_safeguards(v: &ProjectView, t: &ThreadMeta) -> usize {
-    crate::urgency::needs_you_safeguards(v, t)
-}
-
 /// Compute the live status line for a project (`None` when the project has no threads and no open
 /// coordinator card, so only its goal is shown). `seen` is the newest conversation entry the user
 /// has had on screen (`UiState::cards_seen`).
 pub fn project_status(view: Option<&ProjectView>, seen: Option<u64>, now: i64) -> Option<ProjectRowStatus> {
-    project_status_with_autopilot(view, seen, now, false)
+    project_status_inner(view, seen, now, false, RowScope::Background, None)
 }
 
 fn coordinator_busy_status(v: &ProjectView) -> Option<ProjectRowStatus> {
@@ -612,17 +582,6 @@ fn coordinator_busy_status(v: &ProjectView) -> Option<ProjectRowStatus> {
         "Thinking…".to_owned()
     };
     Some(ProjectRowStatus { lead: "Coordinator".into(), detail: Some(detail), secondary: None, tone: RowTone::Working, urgency: 5 })
-}
-
-/// Like [`project_status`], with project Auto-pilot enablement so tripped / paused-for-human
-/// threads turn the sidebar amber and active shepherding threads show `"Auto-pilot"` in Indigo.
-pub fn project_status_with_autopilot(
-    view: Option<&ProjectView>,
-    seen: Option<u64>,
-    now: i64,
-    project_autopilot: bool,
-) -> Option<ProjectRowStatus> {
-    project_status_for_row(view, seen, now, project_autopilot, RowScope::Background)
 }
 
 #[derive(Default)]
@@ -762,10 +721,8 @@ fn waiting_tier_status(b: &mut StatusBuckets<'_>, v: &ProjectView, unrouted: usi
     None
 }
 
-fn project_status_for_row(view: Option<&ProjectView>, seen: Option<u64>, now: i64, project_autopilot: bool, scope: RowScope) -> Option<ProjectRowStatus> {
-    project_status_inner(view, seen, now, project_autopilot, scope, None)
-}
-
+/// [`project_status`] for a row: with project Auto-pilot, tripped or paused-for-human threads turn
+/// it amber and active shepherding threads show `"Auto-pilot"` in Indigo.
 fn project_status_inner(view: Option<&ProjectView>, seen: Option<u64>, now: i64, project_autopilot: bool, scope: RowScope, live: Option<(&UiState, &str)>) -> Option<ProjectRowStatus> {
     let v = view?;
     let threads = v.threads.as_slice();
@@ -789,7 +746,7 @@ fn project_status_inner(view: Option<&ProjectView>, seen: Option<u64>, now: i64,
     }
     if !b.stalled.is_empty() {
         b.stalled.sort_by_key(|a| std::cmp::Reverse(a.1));
-        let detail = if b.stalled.len() == 1 { format!("{} · {}", b.stalled[0].0.title, stall_age_text(b.stalled[0].1)) } else { plural(b.stalled.len(), "thread") };
+        let detail = if b.stalled.len() == 1 { format!("{} · {}", b.stalled[0].0.title, loom_core::stall::format_duration(b.stalled[0].1)) } else { plural(b.stalled.len(), "thread") };
         return Some(ProjectRowStatus { lead: "No progress".into(), detail: Some(detail), secondary: secondary_urgent_counts(&b, 2, &[]), tone: RowTone::Waiting, urgency: 2 });
     }
     if !b.ready.is_empty() {
@@ -806,7 +763,7 @@ fn project_status_inner(view: Option<&ProjectView>, seen: Option<u64>, now: i64,
     if !b.auto_parked.is_empty() {
         let soonest = b.auto_parked.iter().filter_map(|t| t.state.park()?.resets_at).min();
         let detail = match soonest {
-            Some(at) if at > now => format!("resumes in {}", stall_age_text(at - now)),
+            Some(at) if at > now => format!("resumes in {}", loom_core::stall::format_duration(at - now)),
             Some(_) => "resuming now".into(),
             None => plural(b.auto_parked.len(), "thread"),
         };
@@ -842,7 +799,7 @@ fn project_status_line(k: &Kit, slug: &str, st: &ProjectRowStatus, full: &str, s
     }
 }
 
-fn project_row_lines(k: &Kit, e: &Entry<'_>, selected: bool) -> (El, String) {
+fn project_row_lines(k: &Kit, e: &Entry<'_>, selected: bool) -> El {
     let (p, status, mark) = (e.project, e.status.as_ref(), e.mark);
     let c = &k.c;
     let paused = p.status == ProjectStatus::Paused;
@@ -861,22 +818,12 @@ fn project_row_lines(k: &Kit, e: &Entry<'_>, selected: bool) -> (El, String) {
     // stays available in the row tooltip.
     if let (Some(st), Some(full)) = (status, status_text.as_ref()) {
         lines = lines.child(project_status_line(k, &p.slug, st, full, selected));
-    } else if !goal_str.is_empty() {
-        let g = goal_str.to_owned();
+    } else {
+        let g = if goal_str.is_empty() { "No threads yet" } else { goal_str }.to_owned();
         let el = trunc::end(text(g.clone()).key(format!("project:{}:goal", p.slug)).font(k.ty.caption()).color(c.text_faint), g).grow(1.0).shrink().min_w(0.0);
         lines = lines.child(row().key("line2").w_full().min_w(0.0).child(el));
-    } else {
-        let empty = "No threads yet".to_owned();
-        let el = trunc::end(text(empty.clone()).key(format!("project:{}:goal", p.slug)).font(k.ty.caption()).color(c.text_faint), empty).grow(1.0).shrink().min_w(0.0);
-        lines = lines.child(row().key("line2").w_full().min_w(0.0).child(el));
     }
-    let a11y_sub = match (goal_str.is_empty(), status_text.as_deref()) {
-        (false, Some(st)) => format!("{goal_str}, {st}"),
-        (false, None) => goal_str.to_owned(),
-        (true, Some(st)) => st.to_owned(),
-        (true, None) => "No threads yet".to_owned(),
-    };
-    (lines, a11y_sub)
+    lines
 }
 
 fn mark_color(k: &Kit, m: Mark) -> Color {
@@ -902,7 +849,8 @@ fn attach_project_a11y_actions(el: El, slug: &str, pinned: bool) -> El {
         .a11y_action("settings", "Project Settings…", move |s: &mut UiState, tx| { tx.instant(); s.select_project(&sl_s); s.open_project_settings(); })
 }
 
-fn composite_over(fg: Color, bg: Color) -> Color {
+/// Composite `fg` (straight alpha) over opaque `bg` in Rune's Color space.
+pub(crate) fn composite_over(fg: Color, bg: Color) -> Color {
     let a = fg.a.clamp(0.0, 1.0);
     Color {
         r: fg.r * a + bg.r * (1.0 - a),
@@ -954,8 +902,7 @@ fn project_a11y_parts(e: &Entry) -> (String, String) {
 fn collapsed_project_tile(s: &UiState, k: &Kit, e: &Entry) -> El {
     let (p, mark) = (e.project, e.mark);
     let selected = s.current.as_deref() == Some(p.slug.as_str());
-    let target = RailHoverTarget::Project(p.slug.clone());
-    let hovered = !crate::layers::has_overlay(s) && s.sidebar_ui.rail_hover.as_ref() == Some(&target);
+    let hovered = !crate::layers::has_overlay(s) && s.sidebar_ui.rail_hover.as_ref() == Some(&p.slug);
     let (a11y_sub, desc) = project_a11y_parts(e);
     let ring_fill = if hovered { k.c.layer_02 } else if selected { composite_over(theme::selected_fill(k), k.c.bg_deep) } else { k.c.bg_deep };
     let mut icon_wrap = row().key("avatar").size(PROJECT_MARK, PROJECT_MARK).center().child(crate::icons::avatar(k, p, PROJECT_MARK)).a11y_hidden();
@@ -967,7 +914,7 @@ fn collapsed_project_tile(s: &UiState, k: &Kit, e: &Entry) -> El {
             .role("listitem").label(format!("{}, {a11y_sub}", p.name)).description(desc)
             .focusable(true).focus_selected(selected).press_scale(theme::motion::PRESS_SCALE)
             .hover_delays(rail_hover_delay(s), Duration::ZERO)
-            .on_hover_change(move |s: &mut UiState, inside: bool, _: &mut Tx| on_rail_hover(s, RailHoverTarget::Project(hover_slug.clone()), inside))
+            .on_hover_change(move |s: &mut UiState, inside: bool, _: &mut Tx| on_rail_hover(s, hover_slug.clone(), inside))
             .on_secondary_press(move |s: &mut UiState, at: rune::PointerPress, _: &mut rune::Tx| { s.sidebar_ui.rail_hover = None; s.project_menu = Some((menu_slug.clone(), at)); })
             .on_press(move |s: &mut UiState, tx: &mut rune::Tx| { tx.instant(); s.sidebar_ui.rail_hover = None; s.select_project(&slug); })
             .child(icon_wrap),
@@ -979,28 +926,17 @@ fn collapsed_project_tile(s: &UiState, k: &Kit, e: &Entry) -> El {
 }
 
 /// Floating Search Browser-style hover card anchored to the right of a hovered collapsed-rail
-/// tile or utility button, rendered in the top overlay `layer` (completely outside the scroll clip).
+/// project tile, rendered in the top overlay `layer` (completely outside the scroll clip).
 pub fn rail_hover_card(s: &UiState, cx: &Cx<UiState>, k: &Kit, layer: &mut Vec<El>) {
     if s.effective_sidebar_mode() != SidebarMode::Collapsed || crate::layers::has_overlay(s) {
         return;
     }
-    let Some(target) = s.sidebar_ui.rail_hover.as_ref() else { return };
-    let anchor_key = match target {
-        RailHoverTarget::Project(slug) => format!("project:{slug}"),
-        RailHoverTarget::Action(key) => (*key).to_owned(),
-    };
-    let rect = cx.layout_with(&anchor_key, |r| r).unwrap_or([8.0, 64.0, 40.0, 40.0]);
+    let Some(e) = s.sidebar_ui.rail_hover.as_ref().and_then(|slug| rows(s).into_iter().find(|e| e.project.slug == *slug)) else { return };
+    let rect = cx.layout_with(&format!("project:{}", e.project.slug), |r| r).unwrap_or([8.0, 64.0, 40.0, 40.0]);
     let win_h = cx.layout_with("split", |r| r[3]).unwrap_or(crate::SIZE.1);
     let x = (rect[0] + rect[2] + 8.0).max(crate::rail::SIDEBAR_COLLAPSED + 4.0);
     let y = rect[1].clamp(12.0, (win_h - 110.0).max(12.0));
 
-    let content = match target {
-        RailHoverTarget::Project(slug) => {
-            let Some(e) = rows(s).into_iter().find(|e| e.project.slug == *slug) else { return };
-            hover_card_project(k, &e)
-        }
-        RailHoverTarget::Action(key) => hover_card_action(k, key),
-    };
     let card = k
         .elevate(
             col()
@@ -1013,7 +949,7 @@ pub fn rail_hover_card(s: &UiState, cx: &Cx<UiState>, k: &Kit, layer: &mut Vec<E
                 .clip_rounded(12.0)
                 .fill(k.c.layer_01)
                 .border(0.5, k.c.border_muted)
-                .child(content),
+                .child(hover_card_project(k, &e)),
             &k.elevation.floating,
         )
         .absolute(x, y)
@@ -1062,27 +998,6 @@ fn hover_card_project(k: &Kit, e: &Entry) -> El {
     body
 }
 
-fn hover_card_action(k: &Kit, key: &str) -> El {
-    let (label, shortcut) = match key {
-        "sidebar-new" => ("New project", "⌘N"),
-        "sidebar-palette" => ("Quick jump", "⌘K"),
-        "sidebar-loom-settings" => ("Loom Settings", "⌘,"),
-        _ => ("Action", ""),
-    };
-    let keycap = row()
-        .px(5.0)
-        .py(1.0)
-        .radius(4.0)
-        .fill(k.c.layer_02)
-        .border(0.5, k.c.border_muted)
-        .child(text(shortcut).font(k.ty.text_xsmall).color(k.c.text_muted));
-    row()
-        .gap(10.0)
-        .center_y()
-        .child(text(label).key("rail-hover-action").font(k.ty.ui_medium).color(k.c.text_base))
-        .children((!shortcut.is_empty()).then_some(keycap))
-}
-
 /// An Adaptive 2-Line Status-First project row: vertically centered 28 pt icon locked to the
 /// One-Spine X = 28 pt axis, project name on line 1, live status on line 2 (falling back to the
 /// project goal when idle/empty), and the static goal in the row's tooltip. Under the pointer, a
@@ -1090,10 +1005,10 @@ fn hover_card_action(k: &Kit, key: &str) -> El {
 fn project_row(s: &UiState, k: &Kit, e: &Entry) -> El {
     let (p, mark, pinned) = (e.project, e.mark, e.pinned);
     let selected = s.current.as_deref() == Some(p.slug.as_str());
-    let (_, desc) = project_a11y_parts(e);
+    let (a11y_sub, desc) = project_a11y_parts(e);
     let goal_str = p.goal.trim();
     let lead = row().key("avatar").size(PROJECT_MARK, PROJECT_MARK).center().child(crate::icons::avatar(k, p, PROJECT_MARK)).a11y_hidden();
-    let (lines, a11y_sub) = project_row_lines(k, e, selected);
+    let lines = project_row_lines(k, e, selected);
     // One-Spine Invariant: 8 pt sidebar inset + 6 pt row pl = 14 pt left edge of 28 pt icon -> X = 28 pt center.
     let mut base = row().label(format!("{}, {a11y_sub}", p.name)).description(desc).w_full().min_w(0.0).min_h(PROJECT_ROW_MIN_HEIGHT)
         .pl(6.0).pr(8.0).py(10.0).gap(10.0).center_y().radius(k.radius.lg).clip_rounded(k.radius.lg)

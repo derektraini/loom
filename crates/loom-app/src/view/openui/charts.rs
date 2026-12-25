@@ -10,7 +10,7 @@ use loom_core::openui::{ChartPoint, ChartSeries, MetricItem, PieSegment, Tone, f
 use rune::{Color, El, LineCap, Shape, TextStyle, canvas_with, col, row, text};
 use rune_kit::{BarChart, Kit, LineChart};
 
-use super::{Cx, ink, selectable};
+use super::{Cx, ink, selectable, tipped};
 use crate::state::UiState;
 use crate::{theme, trunc};
 
@@ -30,10 +30,7 @@ fn metric_value_font(k: &Kit, compact: bool) -> TextStyle {
 fn chart_title(cx: &Cx<'_>, title: Option<&str>) -> Option<El> {
     let t = title?;
     let (shown, tip) = cx.resolve(t);
-    let mut el = selectable(cx.k, text(shown).font(cx.k.ty.text_small_medium).color(cx.k.c.text_base));
-    if let Some(tip) = tip {
-        el = el.help(tip);
-    }
+    let el = tipped(selectable(cx.k, text(shown).font(cx.k.ty.text_small_medium).color(cx.k.c.text_base)), tip);
     Some(el)
 }
 
@@ -66,21 +63,15 @@ impl Cx<'_> {
         let k = self.k;
         let (lbl_shown, lbl_tip) = self.resolve(&m.label);
         let (val_shown, val_tip) = self.resolve(&m.value);
-        let mut lbl = selectable(k, text(lbl_shown).font(k.ty.caption()).color(k.c.text_muted))
+        let lbl = tipped(selectable(k, text(lbl_shown).font(k.ty.caption()).color(k.c.text_muted))
             .wrap_anywhere()
             .w_full()
-            .min_w(0.0);
-        if let Some(tip) = lbl_tip {
-            lbl = lbl.help(tip);
-        }
-        let mut val = selectable(k, text(val_shown).font(metric_value_font(k, compact)).color(k.c.text_base))
+            .min_w(0.0), lbl_tip);
+        let val = tipped(selectable(k, text(val_shown).font(metric_value_font(k, compact)).color(k.c.text_base))
             .wrap_anywhere()
             .grow(1.0)
             .shrink()
-            .min_w(0.0);
-        if let Some(tip) = val_tip {
-            val = val.help(tip);
-        }
+            .min_w(0.0), val_tip);
         let mut val_row = row().w_full().min_w(0.0).gap(8.0).center_y().justify_between().child(val);
         if let Some(delta) = &m.delta {
             val_row = val_row.child(theme::pill(k, delta.clone(), ink(k, m.tone)));
@@ -138,11 +129,7 @@ impl Cx<'_> {
             let (lbl, _) = self.resolve(&pt.label);
             chart = chart.bar(lbl, pt.value);
         }
-        let mut wrap = col().w_full().gap(6.0);
-        if let Some(h) = chart_title(self, title) {
-            wrap = wrap.child(h);
-        }
-        wrap.child(chart.build(k))
+        col().w_full().gap(6.0).children(chart_title(self, title)).child(chart.build(k))
     }
 
     pub(super) fn line_chart(
@@ -176,11 +163,7 @@ impl Cx<'_> {
             let name = if ser.name.is_empty() { format!("Series {}", i + 1) } else { self.resolve(&ser.name).0 };
             chart = chart.series_colored(name, ser.values.clone(), series_color(k, i));
         }
-        let mut wrap = col().w_full().gap(6.0);
-        if let Some(h) = chart_title(self, title) {
-            wrap = wrap.child(h);
-        }
-        wrap.child(chart.build(k))
+        col().w_full().gap(6.0).children(chart_title(self, title)).child(chart.build(k))
     }
 
     pub(super) fn area_chart(
@@ -206,10 +189,7 @@ impl Cx<'_> {
         .h(height)
         .key(chart_key);
 
-        let mut wrap = col().w_full().gap(6.0).role("group");
-        if let Some(h) = chart_title(self, title) {
-            wrap = wrap.child(h);
-        }
+        let mut wrap = col().w_full().gap(6.0).role("group").children(chart_title(self, title));
         if series.len() > 1 || series.first().is_some_and(|s| !s.name.is_empty()) {
             let mut legend = row().w_full().gap(12.0).flex_wrap().center_y();
             for (i, s) in series.iter().enumerate() {
@@ -252,11 +232,7 @@ impl Cx<'_> {
                 }
             }
         }
-        let mut wrap = col().w_full().gap(8.0).role("group");
-        if let Some(h) = chart_title(self, title) {
-            wrap = wrap.child(h);
-        }
-        wrap.child(bar).child(segment_legend(k, self, segments, total, unit))
+        col().w_full().gap(8.0).role("group").children(chart_title(self, title)).child(bar).child(segment_legend(k, self, segments, total, unit))
     }
 
     pub(super) fn donut_chart(
@@ -288,11 +264,7 @@ impl Cx<'_> {
             .center_y()
             .child(donut)
             .child(col().grow(1.0).shrink().min_w(0.0).child(segment_legend(k, self, segments, total, unit)));
-        let mut wrap = col().w_full().gap(8.0).role("group");
-        if let Some(h) = chart_title(self, title) {
-            wrap = wrap.child(h);
-        }
-        wrap.child(body)
+        col().w_full().gap(8.0).role("group").children(chart_title(self, title)).child(body)
     }
 
     pub(super) fn ring(&self, fraction: f32, label: Option<&str>, value_text: Option<&str>, tone: Tone) -> El {
@@ -309,10 +281,7 @@ impl Cx<'_> {
         let mut r = row().w_full().min_w(0.0).gap(12.0).center_y().child(dial);
         if let Some(lbl) = label {
             let (shown, tip) = self.resolve(lbl);
-            let mut t = selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base)).grow(1.0).shrink().min_w(0.0);
-            if let Some(tip) = tip {
-                t = t.help(tip);
-            }
+            let t = tipped(selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base)).grow(1.0).shrink().min_w(0.0), tip);
             r = r.child(t);
         }
         r
@@ -323,10 +292,7 @@ impl Cx<'_> {
         let mut wrap = col().w_full().gap(4.0);
         if let Some(lbl) = label {
             let (shown, tip) = self.resolve(lbl);
-            let mut t = selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted));
-            if let Some(tip) = tip {
-                t = t.help(tip);
-            }
+            let t = tipped(selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted)), tip);
             wrap = wrap.child(t);
         }
         wrap.child(sparkline_canvas(values, ink(k, tone), 28.0, k.dark))
@@ -339,17 +305,14 @@ fn segment_legend(k: &Kit, cx: &Cx<'_>, segments: &[PieSegment], total: f32, uni
         let c = seg.tone.map_or_else(|| series_color(k, i), |t| ink(k, t));
         let (shown, tip) = cx.resolve(&seg.label);
         let share = if total > 0.0 { format!("{} ({:.0}%)", format_num(seg.value, unit), (seg.value / total) * 100.0) } else { format_num(seg.value, unit) };
-        let mut item = row()
+        let item = tipped(row()
             .max_w_full()
             .min_w(0.0)
             .gap(5.0)
             .center_y()
             .child(theme::dot(c))
             .child(trunc::end(text(shown.clone()).font(k.ty.text_xsmall).color(k.c.text_base), shown).shrink().min_w(0.0))
-            .child(theme::tech(k, share).nowrap());
-        if let Some(tip) = tip {
-            item = item.help(tip);
-        }
+            .child(theme::tech(k, share).nowrap()), tip);
         wrap = wrap.child(item);
     }
     wrap

@@ -102,31 +102,22 @@ fn the_plan_tab_shows_the_coordinators_plan_and_what_changed_since_you_looked() 
     loom_app::bridge::shutdown(&mut rt.state);
 }
 
-#[cfg(test)]
-fn rect_of(rt: &rune::Runtime<loom_app::state::UiState>, key: &str) -> [f32; 4] {
-    rt.elements()
-        .iter()
-        .find(|e| e.key.as_deref() == Some(key))
-        .map(|e| e.rect)
-        .unwrap_or_else(|| panic!("no element with key {key}"))
-}
-
 fn assert_plan_rails_and_zero_cls(rt: &mut rune::Runtime<loom_app::state::UiState>) {
-    let dialog_r = rect_of(rt, "overview-dialog");
-    let goal_r = rect_of(rt, "plan-goal-card");
-    let steps_r = rect_of(rt, "plan-steps:1:0");
-    let loose_r = rect_of(rt, "plan-loose:list");
+    let dialog_r = el(rt, "overview-dialog").rect;
+    let goal_r = el(rt, "plan-goal-card").rect;
+    let steps_r = el(rt, "plan-steps:1:0").rect;
+    let loose_r = el(rt, "plan-loose:list").rect;
     assert!((goal_r[0] - (dialog_r[0] + loom_app::theme::SHEET_PAD)).abs() < 1.5, "Goal card rail mismatch: goal={} dialog={}", goal_r[0], dialog_r[0]);
     assert!((goal_r[0] - steps_r[0]).abs() < 0.5, "To-do card rail mismatch: goal={} steps={}", goal_r[0], steps_r[0]);
     assert!((goal_r[0] - loose_r[0]).abs() < 0.5, "Loose threads rail mismatch: goal={} loose={}", goal_r[0], loose_r[0]);
-    let (row0_before, row1_before, loose0_before) = (rect_of(rt, "plan-step:0"), rect_of(rt, "plan-step:1"), rect_of(rt, "plan-loose:0"));
+    let (row0_before, row1_before, loose0_before) = (el(rt, "plan-step:0").rect, el(rt, "plan-step:1").rect, el(rt, "plan-loose:0").rect);
     rt.pointer_move(row0_before[0] + 40.0, row0_before[1] + 10.0);
     for _ in 0..6 { rt.frame(1.0 / 60.0); }
-    assert_eq!(row0_before, rect_of(rt, "plan-step:0"), "0 px CLS violated on hovered To-do row");
-    assert_eq!(row1_before, rect_of(rt, "plan-step:1"), "0 px CLS violated on sibling To-do row");
+    assert_eq!(row0_before, el(rt, "plan-step:0").rect, "0 px CLS violated on hovered To-do row");
+    assert_eq!(row1_before, el(rt, "plan-step:1").rect, "0 px CLS violated on sibling To-do row");
     rt.pointer_move(loose0_before[0] + 40.0, loose0_before[1] + 10.0);
     for _ in 0..6 { rt.frame(1.0 / 60.0); }
-    assert_eq!(loose0_before, rect_of(rt, "plan-loose:0"), "0 px CLS violated on hovered Loose-thread row");
+    assert_eq!(loose0_before, el(rt, "plan-loose:0").rect, "0 px CLS violated on hovered Loose-thread row");
 }
 
 #[test]

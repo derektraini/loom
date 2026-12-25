@@ -1,11 +1,11 @@
-//! Tier 1 lab: `Components/Status Pills & Emphasis` — renders real `loom_app::prose::markdown_with`
+//! Tier 1 lab: `Components/Status Pills & Emphasis` — renders real `loom_app::prose::markdown_with_cards`
 //! and `loom_app::emphasis` across all seven pill groups, lead labels, scan marks, typed inline
 //! code, `@t-NNNN` thread links, fenced code Copy buttons, and all nine `DisplayState`s.
 
 use crate::side;
 use crate::stories::{demo_state, ui_stage_frame};
 use loom_app::bridge;
-use loom_app::prose::{Body, Links, Weight, Wrap, markdown_with};
+use loom_app::prose::{Body, Links, Weight, Wrap, markdown_with_cards};
 use loom_app::state::UiState;
 use loom_app::theme;
 use loom_app::view::openui::ActionTarget;
@@ -110,7 +110,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     let k = theme::kit(cx.system_dark());
     let lab = s.lab::<EmphasisLab>().cloned().unwrap_or_default();
     let links = Links::project(s, "demo");
-    let md = markdown_with(
+    let md = markdown_with_cards(
         &k,
         sample_markdown(lab.worst_case),
         "lab-emphasis",
@@ -119,12 +119,13 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         lab.weight,
         &links,
         &ActionTarget::coordinator("demo", ProjectStatus::Active),
+        loom_app::genui::CardSnapshot::default(),
     );
     let prose_card = theme::lifted_card(&k)
         .key("emphasis-prose-card")
         .padding(14.0)
         .gap(10.0)
-        .child(theme::heading(&k, "Agent prose emphasis (real prose::markdown_with)"))
+        .child(theme::heading(&k, "Agent prose emphasis (real prose::markdown_with_cards)"))
         .child(md);
 
     let all_states = [

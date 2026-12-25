@@ -611,29 +611,13 @@ fn render_onboarding_step2(s: &UiState, k: &Kit, step1_done: bool) -> El {
     }
 }
 
-fn create_inline_project(s: &mut UiState) {
-    let name = s.new_project.name.text.trim().to_owned();
-    if name.is_empty() {
-        s.new_project.error = "Give the project a name.".into();
-        return;
-    }
-    let np = std::mem::replace(&mut s.new_project, crate::state::NewProject { explore: true, ..crate::state::NewProject::default() });
-    let git_cache = std::mem::take(&mut s.onboarding.repo_git);
-    let (mut repos, mut files) = (Vec::new(), np.files);
-    for p in np.repos {
-        if git_cache.get(&p).and_then(|b| b.as_ref()).is_some() { repos.push(p); } else if !files.contains(&p) { files.push(p); }
-    }
-    s.startup.create_phase = crate::state::CreatePhase::Creating;
-    s.send(Command::CreateProject { name, goal: np.goal.text.trim().to_owned(), repos, files, explore: np.explore });
-}
-
 fn render_onboarding_step3(s: &UiState, k: &Kit, active: bool) -> El {
     if !active {
         return step_pending_row(k, "empty-step-3-pending", "3. Create your first project");
     }
     let np = &s.new_project;
     let head = step_head(k, &theme::FOLDER, k.c.text_accent, "empty-step-3", "3. Create your first project", None, "A project is one long-running Coordinator conversation with optional git repositories and readable library files.");
-    let name = Field::new().label("Project name").control(TextInput::new(&np.name).label("Project name").placeholder("Checkout redesign").width(None).invalid(!np.error.is_empty()).on_edit(|s: &mut UiState| &mut s.new_project.name).on_change(|s: &mut UiState, _: &mut Tx| s.new_project.error.clear()).on_submit(|s: &mut UiState, _: &mut Tx| create_inline_project(s)).build(k).key("empty-np-name"));
+    let name = Field::new().label("Project name").control(TextInput::new(&np.name).label("Project name").placeholder("Checkout redesign").width(None).invalid(!np.error.is_empty()).on_edit(|s: &mut UiState| &mut s.new_project.name).on_change(|s: &mut UiState, _: &mut Tx| s.new_project.error.clear()).on_submit(|s: &mut UiState, _: &mut Tx| super::new_project::create(s)).build(k).key("empty-np-name"));
     let name_field = if np.error.is_empty() { name } else { name.suffix(np.error.clone()) }.build(k);
     let goal_field = Field::new().label("What do you want to work on? (optional)").control(TextArea::new(&np.goal).label("Project goal").placeholder("One or two sentences the Coordinator keeps in mind for every thread.").width(None).auto_grow(2, 4).on_edit(|s: &mut UiState| &mut s.new_project.goal).build(k).key("empty-np-goal")).build(k);
 
@@ -686,7 +670,7 @@ fn render_onboarding_step3(s: &UiState, k: &Kit, active: bool) -> El {
     }
     let disclosure = text("Projects, threads, and memory stay on this Mac. Prompts and project text are sent to the model provider through your own signed-in CLI.").key("empty-np-disclosure").font(k.ty.text_xsmall).color(k.c.text_faint).wrap();
     let empty_name = np.name.text.trim().is_empty();
-    let create_btn = Button::new("Create first project").variant(if empty_name { ButtonVariant::Outline } else { ButtonVariant::Contrast }).control_size(ControlSize::Regular).disabled(empty_name).help(if empty_name { "Enter a project name to create your first project" } else { "Create your first project" }).on_press(create_inline_project).build(k).press_scale(theme::motion::PRESS_SCALE).key("empty-new");
+    let create_btn = Button::new("Create first project").variant(if empty_name { ButtonVariant::Outline } else { ButtonVariant::Contrast }).control_size(ControlSize::Regular).disabled(empty_name).help(if empty_name { "Enter a project name to create your first project" } else { "Create your first project" }).on_press(super::new_project::create).build(k).press_scale(theme::motion::PRESS_SCALE).key("empty-new");
     theme::lifted_card(k).key("empty-step-3").w_full().padding(12.0).gap(8.0).child(head).child(name_field).child(goal_field).child(context).child(disclosure).child(row().w_full().center_y().child(spacer()).child(create_btn))
 }
 
@@ -696,7 +680,7 @@ fn empty(s: &UiState, k: &Kit) -> El {
     let step1_done = step1_ready || (s.startup.probed && s.onboarding.cli_step == crate::state::OnboardingCliStep::DeferredOffline);
     let step2_done = step1_done && step2_is_done(s);
     let done_count = usize::from(step1_ready) + usize::from(step2_done);
-    let hero = col().key("empty-hero").w_full().items_center().gap(4.0).child(crate::dither::loom_illustration(104.0, 40.0, k.c.text_muted).key("empty-art")).child(theme::hero_heading(k, "Welcome to Loom")).child(text("One quiet conversation per project, with threads woven out of sight on this Mac.").font(k.ty.body).color(k.c.text_muted).wrap().max_w(360.0).align(rune::Align::Center));
+    let hero = col().key("empty-hero").w_full().items_center().gap(4.0).child(crate::scope::empty_scope(104.0, 40.0, k.c.text_muted).key("empty-art")).child(theme::hero_heading(k, "Welcome to Loom")).child(text("One quiet conversation per project, with threads woven out of sight on this Mac.").font(k.ty.body).color(k.c.text_muted).wrap().max_w(360.0).align(rune::Align::Center));
     let progress = row().key("empty-progress").w_full().px(2.0).center_y().child(text("First-run setup").font(k.ty.caption()).color(k.c.text_faint)).child(spacer()).child(theme::tech(k, format!("{done_count} of 3 ready")).color(k.c.text_faint));
     let mut checklist = col().key("empty-checklist").w_full().max_w(560.0).gap(10.0).child(hero).child(progress);
     if !s.startup.probed {
@@ -1335,14 +1319,12 @@ fn entry(s: &UiState, k: &Kit, slug: &str, e: &ConvEntry, weight: Weight, again:
             row().key(key).w_full().gap(10.0).center_y().child(text(said.clone()).font(k.ty.caption()).color(k.c.text_faint).wrap_anywhere().grow(1.0).shrink().min_w(0.0)).child(send)
         }
         ConvBody::System { memory_diff: Some(diff), .. } => memory_diff_disclosure(s, k, slug, n, key, diff),
-        ConvBody::System { text: said, memory_diff: None, .. } => {
-            if let Some(diff) = legacy_memory_diff(said) {
+        ConvBody::System { memory_diff: None, .. } | ConvBody::Outcome(_) | ConvBody::Unknown(_) => {
+            if let ConvBody::System { text: said, .. } = &e.body
+                && let Some(diff) = legacy_memory_diff(said)
+            {
                 return memory_diff_disclosure(s, k, slug, n, key, &diff);
             }
-            let line = e.text().replace("Undo it in Settings > Memory.", "Undo it in Project Settings › General › Memory.");
-            row().key(key).w_full().child(text(line).font(k.ty.caption()).color(k.c.text_faint).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
-        }
-        ConvBody::Outcome(_) | ConvBody::Unknown(_) => {
             let line = e.text().replace("Undo it in Settings > Memory.", "Undo it in Project Settings › General › Memory.");
             row().key(key).w_full().child(text(line).font(k.ty.caption()).color(k.c.text_faint).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
         }
@@ -1528,27 +1510,16 @@ fn memory_diff_well(k: &Kit, key: &str, diff: &loom_core::model::MemoryDiff) -> 
     if diff.removed.is_empty() && diff.added.is_empty() {
         well = well.child(text("No line changes recorded.").font(k.ty.text_xsmall).color(k.c.text_faint));
     }
-    for line in &diff.removed {
-        well = well.child(
+    for (sign, ink, lines) in [("−", k.c.danger.icon, &diff.removed), ("+", k.c.success.icon, &diff.added)] {
+        well = well.children(lines.iter().map(|line| {
             row()
                 .w_full()
                 .px(6.0)
                 .py(1.0)
                 .radius(k.radius.xs)
-                .fill(k.c.danger.icon.alpha(line_alpha))
-                .child(text(format!("− {line}")).font(k.ty.mono).color(k.c.danger.icon).wrap_anywhere().selectable(true).selection_color(k.selection()).grow(1.0).shrink().min_w(0.0)),
-        );
-    }
-    for line in &diff.added {
-        well = well.child(
-            row()
-                .w_full()
-                .px(6.0)
-                .py(1.0)
-                .radius(k.radius.xs)
-                .fill(k.c.success.icon.alpha(line_alpha))
-                .child(text(format!("+ {line}")).font(k.ty.mono).color(k.c.success.icon).wrap_anywhere().selectable(true).selection_color(k.selection()).grow(1.0).shrink().min_w(0.0)),
-        );
+                .fill(ink.alpha(line_alpha))
+                .child(text(format!("{sign} {line}")).font(k.ty.mono).color(ink).wrap_anywhere().selectable(true).selection_color(k.selection()).grow(1.0).shrink().min_w(0.0))
+        }));
     }
     well
 }
@@ -1697,7 +1668,7 @@ fn suggestions(s: &UiState, k: &Kit, r: theme::Rhythm, slug: &str, key: String, 
 
 /// The coordinator may only *propose* new instructions; the user applies or dismisses them.
 fn proposal(k: &Kit, r: theme::Rhythm, slug: &str, key: String, n: u64, content: &str, status: CardStatus) -> El {
-    let body = crate::prose::markdown_with(k, content, &format!("proposal:{n}:body"), Wrap::Anywhere, Body::Settled, Weight::Quiet, &crate::prose::Links::default(), &super::openui::ActionTarget::ReadOnly);
+    let body = crate::prose::markdown_with_cards(k, content, &format!("proposal:{n}:body"), Wrap::Anywhere, Body::Settled, Weight::Quiet, &crate::prose::Links::default(), &super::openui::ActionTarget::ReadOnly, crate::genui::CardSnapshot::default());
     let mut card = theme::conv_card(k, r).key(key).child(row().w_full().px(r.card_px).pt(r.card_py).child(text("Proposed project instructions").font(k.ty.ui_medium).color(k.c.text_base))).child(
         col().w_full().px(r.card_px).py(8.0).child(col().w_full().max_h(220.0).min_h(0.0).scroll(ScrollSpec::default()).child(body)),
     );
@@ -2423,7 +2394,7 @@ fn composer(s: &UiState, cx: &Cx<UiState>, k: &Kit, r: theme::Rhythm, p: &Projec
         out = out.child(theme::motion::appear(super::improve::depth_slip(s, k, crate::compose::Target::Coordinator, slip), theme::motion::CARD));
     }
 
-    out.children(crate::prose::note_chips(s, k, &Target::Coordinator, "conv-notes"))
+    out.children(crate::prose::note_chips(s, k, &Target::Coordinator, "conv-notes", "note-chip"))
         .children(s.coord_reply.as_ref().map(|r| composer_reply_bar(k, r)))
         .child(composer_header_row(k, activity.coordinator_status(), draft_mode, &p.name, s.coord_reply.as_ref()))
         .child(k.elevate(composer, &k.elevation.raised))

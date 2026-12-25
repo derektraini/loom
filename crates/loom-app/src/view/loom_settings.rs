@@ -20,6 +20,14 @@ fn apply(s: &mut UiState, key: &str, patch: ConfigEdit) {
     s.mark_saved(key);
 }
 
+/// [`apply`], shown at once instead of when the hub answers.
+fn apply_now(s: &mut UiState, key: &str, patch: ConfigEdit) {
+    if let Some(a) = s.app_settings.as_mut() {
+        patch.apply_to(&mut a.cfg);
+    }
+    apply(s, key, patch);
+}
+
 pub fn page(s: &UiState, cx: &mut Cx<UiState>, k: &Kit, layer: &mut Vec<El>) -> El {
     let selected = LOOM_TABS.iter().position(|(t, _)| *t == s.loom_tab).unwrap_or(0);
     let labels: Vec<&str> = LOOM_TABS.iter().map(|(_, l)| *l).collect();
@@ -126,10 +134,7 @@ fn general(s: &UiState, k: &Kit, layer: &mut Vec<El>) -> El {
         .width(Some(240.0))
         .on_pick(|s: &mut UiState, i, _| {
             let look = Appearance::ALL[i.min(Appearance::ALL.len() - 1)];
-            if let Some(a) = s.app_settings.as_mut() {
-                a.cfg.appearance = look;
-            }
-            apply(s, "loom-settings-appearance", ConfigEdit::Appearance(look));
+            apply_now(s, "loom-settings-appearance", ConfigEdit::Appearance(look));
         })
         .build(&seg_k)
         .key("loom-settings-appearance-picker");
@@ -140,10 +145,7 @@ fn general(s: &UiState, k: &Kit, layer: &mut Vec<El>) -> El {
         .width(Some(240.0))
         .on_pick(|s: &mut UiState, i, _| {
             let d = Density::ALL[i.min(Density::ALL.len() - 1)];
-            if let Some(a) = s.app_settings.as_mut() {
-                a.cfg.density = d;
-            }
-            apply(s, "loom-settings-density", ConfigEdit::Density(d));
+            apply_now(s, "loom-settings-density", ConfigEdit::Density(d));
         })
         .build(&seg_k)
         .key("loom-settings-density-picker");
@@ -311,13 +313,6 @@ pub const MODELS_KEY: &str = "loom-settings-models";
 /// The key of Agents > Auto-pilot.
 pub const AUTOPILOT_KEY: &str = "loom-settings-autopilot-section";
 
-fn change_models(s: &mut UiState, patch: ConfigEdit) {
-    if let Some(a) = s.app_settings.as_mut() {
-        patch.apply_to(&mut a.cfg);
-    }
-    apply(s, MODELS_KEY, patch);
-}
-
 fn model_default_use(c: &Config, m: &str) -> Option<&'static str> {
     match (c.default_coordinator.model == m, c.default_threads.model == m, c.default_advisor.model == m) {
         (true, true, true) => Some("Default for coordinator, threads, advisor"),
@@ -342,7 +337,7 @@ fn model_group_card(k: &Kit, c: &Config, backend: &str, name: &str, provider_sho
         let help = if hideable.is_empty() { "Active default models cannot be hidden".to_owned() } else if last { "Keep at least one model visible".to_owned() } else if hideable.len() < on.len() { format!("Hide non-default {name} models") } else { format!("Hide every {name} model") };
         ("Hide all", help, ConfigEdit::HideModels(hideable), blocked)
     };
-    let group_button = Button::new(word).variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).disabled(blocked).on_press(move |s: &mut UiState| change_models(s, patch.clone())).build(k).press_scale(theme::motion::PRESS_SCALE).help(help).label(format!("{word} {name} models")).key(format!("loom-settings-models-group:{backend}:all"));
+    let group_button = Button::new(word).variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).disabled(blocked).on_press(move |s: &mut UiState| apply_now(s, MODELS_KEY, patch.clone())).build(k).press_scale(theme::motion::PRESS_SCALE).help(help).label(format!("{word} {name} models")).key(format!("loom-settings-models-group:{backend}:all"));
     let head = row().w_full().min_h(28.0).gap(8.0).center_y().child(text(name.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).child(theme::tech(k, format!("{} of {} shown", on.len(), items.len())).key(format!("loom-settings-models-group:{backend}:count"))).child(rune::spacer()).child(group_button);
     let mut card = col().w_full().px(14.0).pt(6.0).pb(8.0).gap(0.0).child(head);
     for (m, label) in items {
@@ -352,7 +347,7 @@ fn model_group_card(k: &Kit, c: &Config, backend: &str, name: &str, provider_sho
         let id = m.clone();
         let toggle = Switch::new(visible).label(format!("Show {label} in the model pickers")).hide_label().disabled(visible && (last || is_default)).on_toggle(move |s: &mut UiState| {
             let one = vec![id.clone()];
-            change_models(s, if visible { ConfigEdit::HideModels(one) } else { ConfigEdit::ShowModels(one) })
+            apply_now(s, MODELS_KEY, if visible { ConfigEdit::HideModels(one) } else { ConfigEdit::ShowModels(one) })
         }).build(k).key(format!("loom-settings-model-toggle:{m}"));
         let ink = if visible { k.c.text_base } else { k.c.text_muted };
         card = card.child(row().key(format!("loom-settings-model:{m}")).w_full().min_h(28.0).gap(10.0).center_y().child(text(label).font(k.ty.ui).color(ink).nowrap()).children(note.map(|n| theme::faint(k, n).key(format!("loom-settings-model-note:{m}")).nowrap())).child(rune::spacer()).child(toggle));
@@ -390,7 +385,7 @@ fn models(s: &UiState, k: &Kit) -> El {
             Button::new("Show all models")
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut UiState| change_models(s, ConfigEdit::ShowModels(back.clone())))
+                .on_press(move |s: &mut UiState| apply_now(s, MODELS_KEY, ConfigEdit::ShowModels(back.clone())))
                 .build(k)
                 .press_scale(theme::motion::PRESS_SCALE)
                 .help(format!("Show the {} hidden models again", hidden.len()))
@@ -411,7 +406,7 @@ fn models(s: &UiState, k: &Kit) -> El {
     for (m, label) in pi_all.iter().cloned().zip(loom_engine::model_labels("pi", &pi_all)) {
         let backend = m.split_once('/').map(|(b, _)| b.to_owned()).unwrap_or_default();
         let key = backend.replace(' ', "-");
-        let name = super::model_deck::model_family("pi", &m);
+        let name = super::model_deck::model_family(&m);
         match groups.iter_mut().find(|g| g.key == key) {
             Some(g) => g.items.push((m, label)),
             None => groups.push(ModelGroup { key, name, items: vec![(m, label)] }),
@@ -487,7 +482,7 @@ fn usage_breakdown(s: &UiState, k: &Kit) -> Option<El> {
     let picker = SegmentedControl::new(&labels, Some(selected)).label("Usage time window").fit().on_pick(|s: &mut UiState, i, tx| { tx.instant(); s.usage_window = i; }).build(&seg_k).key("loom-settings-usage-window");
     let money = |t: &usage::Totals| t.cost_usd.map_or_else(|| "–".to_owned(), |c| format_usd(c, 2));
     let line = |key: String, name: String, t: &usage::Totals| {
-        let cache = t.cache_hit_pct().map_or_else(String::new, |p| format!(" · {p}% from cache"));
+        let cache = t.cache_hit_pct().map_or_else(String::new, |p| format!(" · {}% from cache", p.floor()));
         let detail = format!("{}{cache}", loom_core::words::plural(t.turns as usize, "turn"));
         row()
             .key(key)
@@ -851,8 +846,7 @@ fn tot_repo_block(s: &UiState, k: &Kit) -> El {
             tx.open_folder(FileDialogOptions { title: "Choose local Loom checkout".into(), ..Default::default() }, |s: &mut UiState, r, _| {
                 if let Ok(Some(p)) = r {
                     let path_str = p.to_string_lossy().into_owned();
-                    if let Some(a) = s.app_settings.as_mut() { a.cfg.tot_repo_path = Some(path_str.clone()); }
-                    apply(s, "loom-settings-tot-repo", ConfigEdit::TotRepoPath(Some(path_str)));
+                    apply_now(s, "loom-settings-tot-repo", ConfigEdit::TotRepoPath(Some(path_str)));
                     crate::totbuild::refresh_async(s);
                 }
             });
@@ -865,8 +859,7 @@ fn tot_repo_block(s: &UiState, k: &Kit) -> El {
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut UiState| {
-                if let Some(a) = s.app_settings.as_mut() { a.cfg.tot_repo_path = None; }
-                apply(s, "loom-settings-tot-repo", ConfigEdit::TotRepoPath(None));
+                apply_now(s, "loom-settings-tot-repo", ConfigEdit::TotRepoPath(None));
                 crate::totbuild::refresh_async(s);
             })
             .build(k)
@@ -895,21 +888,7 @@ fn tot_repo_block(s: &UiState, k: &Kit) -> El {
 
 fn tot_progress_box(k: &Kit, step: &str, elapsed_secs: u64, pct: u8, fill_ink: rune::Color) -> El {
     let ratio = (pct.min(100) as f32) / 100.0;
-    let track = k.c.layer_02;
-    let bar = rune::canvas_with(move |size, _| {
-        let mut shape = rune::Shape::with_capacity(2);
-        if size[0] <= 0.0 || size[1] <= 0.0 {
-            return shape;
-        }
-        let r = size[1] / 2.0;
-        shape = shape.rounded_rect([0.0, 0.0, size[0], size[1]], r, track);
-        let fill_w = (size[0] * ratio).clamp(0.0, size[0]);
-        if fill_w > 0.0 {
-            let fr = r.min(fill_w / 2.0);
-            shape = shape.rounded_rect([0.0, 0.0, fill_w, size[1]], fr, fill_ink);
-        }
-        shape
-    })
+    let bar = theme::progress_canvas(ratio, k.c.layer_02, fill_ink)
     .key("loom-settings-tot-progress-bar")
     .w_full()
     .h(6.0)

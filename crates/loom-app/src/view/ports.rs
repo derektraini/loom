@@ -78,12 +78,6 @@ pub fn chip_and_popover(
     Some(chip)
 }
 
-/// Inline listening-port row with Open and Stop actions, shared by `ports-popover` and
-/// `thread-details-popover`.
-pub(super) fn inline_row(s: &UiState, k: &Kit, i: usize, p: &ListeningPort) -> El {
-    port_row(s, k, i, p)
-}
-
 fn port_open_btn(k: &Kit, i: usize, p: &ListeningPort, primary: &str) -> El {
     let url = format!("http://127.0.0.1:{}", p.port);
     let open_url = url.clone();
@@ -129,7 +123,9 @@ fn port_stop_btn(s: &UiState, k: &Kit, i: usize, p: &ListeningPort, proc_name: &
         .key(format!("ports-stop:{i}"))
 }
 
-fn port_row(s: &UiState, k: &Kit, i: usize, p: &ListeningPort) -> El {
+/// A listening port with Open and Stop actions, shared by `ports-popover` and
+/// `thread-details-popover`.
+pub(super) fn port_row(s: &UiState, k: &Kit, i: usize, p: &ListeningPort) -> El {
     let num_ink = theme::value_inks(k).number;
     let mono = theme::mono(k.ty.text_xsmall);
     let primary = p.label.clone().unwrap_or_else(|| if p.process.is_empty() { "Process".to_owned() } else { p.process.clone() });

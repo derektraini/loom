@@ -1,8 +1,8 @@
 //! The "Needs you" queue: the right rail of the main screen, and the same panel floating from the
 //! toolbar badge when the window is narrow. One ranked list: what asks you (a question, a
 //! permission, a failure, a manual park), what is ready for review, what is in
-//! progress, and the first few done threads. Its footer opens the Overview sheet on Files or
-//! Scheduled; "Show all" opens it on Threads.
+//! progress, and the first few done threads. Its footer opens the Overview sheet on Plan or
+//! Files; "Show all" lists every done thread in place.
 
 use crate::focus_recovery::{self, RecoveryItem};
 use crate::state::{OverviewTab, ProjectView, Screen, UiState};
@@ -219,11 +219,6 @@ pub(super) fn count(s: &UiState) -> usize {
     needs_you_count(s, &p.slug, s.effective(p).autopilot, v)
 }
 
-/// Canonical `All · N` badge count derived directly from the unified cross-project selector (SG-1).
-pub fn all_urgent_count(s: &UiState) -> usize {
-    urgency::select(s).urgent_count()
-}
-
 /// Whether `tid` currently has a visible Needs-you card in the right rail (used by the Away
 /// Summary card to decide between "Triage in rail →" and "Open thread →").
 pub fn is_in_needs_you(s: &UiState, tid: &str) -> bool {
@@ -319,13 +314,6 @@ fn rank_for(v: &ProjectView, t: &ThreadMeta) -> Rank {
     rank(t)
 }
 
-/// A ready thread that waits for another thread to land: nothing waits on you, so no card. A
-/// hold only you can clear (its prerequisite closed without landing, a loop) keeps the card.
-fn held_off(v: &ProjectView, t: &ThreadMeta) -> bool {
-    let holds = loom_core::readiness::holds(t, &v.threads);
-    !holds.is_empty() && holds.iter().all(|h| !h.needs_you())
-}
-
 fn is_ready_to_land(project_ap: bool, v: &ProjectView, t: &ThreadMeta) -> bool {
     !super::model_deck::autopilot_needs_human(project_ap, t)
         && !super::model_deck::autopilot_hub_active(project_ap, t)
@@ -411,7 +399,7 @@ fn cards(project_ap: bool, v: &ProjectView) -> Vec<&ThreadMeta> {
             }
             match rank_for(v, t) {
                 Rank::Asks => true,
-                Rank::Review => !held_off(v, t),
+                Rank::Review => !urgency::held_off(v, t),
                 Rank::InProgress | Rank::Done => false,
             }
         })
@@ -441,19 +429,8 @@ fn progress_threads_in<'a>(s: &UiState, p: &Project, v: &'a ProjectView) -> Vec<
     rows
 }
 
-fn progress_threads<'a>(s: &UiState, project_ap: bool, v: &'a ProjectView) -> Vec<&'a ThreadMeta> {
-    if let Some(p) = s.project() { return progress_threads_in(s, p, v); }
-    let mut rows: Vec<&ThreadMeta> = v.threads.iter().filter(|t| {
-        !super::model_deck::autopilot_needs_human(project_ap, t) && !is_ready_to_land(project_ap, v, t)
-            && (super::model_deck::autopilot_hub_active(project_ap, t) || is_peer_waiting(v, t) || rank_for(v, t) == Rank::InProgress)
-    }).collect();
-    rows.sort_by_key(|t| Reverse(t.updated));
-    rows
-}
-
 fn progress_ids(s: &UiState) -> Vec<String> {
-    let project_ap = s.project().is_some_and(|p| s.effective(p).autopilot);
-    s.view().map(|v| progress_threads(s, project_ap, v).into_iter().map(|t| t.id.clone()).collect()).unwrap_or_default()
+    s.project().zip(s.view()).map(|(p, v)| progress_threads_in(s, p, v).into_iter().map(|t| t.id.clone()).collect()).unwrap_or_default()
 }
 
 #[derive(Clone, Copy)]
@@ -546,29 +523,16 @@ fn ready_wants_fill(s: &UiState, p: &Project, t: &ThreadMeta, current: bool) -> 
         return false;
     }
     let facts = super::board::facts_in(s, &p.slug, t);
-    let eff = s.effective(p);
-    let prs_on = eff.pull_requests;
-    let two_step = prs_on && eff.pr_landing_mode == PrLandingMode::SignAndPushPr;
-    let pr = t.pr.as_ref();
-    let pr_live = pr.is_some_and(PullRequest::is_live);
-    let merged_there = pr.filter(|p| p.state == PrState::Merged);
-    let remote = pr.filter(|_| prs_on && pr_live);
-    let pr_head_stale = remote.is_some_and(|p| p.state == PrState::Open && p.head.as_deref().is_some_and(|ph| t.git.head.as_deref().is_some_and(|lh| lh != ph)));
-    let two_step_needs_sign_push = two_step && merged_there.is_none() && (remote.is_none_or(|p| p.state == PrState::Draft) || pr_head_stale);
-    let show_open_pr = prs_on && !two_step && !pr_live && merged_there.is_none();
+    let f = ready_card_flags(s, p, t, &facts);
     let (can_land, landing, _) = land_gate(s, p, t, &facts);
     let pr_busy = !landing && s.pr_progress_in(&p.slug, &t.id).is_some_and(PrProgress::in_flight);
     let in_flight = matches!(t.state, ThreadState::Working | ThreadState::Queued { .. }) || t.pending_prompt;
     let can_open_pr = !landing && !in_flight && !pr_busy && t.git.ahead > 0 && !t.git.dirty;
-    let checks_wait = loom_core::checks::refusal(&super::board::checks_shown_in(s, &p.slug, &t.id), t.git.head.as_deref());
-    let conflict = readiness::Conflict::of(t) != readiness::Conflict::None;
-    let blocked = readiness::blocked(&facts);
-    let can_sign_push = can_open_pr && checks_wait.is_none() && !conflict && !blocked;
-    let two_step_open_pr = two_step && !two_step_needs_sign_push && merged_there.is_none();
-    let two_step_merge_ready = !two_step_open_pr || remote.is_some_and(|p| p.is_ready_to_merge());
-    (two_step_needs_sign_push && can_sign_push)
-        || (show_open_pr && can_open_pr)
-        || (!two_step_needs_sign_push && !show_open_pr && can_land && two_step_merge_ready)
+    let can_sign_push = can_open_pr && f.checks_wait.is_none() && !f.has(ReadyCardFlags::CONFLICT) && !f.has(ReadyCardFlags::BLOCKED);
+    let needs_sign_push = f.has(ReadyCardFlags::TWO_STEP_NEEDS_SIGN_PUSH);
+    let show_open_pr = f.has(ReadyCardFlags::SHOW_OPEN_PR);
+    let merge_ready = !f.has(ReadyCardFlags::TWO_STEP_OPEN_PR) || f.remote.is_some_and(|p| p.is_ready_to_merge());
+    (needs_sign_push && can_sign_push) || (show_open_pr && can_open_pr) || (!needs_sign_push && !show_open_pr && can_land && merge_ready)
 }
 
 fn build_progress_line_in(s: &UiState, k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, kind: ProgressKind, activity: &crate::strip::Model) -> El {
@@ -759,7 +723,7 @@ fn collect_queue_sections<'a>(s: &'a UiState, p: &'a Project, v: &'a ProjectView
     let idx_of: HashMap<&str, usize> = v.threads.iter().enumerate().map(|(i, t)| (t.id.as_str(), i)).collect();
     let ready: Vec<&ThreadMeta> = shown_ready_ids.iter().filter_map(|id| idx_of.get(id.as_str()).map(|&i| &v.threads[i])).collect();
     let waiting = all.len().saturating_sub(shown.len()) + live_ready_ids.iter().filter(|id| !shown_ready_ids.contains(id)).count();
-    let live_progress = progress_threads(s, project_ap, v);
+    let live_progress = progress_threads_in(s, p, v);
     let progress: Vec<&ThreadMeta> = match &s.queue.progress_hold {
         Some(held) => {
             let mut out: Vec<&ThreadMeta> = held.iter().filter_map(|id| {
@@ -1609,10 +1573,6 @@ fn autopilot_row_subtitle(t: &ThreadMeta, base_sub: &str, cap: u8) -> String {
     }
 }
 
-/// A stalled thread card in Needs you: Waiting Amber (a stall is not Failed), one cause line
-/// (`"No progress · 25m"` or `"Wait ran over · 8m"` with the age in Tech), one plain sentence,
-/// and a secondary nudge control when one helps (dropped while the thread is open in the centre
-/// so the Stop button is never duplicated). A press anywhere else on it opens the thread.
 fn stall_nudge_btn(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, stall: &loom_core::stall::Stall, current: bool) -> Option<El> {
     let nudge = stall.nudge().filter(|_| !current)?;
     let (label, help) = match nudge {
@@ -1637,6 +1597,10 @@ fn stall_nudge_btn(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, stall: &loom_core:
     )
 }
 
+/// A stalled thread card in Needs you: Waiting Amber (a stall is not Failed), one cause line
+/// (`"No progress · 25m"` or `"Wait ran over · 8m"` with the age in Tech), one plain sentence,
+/// and a secondary nudge control when one helps (dropped while the thread is open in the centre
+/// so the Stop button is never duplicated). A press anywhere else on it opens the thread.
 fn stalled_card(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, stall: &loom_core::stall::Stall, now: i64, current: bool) -> El {
     let (id_key, suffix) = (ctx.id_key(&t.id), ctx.a11y_suffix());
     let ink = theme::state_color(k, DisplayState::WaitingOnYou);
@@ -1723,7 +1687,7 @@ fn project_query_queue_card(k: &Kit, ctx: CardCtx<'_>, q: &loom_core::model::Pro
     }, now)
 }
 
-/// A thread with `Status::NeedsYou` safeguard(s) in `All` mode: inline `Confirm` dispatches
+/// A thread with `Status::NeedsYou` safeguard(s): inline `Confirm` dispatches
 /// `Command::UpdateCheck` in place without switching projects, and self-clears immediately.
 fn safeguard_card(s: &UiState, k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, now: i64, current: bool) -> El {
     let (slug, id_key, suffix) = (ctx.slug(), ctx.id_key(&t.id), ctx.a11y_suffix());
@@ -2365,39 +2329,17 @@ fn ready_land_card(s: &UiState, k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, now: 
 }
 
 /// `Open PR` button on a `Ready to land` card when Pull requests is enabled and no PR exists yet.
-/// `enabled_fill`: `None` when disabled, `Some(true)` for Contrast fill, `Some(false)` for secondary.
-fn ready_open_pr_button(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, pr_progress: Option<&PrProgress>, open_help: &str, enabled_fill: Option<bool>) -> El {
-    let (id_key, suffix) = (ctx.id_key(&t.id), ctx.a11y_suffix());
-    let open_label = match pr_progress {
+fn ready_open_pr_button(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, pr_progress: Option<&PrProgress>, help: &str, enabled_fill: Option<bool>) -> El {
+    let label = match pr_progress {
         Some(PrProgress::Pushing) => "Pushing…",
         Some(PrProgress::Opening) => "Opening PR…",
         _ => "Open PR",
     };
-    let variant = match enabled_fill {
-        Some(true) => ButtonVariant::Contrast,
-        Some(false) => theme::SECONDARY_BUTTON,
-        None => ButtonVariant::Outline,
-    };
-    let (sl_o, th_o) = (ctx.slug().to_owned(), t.id.clone());
-    Button::new(open_label)
-        .variant(variant)
-        .control_size(ControlSize::Regular)
-        .disabled(enabled_fill.is_none())
-        .help(open_help)
-        .on_press(move |s: &mut UiState| {
-            s.queue.follow_all(&sl_o, &th_o);
-            s.press_open_pr(&sl_o, &th_o);
-        })
-        .build(k)
-        .press_scale(theme::motion::PRESS_SCALE)
-        .label(format!("Open PR for {}{suffix}", t.title))
-        .key(format!("needs-open-pr:{id_key}"))
+    ready_pr_button(k, ctx, t, PrButton { label: label.to_owned(), verb: "Open PR", key: "needs-open-pr", press: UiState::press_open_pr }, help, enabled_fill)
 }
 
 /// `Sign & push PR` button on a `Ready to land` card in two-step PR landing mode.
-/// `enabled_fill`: `None` when disabled, `Some(true)` for Contrast fill, `Some(false)` for secondary.
 fn ready_sign_push_button(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, pr_progress: Option<&PrProgress>, help: &str, enabled_fill: Option<bool>) -> El {
-    let (id_key, suffix) = (ctx.id_key(&t.id), ctx.a11y_suffix());
     let label = match pr_progress {
         Some(PrProgress::Signing { count }) if *count > 0 => format!("Signing {}…", loom_core::words::plural(*count, "commit")),
         Some(PrProgress::Signing { .. }) => "Signing…".to_owned(),
@@ -2405,25 +2347,37 @@ fn ready_sign_push_button(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, pr_progress
         Some(PrProgress::Opening) => "Opening PR…".to_owned(),
         _ => "Sign & push PR".to_owned(),
     };
+    ready_pr_button(k, ctx, t, PrButton { label, verb: "Sign & push PR", key: "needs-sign-push-pr", press: UiState::press_sign_and_push_pr }, help, enabled_fill)
+}
+
+struct PrButton {
+    label: String,
+    verb: &'static str,
+    key: &'static str,
+    press: fn(&mut UiState, &str, &str),
+}
+
+/// `enabled_fill`: `None` when disabled, `Some(true)` for Contrast fill, `Some(false)` for secondary.
+fn ready_pr_button(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, b: PrButton, help: &str, enabled_fill: Option<bool>) -> El {
     let variant = match enabled_fill {
         Some(true) => ButtonVariant::Contrast,
         Some(false) => theme::SECONDARY_BUTTON,
         None => ButtonVariant::Outline,
     };
-    let (sl, th) = (ctx.slug().to_owned(), t.id.clone());
-    Button::new(label)
+    let (sl, th, press) = (ctx.slug().to_owned(), t.id.clone(), b.press);
+    Button::new(b.label)
         .variant(variant)
         .control_size(ControlSize::Regular)
         .disabled(enabled_fill.is_none())
         .help(help)
         .on_press(move |s: &mut UiState| {
             s.queue.follow_all(&sl, &th);
-            s.press_sign_and_push_pr(&sl, &th);
+            press(s, &sl, &th);
         })
         .build(k)
         .press_scale(theme::motion::PRESS_SCALE)
-        .label(format!("Sign & push PR for {}{suffix}", t.title))
-        .key(format!("needs-sign-push-pr:{id_key}"))
+        .label(format!("{} for {}{}", b.verb, t.title, ctx.a11y_suffix()))
+        .key(format!("{}:{}", b.key, ctx.id_key(&t.id)))
 }
 
 fn push_base_actions(k: &Kit, p: &Project, v: &ProjectView, a: &loom_core::git::BaseAhead, multi: bool, allow_fill: &mut bool) -> El {
@@ -2589,7 +2543,7 @@ fn waiting_line(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, words: String, ink: r
     let body = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(head).child(sub_row);
     let content = row().w_full().gap(10.0).center_y().child(slot).child(body);
     let r = k.interactive(col().w_full().px(theme::CARD_PAD).py(9.0).radius(k.radius.lg).role("button").label(format!("{}, {words}{suffix}", t.title)).focusable(true).focus_selected(current).child(content));
-    let r = if current { selected(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
+    let r = if current { mark(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
     r.on_press(move |s: &mut UiState, tx: &mut Tx| open_thread_in(s, &sl, &tid, tx))
         .press_on_return()
         .key(format!("needs-line:{id_key}"))
@@ -2749,13 +2703,6 @@ const PROGRESS_BAR_BOTTOM: f32 = 7.0;
 /// Exact text rail: `CARD_PAD (14)` + `dot slot (20)` + `gap (10)` = 44 pt.
 const PROGRESS_BAR_LEFT: f32 = theme::CARD_PAD + 30.0;
 
-/// One compact row as a lifted card: a 20 pt state slot, the title with its steps or age in Tech
-/// at the trailing edge of its line, and one line of what it is doing (`sub`, with its own ink
-/// when it is a cause such as a stall). The title names the
-/// thread; its tooltip holds the id. Pressing it opens the thread. No press scale: rows are
-/// pressed many times a day, and the press fill is the feedback. Single Focal Strand: neither
-/// In progress nor Done rows carry a moving dot scope; In progress rows hold a fixed 64 pt height
-/// and pin a static 3 pt inset pill bar on the text rail only when `TodoWrite` steps are known.
 fn line_sub_el(k: &Kit, ctx: CardCtx<'_>, id_key: &str, t: &ThreadMeta, sub: String, sub_ink: Option<rune::Color>, autopilot_slug: Option<&str>) -> Option<El> {
     let sub = if sub.trim() == t.display_state().label() { String::new() } else { sub };
     let sub_core = if let Some(at) = t.state.retry().map(|r| r.at) {
@@ -2799,16 +2746,7 @@ fn line_sub_el(k: &Kit, ctx: CardCtx<'_>, id_key: &str, t: &ThreadMeta, sub: Str
 
 fn line_progress_bar(k: &Kit, id_key: &str, g: &loom_core::steps::Glance, fill: rune::Color) -> El {
     let ratio = (g.done as f32 / g.total as f32).clamp(0.0, 1.0);
-    let track = k.c.text_base.alpha(0.10);
-    rune::canvas_with(move |size, _| {
-        let mut shape = rune::Shape::with_capacity(2);
-        if size[0] <= 0.0 || size[1] <= 0.0 { return shape; }
-        let r = size[1] / 2.0;
-        shape = shape.rounded_rect([0.0, 0.0, size[0], size[1]], r, track);
-        let fill_w = (size[0] * ratio).clamp(0.0, size[0]);
-        if fill_w > 0.0 { shape = shape.rounded_rect([0.0, 0.0, fill_w, size[1]], r.min(fill_w / 2.0), fill); }
-        shape
-    })
+    theme::progress_canvas(ratio, k.c.text_base.alpha(0.10), fill)
     .key(format!("needs-line:{id_key}:progress"))
     .h(PROGRESS_BAR_H)
     .pin(Some(PROGRESS_BAR_LEFT), None, Some(theme::CARD_PAD), Some(PROGRESS_BAR_BOTTOM))
@@ -2816,6 +2754,13 @@ fn line_progress_bar(k: &Kit, id_key: &str, g: &loom_core::steps::Glance, fill: 
     .a11y_hidden()
 }
 
+/// One compact row as a lifted card: a 20 pt state slot, the title with its steps or age in Tech
+/// at the trailing edge of its line, and one line of what it is doing (`sub`, with its own ink
+/// when it is a cause such as a stall). The title names the
+/// thread; its tooltip holds the id. Pressing it opens the thread. No press scale: rows are
+/// pressed many times a day, and the press fill is the feedback. Single Focal Strand: neither
+/// In progress nor Done rows carry a moving dot scope; In progress rows hold a fixed 64 pt height
+/// and pin a static 3 pt inset pill bar on the text rail only when `TodoWrite` steps are known.
 fn line(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, (sub, sub_ink): (String, Option<rune::Color>), now: i64, current: bool, (glance, ap_active): (Option<&loom_core::steps::Glance>, bool)) -> El {
     let (sl, tid, id_key, suffix) = (ctx.slug().to_owned(), t.id.clone(), ctx.id_key(&t.id), ctx.a11y_suffix());
     let autopilot_slug = ap_active.then_some(ctx.slug());
@@ -2846,13 +2791,8 @@ fn line(k: &Kit, ctx: CardCtx<'_>, t: &ThreadMeta, (sub, sub_ink): (String, Opti
         base_row = base_row.child(line_progress_bar(k, &id_key, g, dot_ink));
     }
     let r = k.interactive(base_row);
-    let r = if current { selected(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
+    let r = if current { mark(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
     r.on_press(move |s: &mut UiState, tx: &mut Tx| open_thread_in(s, &sl, &tid, tx)).press_on_return().key(format!("needs-line:{id_key}"))
-}
-
-/// The row you are on: calm selected tint (no static dotted strand bar).
-fn selected(k: &Kit, r: El, current: bool) -> El {
-    if current { r.fill(theme::selected_fill(k)) } else { r }
 }
 
 /// The Coordinator's own row at the top of the queue: selected while the conversation is in the
@@ -2877,7 +2817,7 @@ fn coordinator_line(s: &UiState, k: &Kit, p: &Project) -> El {
     });
     let sub_el = trunc::end(text(sub.clone()).key("needs-coordinator:sub").font(k.ty.text_xsmall).color(k.c.text_muted), sub).pl(20.0);
     let r = k.interactive(col().w_full().px(theme::CARD_PAD).py(8.0).gap(2.0).radius(k.radius.lg).role("button").label(if current { "Coordinator, open" } else if s.coordinator_unread() { "Back to the coordinator, new reply" } else { "Back to the coordinator" }).focusable(true).focus_selected(current).child(head).child(sub_el));
-    let r = if current { selected(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
+    let r = if current { mark(k, r, true) } else { k.elevate(r.fill(k.c.layer_01), &k.elevation.raised) };
     r.on_press(|s: &mut UiState, tx: &mut Tx| {
         tx.instant();
         s.cancel_comment();
@@ -2966,7 +2906,7 @@ mod tests {
 
         // t-0001: Ready with all safeguards verified -> Land enabled.
         let t1 = s.thread("t-0001").unwrap().clone();
-        let f1 = crate::view::board::facts(&s, &t1);
+        let f1 = crate::view::board::facts_in(&s, &p.slug, &t1);
         let (can, landing, _) = super::land_gate(&s, &p, &t1, &f1);
         assert!(can && !landing, "ready thread with verified safeguards can land");
 
@@ -2989,7 +2929,7 @@ mod tests {
 
         // t-0007: Unsettled safeguards -> hard gate D1 disables Land.
         let t7 = s.thread("t-0007").unwrap().clone();
-        let f7 = crate::view::board::facts(&s, &t7);
+        let f7 = crate::view::board::facts_in(&s, &p.slug, &t7);
         let (can, _, _) = super::land_gate(&s, &p, &t7, &f7);
         assert!(!can, "unsettled safeguards must disable Land");
     }

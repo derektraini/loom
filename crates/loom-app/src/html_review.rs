@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use loom_core::html_review::{
-    HtmlReviewServer, ReviewSession, ServedVersion, extract_html_title, format_bytes,
+    HtmlReviewServer, ReviewSession, ServedVersion, extract_html_title,
     inject_content_bridge, is_html_path, read_html_summary, resolve_thread_html,
     sanitize_bidi_and_zw,
 };

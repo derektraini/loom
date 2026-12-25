@@ -35,7 +35,6 @@ pub struct TableUiState {
 
 #[derive(Clone, Debug, Default)]
 pub struct GenUiCardState {
-    pub rev: u64,
     pub lock: CardLock,
     pub tabs: HashMap<usize, usize>,
     pub disclosures: HashMap<usize, bool>,
@@ -55,7 +54,6 @@ pub struct ExpandedGenUi {
     pub target: crate::view::openui::ActionTarget,
     pub scope_key: String,
     pub entry_key: String,
-    pub card_key: String,
     pub key: String,
     pub threads: Rc<HashMap<String, String>>,
 }
@@ -125,7 +123,6 @@ impl GenUiStore {
         self.touch_lru(scope_key, entry_key, card_key);
         let st = self.cards.entry(card_key.to_owned()).or_default();
         let out = f(st);
-        st.rev = st.rev.wrapping_add(1);
         let erev = self.entry_revs.entry(entry_key.to_owned()).or_insert(0);
         *erev = erev.wrapping_add(1);
         out
@@ -305,16 +302,13 @@ impl GenUiStore {
                 .values
                 .entry(field_name.to_owned())
                 .or_insert_with(|| FieldValue::List(defaults.to_vec()));
-            if let FieldValue::List(bits) = entry {
-                if index < bits.len() {
-                    bits[index] = !bits[index];
-                }
-            } else {
-                let mut bits = defaults.to_vec();
-                if index < bits.len() {
-                    bits[index] = !bits[index];
-                }
-                *entry = FieldValue::List(bits);
+            if !matches!(entry, FieldValue::List(_)) {
+                *entry = FieldValue::List(defaults.to_vec());
+            }
+            if let FieldValue::List(bits) = entry
+                && let Some(bit) = bits.get_mut(index)
+            {
+                *bit = !*bit;
             }
             st.errors.remove(field_name);
         });
@@ -330,13 +324,6 @@ impl GenUiStore {
     ) {
         self.mutate(scope_key, entry_key, card_key, |st| {
             st.errors = errors;
-        });
-    }
-
-    /// Clear all validation errors on a card's form fields.
-    pub fn clear_form_errors(&mut self, scope_key: &str, entry_key: &str, card_key: &str) {
-        self.mutate(scope_key, entry_key, card_key, |st| {
-            st.errors.clear();
         });
     }
 
@@ -374,7 +361,6 @@ impl GenUiStore {
                 && matches!(st.lock, CardLock::Open | CardLock::Unlocked)
             {
                 st.lock = CardLock::Retired;
-                st.rev = st.rev.wrapping_add(1);
                 let erev = self.entry_revs.entry(entry_key).or_insert(0);
                 *erev = erev.wrapping_add(1);
             }

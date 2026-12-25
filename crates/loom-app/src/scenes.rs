@@ -34,7 +34,7 @@ pub const SCENES: &[(&str, SceneFn)] = &[
     ("palette-fallback", palette_fallback),
     ("new-project", new_project),
     ("conversation", conversation),
-    // Two toasts, a short one and one that wraps, each with its Dismiss button.
+    // Three toasts, each with its Dismiss button.
     ("toast", toast),
     // Thread reports and answered questions arriving back to back, as in a long-running project.
     ("conv-reports", conv_reports),
@@ -216,9 +216,8 @@ pub const SCENES: &[(&str, SceneFn)] = &[
     // Q3: a read-only import: why, the disabled composer and Continue as new thread.
     ("import-readonly", lane_c::import_readonly),
     // ----
-    // Q4 / Safeguards S3: the prompt picker over each composer, the Review page's safeguards
-    // (mixed: verified + stale + needs you + failed; all verified; empty; row menu open),
-    // Settings > Prompts, and the coordinator's suggested checks.
+    // The Review page's safeguards (mixed: verified + stale + needs you + failed; all verified;
+    // empty; row menu open) and the coordinator's suggested checks.
     ("review-checks", lane_b::review_checks),
     ("review-checks-done", lane_b::review_checks_done),
     ("review-checks-empty", lane_b::review_checks_empty),
@@ -394,7 +393,6 @@ fn project() -> Project {
         id: "p-demo".into(),
         slug: "checkout-redesign".into(),
         name: "Checkout redesign".into(),
-        icon: String::new(),
         goal: "Ship the new checkout flow without regressing conversion.".into(),
         status: ProjectStatus::Active,
         created: NOW - 86_400,
@@ -410,29 +408,11 @@ fn project() -> Project {
         memory_enabled: Some(true),
         notifications: Some(NotifyMode::Default),
         pull_requests: Some(false),
-        pr_landing_mode: None,
         safeguard_nudge: Some(true),
-        autopilot: None,
-        autopilot_advisor_threshold: None,
-        autopilot_max_loops: None,
-        autopilot_fix_verification: None,
-        autopilot_rebase_policy: None,
         repos: vec![Repo { name: "storefront".into(), path: "/Users/you/Developer/storefront".into(), base: "main".into(), use_worktree: true, setup_cmd: "npm ci".into(), teardown_cmd: String::new() }],
         env: [("TZ".to_owned(), "UTC".to_owned())].into_iter().collect(),
         next_thread: 7,
-        fuse_day: 0,
-        fuse_count: 0,
-        always_allow_tools: Vec::new(),
-        outside_grants: Vec::new(),
-        permission_policy: Default::default(),
-        pre_tool: None,
-        worktree_root: None,
-        freeze_new_threads: false,
-        prompt_snapshots: false,
-        land_in_order: false,
-        is_tour: false,
-        cross_project_policy: None,
-        trusted_query_pairs: Vec::new(),
+        ..Project::default()
     }
 }
 
@@ -744,16 +724,10 @@ fn pi_model_switch_parked(s: &mut UiState) {
     s.open_menu = Some("thread-switch-model:t-0002".into());
 }
 
-/// A working pi thread with a model chosen for after this turn, the model it ran on before, and
-/// the note pi left when it lowered the effort for the new model.
-fn pi_model_pending(s: &mut UiState) {
-    pi_model_pending_state(s);
-}
-
 /// The trimmed thread overflow `⋯` menu: workflow & workspace actions only (no redundant model
 /// or effort lists).
 fn pi_model_menu(s: &mut UiState) {
-    pi_model_pending_state(s);
+    pi_model_pending(s);
     let tid = s.open_thread.clone().unwrap_or_default();
     s.open_menu = Some(format!("thread-menu:{tid}"));
 }
@@ -794,8 +768,7 @@ fn pi_model_menu_curated(s: &mut UiState) {
 /// Working thread with a mid-turn model/effort switch queued and the composer model popover open,
 /// offering Cancel, Apply after turn, and Force stop & resume in both the popover and banner.
 fn thread_midturn_model_switch(s: &mut UiState) {
-    pi_model_pending_state(s);
-    s.probes = vec![probe_pi_models()];
+    pi_model_pending(s);
     s.open_menu = Some(crate::view::model_deck::THREAD_MODEL_MENU.into());
 }
 
@@ -803,7 +776,6 @@ fn thread_midturn_model_switch(s: &mut UiState) {
 /// Apply after turn, and Force stop & re-run in both the popover and banner.
 fn coord_midturn_model_switch(s: &mut UiState) {
     base(s);
-    s.probes = vec![probe_pi_models()];
     s.projects[0].coordinator = Some(AgentChoice {
         provider: "pi".into(),
         model: "anthropic/claude-opus-5-5".into(),
@@ -821,7 +793,9 @@ fn coord_midturn_model_switch(s: &mut UiState) {
     settle_field(s);
 }
 
-fn pi_model_pending_state(s: &mut UiState) {
+/// A working pi thread with a model chosen for after this turn, the model it ran on before, and
+/// the note pi left when it lowered the effort for the new model.
+fn pi_model_pending(s: &mut UiState) {
     base(s);
     let v = scene_view(s);
     let t = &mut v.threads[0];
@@ -1197,8 +1171,6 @@ fn welcome_fresh(s: &mut UiState) {
     v.conv.clear();
     v.threads.clear();
     v.activity.clear();
-    v.busy = false;
-    v.stream.clear();
 }
 
 /// An empty conversation in a project whose threads already run: where they stand, in words.
@@ -1206,8 +1178,6 @@ fn welcome_threads(s: &mut UiState) {
     base(s);
     let v = scene_view(s);
     v.conv.clear();
-    v.busy = false;
-    v.stream.clear();
     // With the queue hidden, the home says where the threads stand (beside the queue it would
     // repeat it).
     s.inspector.set_open(false);
@@ -1256,8 +1226,7 @@ fn conv_reports(s: &mut UiState) {
     ];
 }
 
-/// The program the `openui` scene's reply carries: all eleven components, the three built-ins
-/// and both actions.
+/// The program the `openui` scene's reply carries.
 pub const OPENUI_DEMO: &str = r#"root = Card([head, status, Row([facts, checks], gap: 24), costs, bar, actions], title: "Checkout redesign")
 head = Heading("Release 2.4 readiness", level: 2)
 status = Row([Badge("On track", tone: "success"), Badge("1 blocker", tone: "warning"), Text("Two of three threads are ready for review.", tone: "muted")], wrap: true)
@@ -1268,13 +1237,20 @@ costs = Table(["Thread", "Status", {label: "Cost (USD)", align: "end"}], [["t-00
 bar = Progress(2, max: 3, label: "Ready for review")
 actions = Row([Button("Merge the ready ones", @ToAssistant("Merge the threads that are ready for review"), variant: "contrast"), Button("Open the spec", @OpenUrl("https://example.com/cart-spec"), variant: "outline"), Button("Not now", @ToAssistant("Hold the release"), variant: "ghost")])"#;
 
-fn openui(s: &mut UiState) {
+/// The conversation with one question and one answer, and the right panel closed.
+fn asked(s: &mut UiState, question: &str, answer: &str) {
     base(s);
     s.inspector.set_open(false);
     let v = scene_view(s);
     v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() { *t = "Where are we on the release?".into(); }
-    v.conv.push(reply(2, &format!("Here is where the release stands:\n\n```openui\n{OPENUI_DEMO}\n```\n\nThe second block below names a component Loom does not have, so it stays plain code:\n\n```openui\nroot = Chart([1, 2, 3])\n```\n")));
+    if let Some(t) = v.conv[0].body.text_mut() {
+        *t = question.into();
+    }
+    v.conv.push(reply(2, answer));
+}
+
+fn openui(s: &mut UiState) {
+    asked(s, "Where are we on the release?", &format!("Here is where the release stands:\n\n```openui\n{OPENUI_DEMO}\n```\n\nThe second block below names a component Loom does not have, so it stays plain code:\n\n```openui\nroot = Chart([1, 2, 3])\n```\n"));
 }
 
 fn openui_confirm(s: &mut UiState) {
@@ -1291,13 +1267,6 @@ fn openui_confirm(s: &mut UiState) {
 }
 
 fn openui_phase1_viz(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "Show me the release health and test metrics.".into();
-    }
     let program = r#"root = Card([notice, metrics, charts1, charts2, charts3], title: "Release 2.4 Telemetry")
 notice = Notice("Canary error rate is slightly elevated in eu-west-1.", tone: "warning", title: "Canary Watch")
 metrics = Metrics([{label: "Pass Rate", value: "99.4%", delta: "+0.6%", tone: "success", sparkline: [96.2, 97.1, 98.0, 98.8, 99.4]}, {label: "P95 Latency", value: "142 ms", delta: "-18 ms", tone: "success", sparkline: [184, 172, 165, 151, 142]}, {label: "Open Bugs", value: "3", delta: "+1", tone: "warning", sparkline: [1, 2, 2, 2, 3]}])
@@ -1312,17 +1281,10 @@ charts3 = Row([barlist, areachart, steps], gap: 12)
 barlist = BarList([{label: "cart/total.ts", value: 42}, {label: "pay/stripe.ts", value: 29}, {label: "auth/session.ts", value: 18}])
 areachart = AreaChart(["09:00", "10:00", "11:00", "12:00"], [12, 28, 22, 41], height: 80)
 steps = Steps([{title: "Build", status: "done"}, {title: "Test", status: "done"}, {title: "Canary", status: "active"}, {title: "Prod", status: "pending"}])"#;
-    v.conv.push(reply(2, &format!("```openui\n{program}\n```\n")));
+    asked(s, "Show me the release health and test metrics.", &format!("```openui\n{program}\n```\n"));
 }
 
 fn openui_metrics_long(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "Compare TasteLab against Loom's native UI kit.".into();
-    }
     let program = r#"root = Card([verdict, kpis, standalone], title: "TasteLab × Loom Verdict", badge: "Cherry-pick")
 verdict = Metrics([
   {label: "TasteLab Stack", value: "Rust + Axum"},
@@ -1339,25 +1301,18 @@ standalone = Row([
   Metric("Unbroken Token", "v2026.12.21-release-candidate-0123456789", delta: "+12%", tone: "warning"),
   Metric("Long Verdict", "Native Kit (~1-2h) with zero overflow", delta: "OK", tone: "success")
 ], gap: 8)"#;
-    v.conv.push(reply(2, &format!("```openui\n{program}\n```\n")));
+    asked(s, "Compare TasteLab against Loom's native UI kit.", &format!("```openui\n{program}\n```\n"));
 }
 
 fn openui_phase1_interactive(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let slug = s.current.clone().unwrap_or_default();
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "Which rollout strategy should we use?".into();
-    }
     let program = r#"root = Card([tabs, disc, tbl, choice, sugs], title: "Rollout Decision")
 tabs = Tabs([{label: "Overview", content: Text("Three regions ready for staged rollout.")}, {label: "Checklist", content: Text("All preflight checks passed.")}])
 disc = Disclosure("Preflight details", Text("Migrations verified on staging; rollback snapshot taken."), open: true)
 tbl = DataTable(["Region", "Status", "Traffic"], [["us-east-1", "Healthy", "50%"], ["eu-west-1", "Canary", "10%"], ["ap-south-1", "Pending", "0%"]], searchable: true, page_size: 2, striped: true)
 choice = Choice([{label: "Promote canary to 100%", description: "Proceed with full rollout across all regions.", badge: "Recommended", variant: "contrast", message: "Promote canary to 100%"}, {label: "Hold at 10% canary", description: "Keep monitoring eu-west-1 for 30 more minutes.", message: "Hold at 10% canary"}])
 sugs = Suggestions([{label: "Check error logs", message: "Show eu-west-1 error logs"}, {label: "Pause alerts", message: "Mute canary alerts for 15m"}])"#;
-    v.conv.push(reply(2, &format!("```openui\n{program}\n```\n")));
+    asked(s, "Which rollout strategy should we use?", &format!("```openui\n{program}\n```\n"));
+    let slug = s.current.clone().unwrap_or_default();
     let scope = crate::genui::scope_key_for(&slug, None);
     let entry = crate::genui::entry_key_for(&scope, "entry:2");
     let card = format!("{scope}:entry:2:openui:0");
@@ -1367,29 +1322,15 @@ sugs = Suggestions([{label: "Check error logs", message: "Show eu-west-1 error l
 /// Open (unanswered) Choice rows in all three weights, status pills in table cells, a toned card
 /// badge, and a short table without the Copy CSV header.
 fn openui_polish(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "Where does the rollout stand?".into();
-    }
     let program = r#"root = Card([tbl, files, choice, sugs], title: "Rollout status", badge: "At risk", badge_tone: "warning")
 tbl = Table(["Check", "Result", "Note"], [["Unit tests", "Passed", "418 of 418"], ["Canary", "[[In progress 40%]]", "eu-west-1"], ["Notarize", "Pending", "Waits for approval"], ["Smoke", "Failed", "[[Needs you]]"]], compact: true)
 files = Table(["File", "Lines"], [["cart/total.ts", 42], ["pay/stripe.ts", 29], ["auth/session.ts", 18], ["cart/tax.ts", 11], ["pay/refund.ts", 7]])
 choice = Choice([{label: "Promote canary to 100%", description: "Rolls out to all regions.", badge: "Recommended", variant: "contrast", message: "Promote"}, {label: "Hold at 10%", description: "Keep watching eu-west-1 for 30 more minutes.", message: "Hold"}, {label: "Roll back", description: "Reverts every region to the last release.", variant: "danger", confirm: "Reverts the release.", message: "Roll back"}], prompt: "Next step")
 sugs = Suggestions(["Check error logs", "Pause alerts"])"#;
-    v.conv.push(reply(2, &format!("```openui\n{program}\n```\n")));
+    asked(s, "Where does the rollout stand?", &format!("```openui\n{program}\n```\n"));
 }
 
 fn openui_phase2_forms(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "Configure the release parameters and deploy.".into();
-    }
     let program = r#"root = Card([form], title: "Deploy Configuration", badge: "Phase 2", expandable: true)
 form = Form([row1, row2, slider, row3, radio, notes, checks, submit])
 row1 = Row([svc, env], gap: 12)
@@ -1406,21 +1347,11 @@ radio = Radio("Rollback policy", ["Automatic on 5xx", "Manual approval", "Disabl
 notes = TextArea("Release notes", bind: $notes, placeholder: "Optional summary for #releases...", rows: 2)
 checks = Checklist([{label: "Migrations verified", checked: true}, {label: "Canary dashboards open", checked: false}], bind: $checks)
 submit = Submit("Start Deploy", message: "Deploy $service to $env ($replicas replicas)", variant: "contrast")"#;
-    v.conv.push(reply(2, &format!("```openui\n{program}\n```\n")));
+    asked(s, "Configure the release parameters and deploy.", &format!("```openui\n{program}\n```\n"));
 }
 
 fn mermaid(s: &mut UiState) {
-    base(s);
-    s.inspector.set_open(false);
-    let v = scene_view(s);
-    v.conv.drain(1..);
-    if let Some(t) = v.conv[0].body.text_mut() {
-        *t = "How does the thread flow work?".into();
-    }
-    v.conv.push(reply(
-        2,
-        "Here is the thread lifecycle and dispatch sequence:\n\n```mermaid\nflowchart LR\n    Hub --> Worker\n    Worker --> Review\n```\n\nAnd the dispatch sequence:\n\n```mermaid\nsequenceDiagram\n    User->>Coordinator: Ship PR\n    Coordinator->>Hub: Start thread\n```\n\nAn unsupported or malformed block falls back to plain code:\n\n```mermaid\nnot_a_real_diagram ???\n```\n",
-    ));
+    asked(s, "How does the thread flow work?", "Here is the thread lifecycle and dispatch sequence:\n\n```mermaid\nflowchart LR\n    Hub --> Worker\n    Worker --> Review\n```\n\nAnd the dispatch sequence:\n\n```mermaid\nsequenceDiagram\n    User->>Coordinator: Ship PR\n    Coordinator->>Hub: Start thread\n```\n\nAn unsupported or malformed block falls back to plain code:\n\n```mermaid\nnot_a_real_diagram ???\n```\n");
 }
 
 /// A home folder on disk with the project's library and a worktree in it, so the paths a
@@ -1553,8 +1484,6 @@ fn overview_groups(s: &mut UiState) {
 fn palette_open(s: &mut UiState) {
     base(s);
     s.palette_open = true;
-    s.palette_query = TextEdit::new("");
-    s.palette_sel = 0;
 }
 
 fn palette_messages(s: &mut UiState) {
@@ -1563,7 +1492,6 @@ fn palette_messages(s: &mut UiState) {
     s.palette_open = true;
     s.palette_scope = crate::state::PaletteScope::Messages;
     s.palette_query = TextEdit::new("apple pay");
-    s.palette_sel = 0;
     s.palette_search.hits = vec![
         SearchHit {
             source: SearchSource::Thread { tid: "t-0001".into(), title: "Add Apple Pay button behind flag".into() },
@@ -1595,9 +1523,7 @@ fn palette_messages(s: &mut UiState) {
 fn palette_fallback(s: &mut UiState) {
     base(s);
     s.palette_open = true;
-    s.palette_scope = crate::state::PaletteScope::All;
     s.palette_query = TextEdit::new("settkngs");
-    s.palette_sel = 0;
 }
 
 pub(crate) fn thread_open(s: &mut UiState) {
@@ -1656,15 +1582,15 @@ fn thread_context_popover(s: &mut UiState) {
     s.open_menu = Some(crate::view::model_deck::THREAD_CONTEXT_MENU.to_owned());
 }
 
-/// An open thread with active listening ports (`LOOM_PORT_OFFSET = +10`) and the Floating
-/// `ports-popover` open showing labeled Web and API services.
+/// An open thread with active listening ports (`LOOM_PORT_OFFSET = +10`) and its details menu
+/// open, showing labeled Web and API services.
 fn thread_ports(s: &mut UiState) {
     thread_open(s);
     let slug = s.current.clone().unwrap_or_default();
     if let Some(t) = s.view_mut().and_then(|v| v.threads.iter_mut().find(|t| t.id == "t-0001")) {
         t.port_slot = Some(1);
     }
-    let scope = crate::ports::thread_scope_key(&slug, "t-0001");
+    let scope = loom_term::ScopeKey::thread(&slug, "t-0001").as_str().to_owned();
     s.ports.ports_by_scope.insert(
         scope,
         vec![
@@ -2229,7 +2155,8 @@ pub(crate) fn review(s: &mut UiState) {
     s.apply_diff_files(rune_kit::diff::parse(DIFF));
 }
 
-const EXPLAIN_FIRST_DIFF: &str = "\
+/// The version bumps around [`DIFF`]; the scene puts its files between and after them.
+const VERSION_BUMP_DIFF: &str = "\
 diff --git a/package-lock.json b/package-lock.json
 index 1111111..2222222 100644
 --- a/package-lock.json
@@ -2239,25 +2166,6 @@ index 1111111..2222222 100644
 -  \"version\": \"1.0.0\"
 +  \"version\": \"1.0.1\"
  }
-diff --git a/src/cart/total.test.ts b/src/cart/total.test.ts
-index 77aa001..c0ffee2 100644
---- a/src/cart/total.test.ts
-+++ b/src/cart/total.test.ts
-@@ -1,8 +1,14 @@
- import { applyTax, cartTotal } from './total';
-+import { vi } from 'vitest';
- 
- describe('cart total', () => {
-+  beforeEach(() => {
-+    vi.useFakeTimers();
-+    vi.setSystemTime(new Date('2026-03-01T12:00:00Z'));
-+  });
-+
-   it('adds tax', () => {
--    expect(applyTax(100, 0.2)).toBe(120);
-+    expect(applyTax(10.05, 0.1)).toBe(11.06);
-   });
- });
 diff --git a/package.json b/package.json
 index 3333333..4444444 100644
 --- a/package.json
@@ -2267,26 +2175,18 @@ index 3333333..4444444 100644
 -  \"version\": \"1.0.0\"
 +  \"version\": \"1.0.1\"
  }
-diff --git a/src/cart/total.ts b/src/cart/total.ts
-index 3f1a2bc..9d4e5f1 100644
---- a/src/cart/total.ts
-+++ b/src/cart/total.ts
-@@ -12,9 +12,10 @@ export function applyTax(subtotal: number, rate: number): number {
-   if (rate === 0) return subtotal;
-   const tax = subtotal * rate;
--  // Truncates half cents: 10.005 became 10.00
--  return subtotal + Math.floor(tax * 100) / 100;
-+  // Round half cents up, in integer cents, so 10.005 becomes 10.01
-+  const cents = Math.round((tax + Number.EPSILON) * 100);
-+  return subtotal + cents / 100;
- }
 ";
 
 /// Review page demonstrating explain-first file ordering: Core (`src/cart/total.ts`) and Config
 /// (`package.json`) open above collapsed muted Test and Lockfile files with quiet Faint tier tags.
 fn review_explain_first(s: &mut UiState) {
     review(s);
-    s.apply_diff_files(rune_kit::diff::parse(EXPLAIN_FIRST_DIFF));
+    let mut files = rune_kit::diff::parse(VERSION_BUMP_DIFF);
+    let mut source = rune_kit::diff::parse(DIFF);
+    // Out of order on purpose: lockfile, test, package.json, source.
+    files.insert(1, source.remove(1));
+    files.extend(source);
+    s.apply_diff_files(files);
 }
 
 /// Review Changes with declared turn writes badged alongside git-only / external file changes.
@@ -2805,7 +2705,6 @@ fn prose_cite_chip(s: &mut UiState) {
     s.open_thread = Some("t-0001".into());
     scene_view(s).activity.clear();
     s.scene_select = Some(("item:5:p0", 0..58));
-    s.thread_draft = TextEdit::new("");
     settle_field(s);
 }
 
@@ -2851,7 +2750,6 @@ fn prose_annotations(s: &mut UiState) {
         quote: "half-cent amounts round down in `applyTax`".into(),
         note: TextEdit::new("Show one cart total before and after"),
     });
-    s.thread_draft = TextEdit::new("");
     settle_field(s);
 }
 
@@ -3075,11 +2973,17 @@ fn demo_constellation_ideas() -> Vec<ProactiveIdea> {
 }
 
 fn open_constellation_scene(s: &mut UiState, phase: ConstellationPhase, hover: ConstellationHover) {
+    background_constellation_scene(s, phase);
+    if let Some(v) = s.view_mut() {
+        v.constellation.hover = hover;
+        v.constellation.open = true;
+    }
+}
+
+fn background_constellation_scene(s: &mut UiState, phase: ConstellationPhase) {
     if let Some(slug) = s.current.clone() {
         let v = s.views.entry(slug).or_default();
         v.constellation.phase = Some(phase);
-        v.constellation.hover = hover;
-        v.constellation.open = true;
     }
     settle_field(s);
 }
@@ -3111,60 +3015,45 @@ fn constellation_synthesizing(s: &mut UiState) {
 /// Background Constellation weave in progress while closed on Coordinator view (Loom Indigo 24 pt Nexus pill).
 fn constellation_bg_weaving(s: &mut UiState) {
     conversation(s);
-    if let Some(slug) = s.current.clone() {
-        let v = s.views.entry(slug).or_default();
-        v.constellation.open = false;
-        v.constellation.unseen_arrival = None;
-        v.constellation.phase = Some(ConstellationPhase::Ready {
-            signals: demo_constellation_signals(),
-            ideas: demo_constellation_ideas(),
-            focus_idea_id: "idea-1".into(),
-            weave_pick: WeavePick::Empty,
-            prompt_expanded: false,
-            in_flight: Some(InFlightOp::Weaving(["sig-dec-1".into(), "sig-pip-1".into()])),
-        });
-    }
-    settle_field(s);
+    background_constellation_scene(s, ConstellationPhase::Ready {
+        signals: demo_constellation_signals(),
+        ideas: demo_constellation_ideas(),
+        focus_idea_id: "idea-1".into(),
+        weave_pick: WeavePick::Empty,
+        prompt_expanded: false,
+        in_flight: Some(InFlightOp::Weaving(["sig-dec-1".into(), "sig-pip-1".into()])),
+    });
 }
 
 /// Background Constellation crossover arrived while closed on Thread view (Ready Green 24 pt Nexus pill).
 fn constellation_bg_arrived(s: &mut UiState) {
     thread_open(s);
     s.inspector.set_open(false);
-    if let Some(slug) = s.current.clone() {
-        let v = s.views.entry(slug).or_default();
-        v.constellation.open = false;
-        v.constellation.phase = Some(ConstellationPhase::Ready {
-            signals: demo_constellation_signals(),
-            ideas: demo_constellation_ideas(),
-            focus_idea_id: "idea-3".into(),
-            weave_pick: WeavePick::Empty,
-            prompt_expanded: false,
-            in_flight: None,
-        });
+    background_constellation_scene(s, ConstellationPhase::Ready {
+        signals: demo_constellation_signals(),
+        ideas: demo_constellation_ideas(),
+        focus_idea_id: "idea-3".into(),
+        weave_pick: WeavePick::Empty,
+        prompt_expanded: false,
+        in_flight: None,
+    });
+    if let Some(v) = s.view_mut() {
         v.constellation.unseen_arrival = Some(ConstellationArrival {
             kind: ConstellationArrivalKind::Woven,
             idea_id: "idea-3".into(),
             title: "Time-Travel Release Storyboard from Landed Threads + Memory".into(),
         });
     }
-    settle_field(s);
 }
 
 /// Background Constellation synthesis failed while closed on Coordinator view (Failed Red 24 pt Nexus pill).
 fn constellation_bg_error(s: &mut UiState) {
     conversation(s);
-    if let Some(slug) = s.current.clone() {
-        let v = s.views.entry(slug).or_default();
-        v.constellation.open = false;
-        v.constellation.unseen_arrival = None;
-        v.constellation.phase = Some(ConstellationPhase::Error {
-            signals: demo_constellation_signals(),
-            message: "Request timed out after 30s".into(),
-            retry: SynthMode::Default,
-        });
-    }
-    settle_field(s);
+    background_constellation_scene(s, ConstellationPhase::Error {
+        signals: demo_constellation_signals(),
+        message: "Request timed out after 30s".into(),
+        retry: SynthMode::Default,
+    });
 }
 
 fn setup_cross_project_base(s: &mut UiState) {
@@ -3286,4 +3175,27 @@ fn settings_cross_project(s: &mut UiState) {
     s.load_settings_drafts();
     s.screen = Screen::Settings;
     settle_field(s);
+}
+
+/// Headless boots of a scene, for the unit tests.
+#[cfg(test)]
+pub(crate) mod test_rt {
+    pub(crate) fn boot_settled_scene(name: &str, dark: bool) -> rune::Runtime<crate::state::UiState> {
+        let f = crate::scenes::SCENES.iter().find(|(n, _)| *n == name).expect(name).1;
+        let mut rt = rune::App::new(crate::spec())
+            .init(move || {
+                let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
+                f(&mut s);
+                s
+            })
+            .headless_runtime(crate::SIZE, rune::Env::new(dark, 2.0));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    pub(crate) fn key_rect(rt: &rune::Runtime<crate::state::UiState>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing key {key}")).rect
+    }
 }

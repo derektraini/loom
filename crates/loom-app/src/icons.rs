@@ -2,8 +2,7 @@
 //! identity tints (Symbols-only — Letter-mark and Dither tile options are dropped from the picker
 //! and legacy `letter-*` / `tile-*` ids migrate losslessly in `loom_core::icons`).
 //!
-//! Duotone Soft Tile: `16%` tint fill (`14%` in light) + `28%` border (`26%` in light) + crisp
-//! symbol ink meeting >= 4.5:1 WCAG AA contrast in both Dark and Light themes.
+//! Duotone Soft Tile: soft tint fill + border + crisp symbol ink meeting >= 4.5:1 WCAG AA contrast in both Dark and Light themes.
 
 use crate::state::UiState;
 use crate::theme;
@@ -151,7 +150,7 @@ pub fn spoken(id: &str) -> String {
 pub fn tile_for(symbol_id: &str, color_id: &str, size: f32, dark: bool) -> El {
     let tc = tint_colors(color_id, dark);
     let glyph = symbol_glyph(symbol_id);
-    // Concentric corner ratio: 8 pt at 28 pt tile, 16 pt at 64 pt modal preview, 5 pt at 16 pt.
+    // Concentric corner ratio.
     let radius = (size * 0.28).round().clamp(4.0, 16.0);
     let glyph_size = (size * 0.57).round().clamp(10.0, 36.0);
     row()
@@ -176,7 +175,7 @@ pub fn avatar(k: &Kit, p: &Project, size: f32) -> El {
     icon(k, &p.icon, size).key(format!("project-icon:{}", p.slug))
 }
 
-/// Project Settings > General Icon field: live 32 pt preview, spoken name, and
+/// Project Settings > General Icon field: live preview, spoken name, and
 /// "Customize icon & color…" button that opens the Claude Duet-style Customize Project modal.
 pub fn picker(k: &Kit, p: &Project) -> El {
     let slug = p.slug.clone();
@@ -389,17 +388,7 @@ fn save_customize(s: &mut UiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Composite `fg` (straight alpha) over opaque `bg` in Rune's Color space.
-    fn composite_over(fg: Color, bg: Color) -> Color {
-        let a = fg.a.clamp(0.0, 1.0);
-        Color {
-            r: fg.r * a + bg.r * (1.0 - a),
-            g: fg.g * a + bg.g * (1.0 - a),
-            b: fg.b * a + bg.b * (1.0 - a),
-            a: 1.0,
-        }
-    }
+    use crate::view::sidebar::composite_over;
 
     #[test]
     fn every_symbol_resolves_to_a_distinct_glyph() {

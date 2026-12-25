@@ -3,8 +3,7 @@
 //! Subjects are "you" (what is waiting on you), the coordinator, and each thread with something
 //! to say (working, queued, parked on a limit, just finished, just resumed). Views consume this
 //! model contextually: the coordinator line above the composer, the actionable top waiting banner,
-//! live thread subtitles in the right rail, the collapsed rail badge, and the tone of the
-//! composer's dot scope (`scope::coordinator_tone`).
+//! live thread subtitles in the right rail, and the collapsed rail badge.
 
 use crate::dither::Mode;
 use crate::state::UiState;
@@ -48,7 +47,7 @@ pub struct Chip {
     pub slug: String,
     pub tid: String,
     pub title: String,
-    /// What it is doing. When `whole` is set this is a full sentence that already names the thread.
+    /// What it is doing. When `whole` is set this is a full clause that follows the title.
     pub text: String,
     pub whole: bool,
     /// Elapsed time of the turn in flight, when there is one.
@@ -569,7 +568,6 @@ mod tests {
         let now = s.now();
         {
             let t = v(&mut s).threads.iter_mut().find(|t| t.id == "t-0002").unwrap();
-            t.state = ThreadState::from(StateKind::WaitingOnYou);
             t.state = ThreadState::WaitingOnYou(Wait::Limit(LimitPark { since: now - 1800, resets_at: Some(now + 5400), auto: true }));
         }
         let m = model(&s);
@@ -689,9 +687,6 @@ mod tests {
     #[test]
     fn a_pending_transient_retry_does_not_count_as_waiting_or_dock_attention() {
         let mut s = state();
-        for t in &mut v(&mut s).threads {
-            t.state = ThreadState::from(StateKind::Idle);
-        }
         let at = s.now() + 60;
         v(&mut s).threads[0].state = ThreadState::Failed { why: "pi was busy. Loom tries again at 16:54.".into(), retry: Some(loom_core::model::Retry { at, cause: String::new(), stopped_at: 0 }) };
         let m = model(&s);

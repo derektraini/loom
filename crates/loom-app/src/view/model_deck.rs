@@ -1,14 +1,7 @@
-//! Scoped Model, Signal-Bar Effort, and Pre-land Advisor composer popovers (Option A).
-//!
-//! Shared across Coordinator (`view/conversation.rs`) and Thread (`view/thread.rs`) composer footers:
-//! - Clickable Model trigger opening only the 2-column family-clustered Model Card Grid.
-//! - Clickable Signal-Bar Effort trigger opening only the compact 5-step ascending Effort strip.
-//! - 1 px hairline divider + quiet Advisor chip showing live state (`Auto`, `Always`, `Off`,
-//!   `Same model`, or `Reviewing…`), opening the full Project-wide Pre-land Advisor deck (policy,
-//!   Advisor model, Advisor effort, and Thread-only `Run second opinion`).
-//! - All three popovers use non-blocking outside-press dismissal that ignores clicks on the three
-//!   sibling footer chips, so switching between Model, Effort, and Advisor takes a single click
-//!   while clicking the active chip toggles it closed and clicking elsewhere (or Escape) dismisses.
+//! The composer footers' chips and popovers, shared by the Coordinator (`view/conversation.rs`:
+//! Model, Effort, Advisor, Auto-pilot and context) and Thread (`view/thread.rs`: the same without
+//! Auto-pilot) composers. Outside presses dismiss a popover without blocking, except on its
+//! sibling chips: one click switches between them, and clicking the open one's chip closes it.
 
 use crate::state::{SettingsTab, UiState};
 use crate::theme;
@@ -63,7 +56,6 @@ const EFFORT_RANK: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhig
 pub struct ModelOption {
     pub id: String,
     pub label: String,
-    pub disabled: bool,
     pub help: String,
 }
 
@@ -120,7 +112,7 @@ impl AdvisorChipState {
     }
 }
 
-/// Visual state of the quiet Auto-pilot chip in the Coordinator composer footer (Option A).
+/// Visual state of the quiet Auto-pilot chip in the Coordinator composer footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutopilotChipState {
     Off,
@@ -246,7 +238,6 @@ pub fn autopilot_chip_state(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunAdvisorEligibility {
     pub can_run: bool,
-    pub running: bool,
     pub label: &'static str,
     pub help: &'static str,
 }
@@ -254,29 +245,18 @@ pub struct RunAdvisorEligibility {
 /// Short display label for a thinking effort level (used on the composer trigger and effort tiles).
 pub fn effort_short(level: &str) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
-        "off" => "Off".to_owned(),
         "minimal" => "Min".to_owned(),
-        "low" => "Low".to_owned(),
         "medium" => "Med".to_owned(),
-        "high" => "High".to_owned(),
         "xhigh" => "XHigh".to_owned(),
-        "max" => "Max".to_owned(),
-        "" => "Off".to_owned(),
-        other => title_word(other),
+        other => effort_spoken(other),
     }
 }
 
 /// Full spoken name for a thinking effort level (used in accessible labels and tooltips).
 pub fn effort_spoken(level: &str) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
-        "off" => "Off".to_owned(),
-        "minimal" => "Minimal".to_owned(),
-        "low" => "Low".to_owned(),
-        "medium" => "Medium".to_owned(),
-        "high" => "High".to_owned(),
-        "xhigh" => "Extra high".to_owned(),
-        "max" => "Max".to_owned(),
         "" => "Off".to_owned(),
+        "xhigh" => "Extra high".to_owned(),
         other => title_word(other),
     }
 }
@@ -328,7 +308,7 @@ pub fn effort_steps(supported: &[String], current: &str) -> Vec<EffortStep> {
 }
 
 /// Family label for clustering models in the 2-column deck.
-pub fn model_family(_provider: &str, model: &str) -> String {
+pub fn model_family(model: &str) -> String {
     let lower = model.trim().to_ascii_lowercase();
     let prefix = lower.split_once('/').map(|(p, _)| p).unwrap_or("");
     let tail = lower.rsplit_once('/').map_or(lower.as_str(), |(_, t)| t);
@@ -352,10 +332,10 @@ pub fn model_family(_provider: &str, model: &str) -> String {
 }
 
 /// Group model options by family, preserving first-seen family order and per-family model order.
-pub fn group_by_family(provider: &str, items: Vec<ModelOption>) -> Vec<(String, Vec<ModelOption>)> {
+pub fn group_by_family(items: Vec<ModelOption>) -> Vec<(String, Vec<ModelOption>)> {
     let mut groups: Vec<(String, Vec<ModelOption>)> = Vec::new();
     for item in items {
-        let fam = model_family(provider, &item.id);
+        let fam = model_family(&item.id);
         if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == fam) {
             list.push(item);
         } else {
@@ -447,7 +427,7 @@ pub fn run_advisor_eligibility(
     } else {
         "Run an unanchored, read-only Advisor review of this diff and its safeguards"
     };
-    RunAdvisorEligibility { can_run, running, label, help }
+    RunAdvisorEligibility { can_run, label, help }
 }
 
 /// Five ascending vertical signal bars drawn with pure Rune geometry (zero text glyphs).
@@ -530,10 +510,8 @@ fn push_coord_popovers(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project, coor
                     clear_gap: popover_clear_gap(cx, "composer-model", "composer-header", "composer"),
                     triggers: &COORD_TRIGGERS,
                     title: "Coordinator model",
-                    dialog_label: "Coordinator model",
                     scope_badge: "This project",
                     footer_note: (coord_busy && pending_switch.is_none()).then_some("Applies on next turn"),
-                    provider: &coord.provider,
                     current_model: &coord.model,
                     running_model: coord_running.map(|r| r.model.as_str()),
                     pending_switch,
@@ -702,10 +680,8 @@ fn push_thread_model_popover(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project
             clear_gap: popover_clear_gap(cx, "thread-composer-model", "thread-composer-header", "thread-composer"),
             triggers: &THREAD_TRIGGERS,
             title: "Thread model",
-            dialog_label: "Thread model",
             scope_badge: "This thread",
             footer_note: (working && pending_switch.is_none()).then_some("Applies after this turn"),
-            provider: &t.provider,
             current_model: want_model,
             running_model: working.then_some(t.model.as_str()),
             pending_switch,
@@ -838,27 +814,12 @@ struct TriggerSpec {
 fn trigger_button(k: &Kit, spec: TriggerSpec, children: Vec<El>) -> El {
     let open = spec.interaction == TriggerInteraction::Open;
     let disabled = spec.interaction == TriggerInteraction::Disabled;
+    let tint = |c: Color| (c.alpha(if k.dark { 0.14 } else { 0.10 }), c.alpha(if k.dark { 0.34 } else { 0.28 }), c);
     let (fill, border, chev_ink) = match spec.tone {
-        TriggerTone::Running => (
-            k.c.text_accent.alpha(if k.dark { 0.14 } else { 0.10 }),
-            k.c.text_accent.alpha(if k.dark { 0.34 } else { 0.28 }),
-            k.c.text_accent,
-        ),
-        TriggerTone::Warning => (
-            k.c.warning.icon.alpha(if k.dark { 0.14 } else { 0.10 }),
-            k.c.warning.icon.alpha(if k.dark { 0.34 } else { 0.28 }),
-            k.c.warning.icon,
-        ),
-        TriggerTone::Danger => (
-            k.c.danger.icon.alpha(if k.dark { 0.14 } else { 0.10 }),
-            k.c.danger.icon.alpha(if k.dark { 0.34 } else { 0.28 }),
-            k.c.danger.icon,
-        ),
-        TriggerTone::Ready => (
-            k.c.success.icon.alpha(if k.dark { 0.14 } else { 0.10 }),
-            k.c.success.icon.alpha(if k.dark { 0.34 } else { 0.28 }),
-            k.c.success.icon,
-        ),
+        TriggerTone::Running => tint(k.c.text_accent),
+        TriggerTone::Warning => tint(k.c.warning.icon),
+        TriggerTone::Danger => tint(k.c.danger.icon),
+        TriggerTone::Ready => tint(k.c.success.icon),
         TriggerTone::Plain | TriggerTone::MutedOff if open => (k.c.layer_02, k.c.border_base, k.c.text_muted),
         TriggerTone::Plain | TriggerTone::MutedOff => (Color::TRANSPARENT, Color::TRANSPARENT, k.c.text_faint),
     };
@@ -991,38 +952,23 @@ fn autopilot_chip(k: &Kit, spec: AutopilotChipSpec) -> El {
 
 // ---- Model options builders -----------------------------------------------------------------------
 
-fn project_model_options(s: &UiState, provider: &str, current: &str) -> Vec<ModelOption> {
-    let mut models = s.picker_models_for(provider, &[current]);
+/// `provider`'s models, always with `current` and any in `keep`, each with its `help` from its label.
+fn model_options(s: &UiState, provider: &str, current: &str, keep: &[&str], help: impl Fn(&str) -> String) -> Vec<ModelOption> {
+    let mut models = s.picker_models_for(provider, keep);
     if !current.is_empty() && !models.iter().any(|m| m == current) {
         models.insert(0, current.to_owned());
     }
     let labels = loom_engine::model_labels(provider, &models);
-    models
-        .into_iter()
-        .zip(labels)
-        .map(|(id, label)| ModelOption { help: format!("Use {label}"), id, label, disabled: false })
-        .collect()
+    models.into_iter().zip(labels).map(|(id, label)| ModelOption { help: help(&label), id, label }).collect()
+}
+
+fn project_model_options(s: &UiState, provider: &str, current: &str) -> Vec<ModelOption> {
+    model_options(s, provider, current, &[current], |label| format!("Use {label}"))
 }
 
 fn thread_model_options(s: &UiState, t: &ThreadMeta, want_model: &str) -> Vec<ModelOption> {
     let working = t.state == ThreadState::Working;
-    let mut models = s.picker_models_for(&t.provider, &[t.model.as_str(), want_model]);
-    if !t.model.is_empty() && !models.iter().any(|m| m == &t.model) {
-        models.insert(0, t.model.clone());
-    }
-    let labels = loom_engine::model_labels(&t.provider, &models);
-    models
-        .into_iter()
-        .zip(labels)
-        .map(|(id, label)| {
-            let help = if working {
-                format!("{label}: applies after this turn")
-            } else {
-                format!("Switch to {label}")
-            };
-            ModelOption { id, label, disabled: false, help }
-        })
-        .collect()
+    model_options(s, &t.provider, &t.model, &[&t.model, want_model], |label| if working { format!("{label}: applies after this turn") } else { format!("Switch to {label}") })
 }
 
 // ---- Shared non-blocking popover dismiss helper ---------------------------------------------------
@@ -1060,10 +1006,8 @@ struct ModelPopoverSpec<'a> {
     clear_gap: f32,
     triggers: &'static [&'static str],
     title: &'static str,
-    dialog_label: &'static str,
     scope_badge: &'static str,
     footer_note: Option<&'static str>,
-    provider: &'a str,
     current_model: &'a str,
     running_model: Option<&'a str>,
     pending_switch: Option<PendingSwitchSpec>,
@@ -1091,7 +1035,6 @@ fn model_picker_popover(k: &Kit, spec: ModelPopoverSpec<'_>) -> El {
         ModelGridSpec {
             prefix: "model-deck",
             a11y_subject: "model",
-            provider: spec.provider,
             current_model: spec.current_model,
             running_model: spec.running_model,
             options: spec.options,
@@ -1115,7 +1058,7 @@ fn model_picker_popover(k: &Kit, spec: ModelPopoverSpec<'_>) -> El {
         .fill(k.c.surface_raised)
         .clip_rounded(k.radius.lg)
         .role("dialog")
-        .label(spec.dialog_label)
+        .label(spec.title)
         .child(super::popover_hit_shield())
         .child(head)
         .child(grid);
@@ -1251,7 +1194,6 @@ fn render_pending_switch(k: &Kit, spec: &PendingSwitchSpec, prefix: &'static str
 struct ModelGridSpec<'a> {
     prefix: &'static str,
     a11y_subject: &'static str,
-    provider: &'a str,
     current_model: &'a str,
     running_model: Option<&'a str>,
     options: Vec<ModelOption>,
@@ -1262,7 +1204,7 @@ struct ModelGridSpec<'a> {
 /// 2-column family-clustered Model Card Grid.
 fn render_model_grid(k: &Kit, mut spec: ModelGridSpec<'_>) -> El {
     let options = std::mem::take(&mut spec.options);
-    let groups = group_by_family(spec.provider, options);
+    let groups = group_by_family(options);
     let mut grid = col().w_full().gap(8.0);
     if groups.is_empty() {
         grid = grid.child(text("No models reported by provider yet.").font(k.ty.caption()).color(k.c.text_muted));
@@ -1344,9 +1286,6 @@ fn model_tile(k: &Kit, spec: &ModelGridSpec<'_>, item: &ModelOption) -> El {
         tile = tile.child(meter);
     }
 
-    if item.disabled {
-        return tile.disabled(true).opacity(0.42);
-    }
     let cb = spec.on_model.clone();
     let id = item.id.clone();
     k.interactive(tile.focusable(true))
@@ -1451,7 +1390,7 @@ fn advisor_popover_deck(s: &UiState, k: &Kit, slug: &str, adv: &AgentChoice) -> 
     });
     let model_grid = render_model_grid(
         k,
-        ModelGridSpec { prefix: "advisor-deck", a11y_subject: "Advisor", provider: &adv.provider, current_model: &adv.model, running_model: None, options, compact: true, on_model },
+        ModelGridSpec { prefix: "advisor-deck", a11y_subject: "Advisor", current_model: &adv.model, running_model: None, options, compact: true, on_model },
     );
     let effort_section = render_effort_section(k, "advisor-deck", "Advisor", &levels, &adv.effort, &on_effort);
     col().w_full().gap(10.0).child(model_grid).child(effort_section)
@@ -1558,7 +1497,7 @@ fn advisor_popover(s: &UiState, k: &Kit, p: &Project, thread: Option<&ThreadMeta
         .child(scope_badge(k, "Project-wide"))
         .child(spacer())
         .child(theme::icon_button(k, &rune_kit::glyphs::CLOSE, "Close advisor settings").on_press(|s: &mut UiState| s.open_menu = None).build().key("advisor-popover-close"));
-    let (explain_text, warn_explain) = advisor_explanation(state, policy, &adv_name, &adv_effort_spoken, thread);
+    let (explain_text, warn_explain) = advisor_explanation(state, &adv_name, &adv_effort_spoken, thread);
     let (policy_seg, explain) = advisor_policy_and_explain(k, &p.slug, policy, explain_text, warn_explain);
     let panel = with_popover_dismiss(
         col()
@@ -1586,7 +1525,6 @@ fn advisor_popover(s: &UiState, k: &Kit, p: &Project, thread: Option<&ThreadMeta
 
 fn advisor_explanation(
     state: AdvisorChipState,
-    policy: AdvisorReview,
     adv_name: &str,
     adv_effort: &str,
     thread: Option<&ThreadMeta>,
@@ -1613,21 +1551,21 @@ fn advisor_explanation(
             format!("Runs automatically after every finished code thread with commits using {adv_name}, even on the same model."),
             false,
         ),
-        AdvisorChipState::Auto => match (policy, thread) {
-            (_, Some(t)) if t.repo().is_none() => (
+        AdvisorChipState::Auto => match thread {
+            Some(t) if t.repo().is_none() => (
                 "Applies to code threads with commits. Research threads do not run pre-land reviews.".to_owned(),
                 false,
             ),
-            (_, Some(t)) => {
+            Some(t) => {
                 let tm = loom_engine::model_display(&t.provider, &t.model);
                 (format!("Will auto-review when this thread finishes: worker uses {tm} and Advisor uses {adv_name}."), false)
             }
-            _ => ("Runs automatically after finished code threads whenever the Advisor uses a different model than the worker.".to_owned(), false),
+            None => ("Runs automatically after finished code threads whenever the Advisor uses a different model than the worker.".to_owned(), false),
         },
     }
 }
 
-// ---- Auto-pilot Popover (Option A) ----------------------------------------------------------------
+// ---- Auto-pilot Popover ----------------------------------------------------------------
 
 fn autopilot_controls_blocks(k: &Kit, slug: &str, threshold: AutopilotAdvisorThreshold) -> El {
     let seg_k = theme::segmented_kit(k);
@@ -1732,8 +1670,7 @@ pub fn project_usage_breakdown(rows: &[loom_core::model::UsageRow], threads: &[T
     if totals.turns == 0 { return None; }
     let total_tokens = totals.tokens();
     let pct_of = |n: u64| if total_tokens > 0 { (n as f64 / total_tokens as f64 * 100.0) as f32 } else { 0.0 };
-    let denom = totals.input.saturating_add(totals.cache_read).saturating_add(totals.cache_write);
-    let cache_hit_pct = (denom > 0).then(|| (totals.cache_read as f64 / denom as f64 * 100.0) as f32);
+    let cache_hit_pct = totals.cache_hit_pct();
     let coordinator_tokens = by_scope.get("coordinator").map_or(0, loom_core::usage::Totals::tokens);
     let mut ranked: Vec<ThreadUsageShare> = by_scope.into_iter().filter(|(k, t)| k != "coordinator" && k != "advisor" && t.turns > 0).map(|(id, t)| {
         let tokens = t.tokens();
@@ -1979,11 +1916,7 @@ fn thread_context_popover(s: &UiState, k: &Kit, p: &Project, t: &ThreadMeta, sum
         .child(ctx_metric_row(k, "Cache write", theme::tokens(latest.cache_write), k.c.text_muted))
         .child(ctx_metric_row(k, "Fresh input", theme::tokens(latest.input), k.c.text_muted))
         .child(ctx_metric_row(k, "Output", theme::tokens(latest.output), k.c.text_muted));
-    let cost_str = match (summary.totals.coverage(), summary.totals.cost_usd) {
-        (loom_core::usage::Coverage::Priced, Some(c)) => format!("${c:.2}"),
-        (loom_core::usage::Coverage::Partial, Some(c)) => format!("${c:.2}+"),
-        _ => "Unpriced".to_owned(),
-    };
+    let cost_str = usage_cost_label(&summary.totals);
     let totals_block = col().w_full().pt(8.0).gap(4.0).border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak).child(ctx_metric_row(k, "Thread totals", format!("{} · {cost_str}", loom_core::words::plural(summary.totals.turns as usize, "turn")), k.c.text_muted));
     let actions = thread_context_actions(s, k, p, t, summary.latest_fill_pct.is_some_and(|pct| pct >= 75.0));
     let mut content = col()
@@ -2072,12 +2005,12 @@ mod tests {
     #[test]
     fn models_cluster_by_family_preserving_order() {
         let opts = vec![
-            ModelOption { id: "anthropic/claude-opus-5-5".into(), label: "Claude Opus 5.5".into(), disabled: false, help: String::new() },
-            ModelOption { id: "google/gemini-4-argon".into(), label: "Gemini 4 Argon".into(), disabled: false, help: String::new() },
-            ModelOption { id: "anthropic/claude-sonnet-5-5".into(), label: "Claude Sonnet 5.5".into(), disabled: false, help: String::new() },
-            ModelOption { id: "openai/gpt-5-3-codex".into(), label: "GPT-5.3 Codex".into(), disabled: false, help: String::new() },
+            ModelOption { id: "anthropic/claude-opus-5-5".into(), label: "Claude Opus 5.5".into(), help: String::new() },
+            ModelOption { id: "google/gemini-4-argon".into(), label: "Gemini 4 Argon".into(), help: String::new() },
+            ModelOption { id: "anthropic/claude-sonnet-5-5".into(), label: "Claude Sonnet 5.5".into(), help: String::new() },
+            ModelOption { id: "openai/gpt-5-3-codex".into(), label: "GPT-5.3 Codex".into(), help: String::new() },
         ];
-        let groups = group_by_family("pi", opts);
+        let groups = group_by_family(opts);
         let names: Vec<&str> = groups.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(names, ["Anthropic", "Google", "OpenAI"]);
         assert_eq!(groups[0].1.len(), 2);

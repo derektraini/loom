@@ -269,7 +269,6 @@ pub struct Screen {
     pub cursor: Option<Cursor>,
     pub selection: Option<loom_term::snapshot::Selection>,
     pub display_offset: usize,
-    pub modes: loom_term::snapshot::FrameModes,
     stamp: u64,
 }
 
@@ -294,7 +293,6 @@ impl Screen {
         self.cursor = f.cursor;
         self.selection = f.selection;
         self.display_offset = f.display_offset;
-        self.modes = f.modes;
     }
 
     /// All visible text, one line per row (tests, scenes).
@@ -386,7 +384,6 @@ pub struct Terminal {
     want_by_key: HashMap<ScopeKey, (u16, u16)>,
     /// The cell size the view measured (points).
     pub cell: (f32, f32),
-    pub last_resize: f64,
     last_resize_by_key: HashMap<ScopeKey, f64>,
     status_at: f64,
     pub status: Status,
@@ -396,16 +393,13 @@ pub struct Terminal {
     pub focus: TermFocus,
     /// Deferred focus request for fixture scenes that mount open and focused.
     pub want_focus: bool,
-    /// Why the shell did not start, for the active pane.
-    pub error: Option<(ScopeKey, String)>,
-    /// Per-pane spawn errors.
+    /// Why each pane's shell did not start.
     pub errors: HashMap<ScopeKey, String>,
     /// Next-sample dirtiness for the active pane.
     pub sample: SampleState,
     need_full_keys: HashSet<ScopeKey>,
     dirty_keys: HashSet<ScopeKey>,
     /// Wheel travel not yet a whole line.
-    pub wheel: f32,
     wheel_by_key: HashMap<ScopeKey, f32>,
     pub drag: Option<Drag>,
     /// The cell (pane, column, row) last reported to a mouse-reporting program, so motion inside
@@ -464,7 +458,6 @@ impl Default for Terminal {
             want: (0, 0),
             want_by_key: HashMap::new(),
             cell: (7.2, theme::TERM_CELL_H),
-            last_resize: f64::NEG_INFINITY,
             last_resize_by_key: HashMap::new(),
             status_at: f64::NEG_INFINITY,
             status: Status::Idle,
@@ -472,12 +465,10 @@ impl Default for Terminal {
             focus_return: None,
             focus: TermFocus::default(),
             want_focus: false,
-            error: None,
             errors: HashMap::new(),
             sample: SampleState::NeedFull,
             need_full_keys: HashSet::new(),
             dirty_keys: HashSet::new(),
-            wheel: 0.0,
             wheel_by_key: HashMap::new(),
             drag: None,
             mouse_cell: None,
@@ -513,14 +504,8 @@ impl Terminal {
     pub fn screen_for(&self, key: &ScopeKey) -> Option<&Screen> {
         self.screens.get(key)
     }
-    pub fn source_for(&self, key: &ScopeKey) -> Option<&Source> {
-        self.manager.get(key)
-    }
     pub fn error_for(&self, key: &ScopeKey) -> Option<&str> {
-        self.errors
-            .get(key)
-            .map(String::as_str)
-            .or_else(|| self.error.as_ref().filter(|(k, _)| k == key).map(|(_, e)| e.as_str()))
+        self.errors.get(key).map(String::as_str)
     }
     pub fn layout(&self, base: &ScopeKey) -> Option<&ScopeLayout> {
         self.layouts.get(base)
@@ -604,11 +589,6 @@ fn is_thread_resolved(s: &UiState, key: &ScopeKey) -> bool {
     s.views.get(key.project()).and_then(|v| v.threads.iter().find(|t| t.id == tid)).is_some_and(|t| t.state.kind() == loom_core::model::StateKind::Resolved)
 }
 
-/// Start the scope's primary shell if it has none. Errors are kept for the header.
-fn ensure(s: &mut UiState, sc: &Scope) {
-    ensure_key(s, sc, &sc.key);
-}
-
 fn desired_size(s: &UiState, key: &ScopeKey) -> (u16, u16) {
     match s.terminal.want_by_key.get(key).copied().unwrap_or(s.terminal.want) {
         (0, _) | (_, 0) => (80, 15),
@@ -618,7 +598,7 @@ fn desired_size(s: &UiState, key: &ScopeKey) -> (u16, u16) {
 
 /// Start a specific pane's shell (`base` or `base#<pane>`) if it has none.
 fn ensure_key(s: &mut UiState, sc: &Scope, key: &ScopeKey) {
-    if s.terminal.manager.contains(key) || s.terminal.errors.contains_key(key) || s.terminal.error.as_ref().is_some_and(|(k, _)| k == key) {
+    if s.terminal.manager.contains(key) || s.terminal.errors.contains_key(key) {
         return;
     }
     if s.is_tour_slug(key.project()) {
@@ -637,7 +617,6 @@ fn ensure_key(s: &mut UiState, sc: &Scope, key: &ScopeKey) {
         s.terminal.errors.insert(key.clone(), "Folder removed".into());
         if s.terminal.shown.as_ref() == Some(key) {
             s.terminal.status = Status::FolderRemoved;
-            s.terminal.error = Some((key.clone(), "Folder removed".into()));
         }
         return;
     }
@@ -673,11 +652,7 @@ fn spawn_live_session(s: &mut UiState, sc: &Scope, key: &ScopeKey) {
             }
         }
         Err(e) => {
-            let msg = e.to_string();
-            s.terminal.errors.insert(key.clone(), msg.clone());
-            if s.terminal.shown.as_ref() == Some(key) {
-                s.terminal.error = Some((key.clone(), msg));
-            }
+            s.terminal.errors.insert(key.clone(), e.to_string());
         }
     }
 }
@@ -812,9 +787,6 @@ fn switch_shown_pane(s: &mut UiState, sc: &Scope, active_key: &ScopeKey) -> bool
     if base_changed {
         s.terminal.pane_rects.clear();
     }
-    if s.terminal.error.as_ref().is_some_and(|(k, _)| k != active_key) {
-        s.terminal.error = s.terminal.errors.get(active_key).map(|e| (active_key.clone(), e.clone()));
-    }
     true
 }
 
@@ -824,13 +796,12 @@ fn poll_leaf_pane(s: &mut UiState, sc: &Scope, key: &ScopeKey, is_active: bool, 
     let Some(src) = t.manager.get(key) else { return false };
     let (wc, wr) = t.want_by_key.get(key).copied().unwrap_or(if is_active { t.want } else { (0, 0) });
     if wc > 1 && wr > 0 && src.size() != (wc, wr) {
-        let last = t.last_resize_by_key.get(key).copied().unwrap_or(if is_active { t.last_resize } else { f64::NEG_INFINITY });
+        let last = t.last_resize_by_key.get(key).copied().unwrap_or(f64::NEG_INFINITY);
         if clock - last >= RESIZE_EVERY {
             src.resize(wc, wr);
             t.last_resize_by_key.insert(key.clone(), clock);
             t.need_full_keys.insert(key.clone());
             if is_active {
-                t.last_resize = clock;
                 t.sample.mark_full();
             }
         } else {
@@ -926,7 +897,7 @@ pub fn split(s: &mut UiState, dir: SplitDir, tx: &mut Tx) -> bool {
     let new_key = sc.key.with_pane(new_pane);
     s.terminal.shown = Some(new_key.clone());
     s.terminal.hint = None; s.terminal.context = None; s.terminal.preedit.clear();
-    s.terminal.status = Status::Idle; s.terminal.status_at = f64::NEG_INFINITY; s.terminal.error = None; s.terminal.sample.mark_full();
+    s.terminal.status = Status::Idle; s.terminal.status_at = f64::NEG_INFINITY; s.terminal.sample.mark_full();
     ensure_key(s, &sc, &new_key);
     tx.focus_when_shown(pane_grid_key(new_pane), false);
     true
@@ -976,7 +947,6 @@ pub fn close_pane_now(s: &mut UiState, full_scope: &str, tx: &mut Tx) {
             s.terminal.shown = Some(next_key.clone());
             s.terminal.hint = None; s.terminal.context = None;
             s.terminal.preedit.clear(); s.terminal.status_at = f64::NEG_INFINITY; s.terminal.sample.mark_full();
-            s.terminal.error = s.terminal.errors.get(&next_key).map(|e| (next_key.clone(), e.clone()));
             tx.focus(pane_grid_key(next), false);
         }
     }
@@ -1003,13 +973,12 @@ pub fn focus_pane(s: &mut UiState, pane: PaneId, tx: &mut Tx) {
         s.terminal.context = None;
         s.terminal.preedit.clear();
         s.terminal.status_at = f64::NEG_INFINITY;
-        s.terminal.error = s.terminal.errors.get(&key).map(|e| (key.clone(), e.clone()));
         s.terminal.manager.touch(&key);
     }
     tx.focus(pane_grid_key(pane), false);
 }
 
-/// Keeps `s.terminal.focus_within` strictly synchronized with Rune's `tx.focus_within(PANE_KEY)`
+/// Keeps `s.terminal.focus.within` strictly synchronized with Rune's `tx.focus_within(PANE_KEY)`
 /// so cursor rendering never disagrees with `lib.rs::on_key`'s terminal shortcut routing.
 pub fn on_within_focus(s: &mut UiState, within: bool, tx: &Tx) {
     let inside = within && tx.focus_within(PANE_KEY);
@@ -1032,7 +1001,6 @@ pub fn on_pane_focus(s: &mut UiState, pane: PaneId, focused: bool, tx: &Tx) {
             let key = sc.key.with_pane(pane);
             if s.terminal.shown.as_ref() != Some(&key) {
                 s.terminal.shown = Some(key.clone()); s.terminal.status_at = f64::NEG_INFINITY;
-                s.terminal.error = s.terminal.errors.get(&key).map(|e| (key.clone(), e.clone()));
             }
         }
     } else if s.terminal.focused_pane == Some(pane) || !within {
@@ -1148,7 +1116,7 @@ pub fn pre_spawn(s: &mut UiState) {
         return;
     }
     if let Some(sc) = scope(s) {
-        ensure(s, &sc);
+        ensure_key(s, &sc, &sc.key);
     }
 }
 
@@ -1203,18 +1171,7 @@ pub fn run(s: &mut UiState, spec: &loom_core::runnable::RunSpec, stage_override:
     open(s, tx);
     let active_pane = s.terminal.layouts.get(&sc.key).map_or(0, |l| l.active);
     let key = sc.key.with_pane(active_pane);
-    if s.terminal.shown.as_ref() != Some(&key) {
-        s.terminal.shown = Some(key.clone());
-        s.terminal.manager.touch(&key);
-        s.terminal.sample.mark_full();
-        s.terminal.status_at = f64::NEG_INFINITY;
-        s.terminal.context = None;
-        s.terminal.pending_run = None;
-        s.terminal.preedit.clear();
-        if s.terminal.error.as_ref().is_some_and(|(k, _)| k != &key) {
-            s.terminal.error = s.terminal.errors.get(&key).map(|e| (key.clone(), e.clone()));
-        }
-    }
+    switch_shown_pane(s, &sc, &key);
     if s.terminal.manager.get(&key).is_some_and(|src| src.exit_code().is_some()) {
         restart(s);
     }
@@ -1315,7 +1272,6 @@ pub fn restart(s: &mut UiState) {
         if is_thread_resolved(s, &key) {
             s.terminal.user_opened_resolved.insert(key);
         }
-        s.terminal.error = None;
         s.terminal.status = Status::Idle;
         s.terminal.status_at = f64::NEG_INFINITY;
         s.terminal.sample.mark_full();
@@ -1916,7 +1872,7 @@ pub fn on_close_request(s: &mut UiState, tx: &mut Tx) -> rune::CloseResponse {
 
 /// End idle shells belonging to resolved threads; keep busy shells open and notify once.
 /// Skips the scope currently shown in an open terminal pane and any scope the user explicitly
-/// opened after the thread resolved, so `ensure()` never loops restarting a just-ended shell.
+/// opened after the thread resolved, so `ensure_key` never loops restarting a just-ended shell.
 pub fn handle_resolved_threads(s: &mut UiState, slug: &str, resolved_tids: &[String]) -> bool {
     let mut changed = false;
     let shown_base = s.terminal.shown.as_ref().map(ScopeKey::base);
@@ -1968,12 +1924,8 @@ fn reconcile_resolved_shells(s: &mut UiState) -> bool {
         .manager
         .keys()
         .into_iter()
-        .filter_map(|k| {
-            let slug = k.project().to_owned();
-            let tid = k.thread_id()?.to_owned();
-            let is_resolved = s.views.get(&slug).and_then(|v| v.threads.iter().find(|t| t.id == tid)).is_some_and(|t| t.state.kind() == loom_core::model::StateKind::Resolved);
-            is_resolved.then_some((slug, tid))
-        })
+        .filter(|k| is_thread_resolved(s, k))
+        .filter_map(|k| Some((k.project().to_owned(), k.thread_id()?.to_owned())))
         .collect();
     let mut changed = false;
     for (slug, tid) in pairs {
@@ -2140,12 +2092,12 @@ mod tests {
         assert!(!s.terminal.manager.contains(&k3), "hidden idle resolved scope is ended");
         assert!(s.terminal.ended_resolved.contains(&k3));
 
-        // ensure() must not restart a shell that handle_resolved_threads just ended, and must
+        // ensure_key() must not restart a shell that handle_resolved_threads just ended, and must
         // report Exited(None) ("Ended · Return restarts") rather than leaving a blank status.
         let sc3 = Scope { key: k3.clone(), cwd: PathBuf::from("/tmp"), name: "Hidden thread".into(), branch: None, env: Vec::new() };
         s.terminal.shown = Some(k3.clone());
-        ensure(&mut s, &sc3);
-        assert!(!s.terminal.manager.contains(&k3), "ensure() must not auto-restart an auto-ended resolved shell");
+        ensure_key(&mut s, &sc3, &sc3.key);
+        assert!(!s.terminal.manager.contains(&k3), "ensure_key() must not auto-restart an auto-ended resolved shell");
         assert_eq!(s.terminal.status, Status::Exited(None));
         assert_eq!(status_words(&s.terminal.status).as_deref(), Some("Ended · Return restarts"));
 

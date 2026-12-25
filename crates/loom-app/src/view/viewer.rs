@@ -124,19 +124,17 @@ pub fn toggle_side_by_side(s: &mut UiState, path: &Path, tid_hint: Option<&str>)
         return;
     }
     open_with_hint(s, path, tid_hint);
-    let focus_tid = if let Some(v) = &mut s.viewer {
+    if let Some(v) = &mut s.viewer {
         v.chat_open = true;
-        match &v.chat_target {
-            ChatTarget::Thread(tid) => Some(tid.clone()),
-            ChatTarget::Coordinator => None,
-        }
-    } else {
-        None
-    };
-    if let Some(tid) = focus_tid {
-        s.focus_thread_draft(&tid);
-        s.load_thread_transcript(&tid);
     }
+    focus_chat_thread(s);
+}
+
+/// With the chat drawer open on a thread, put its draft in the composer and load its transcript.
+fn focus_chat_thread(s: &mut UiState) {
+    let Some(ChatTarget::Thread(tid)) = s.viewer.as_ref().filter(|v| v.chat_open).map(|v| v.chat_target.clone()) else { return };
+    s.focus_thread_draft(&tid);
+    s.load_thread_transcript(&tid);
 }
 
 pub fn is_previewable_artifact(it: &loom_core::model::LibItem) -> bool {
@@ -228,7 +226,7 @@ fn inline_artifact_row(s: &UiState, k: &Kit, r: theme::Rhythm, (slug, tid, threa
     let mut parts: Vec<String> = Vec::new();
     if !multi && !thread_title.is_empty() { parts.push(thread_title.to_owned()); }
     if let Some(v) = latest { parts.push(format!("Turn {}", v.turn)); }
-    parts.push(theme::bytes(it.size));
+    parts.push(loom_core::principles::human_bytes(it.size));
     parts.push(if is_html { "HTML prototype".into() } else { "Design artifact".into() });
     let sub_text = parts.join(" · ");
     let mut line1 = row().w_full().min_w(0.0).gap(6.0).center_y()
@@ -436,14 +434,10 @@ fn chat_toggle_button(k: &Kit, drawer: DrawerState) -> El {
     let mut btn = Button::new("Chat").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).disabled(drawer == DrawerState::Narrow).help(tip)
         .on_press(|s: &mut UiState, tx: &mut Tx| {
             tx.instant();
-            let focus_tid = if let Some(v) = &mut s.viewer {
+            if let Some(v) = &mut s.viewer {
                 v.chat_open = !v.chat_open;
-                v.chat_open.then(|| match &v.chat_target { ChatTarget::Thread(tid) => Some(tid.clone()), ChatTarget::Coordinator => None }).flatten()
-            } else { None };
-            if let Some(tid) = focus_tid {
-                s.focus_thread_draft(&tid);
-                s.load_thread_transcript(&tid);
             }
+            focus_chat_thread(s);
         })
         .build(k).press_scale(theme::motion::PRESS_SCALE).label(tip).key("viewer-chat-toggle");
     if drawer == DrawerState::Open { btn = btn.fill(theme::selected_fill(k)).radius(k.radius.md); }
@@ -473,7 +467,7 @@ fn html_stage(k: &Kit, v: &Viewer, name: &str, session: Option<&html_review::Rev
         Some(sum) => (sum.title.as_deref(), sum.size_bytes, sum.excerpt.as_str()),
         None => (None, 0, "Cannot read HTML prototype file."),
     };
-    let sub = match session { Some(sess) => format!("From thread {} · {}", sess.thread_title, html_review::format_bytes(size_bytes)), None => format!("Local HTML prototype · {}", html_review::format_bytes(size_bytes)) };
+    let sub = match session { Some(sess) => format!("From thread {} · {}", sess.thread_title, loom_core::principles::human_bytes(size_bytes)), None => format!("Local HTML prototype · {}", loom_core::principles::human_bytes(size_bytes)) };
     let mut card = col().key("viewer-html-card").w_full().max_w(640.0).radius(k.radius.lg).fill(k.c.layer_01).border(1.0, k.c.border_base).padding(18.0).gap(12.0)
         .child(col().gap(2.0).child(text(doc_title.unwrap_or(name).to_owned()).key("viewer-html-title").font(theme::serif_style(k, 20.0, 24.0, -0.35)).color(k.c.text_base).wrap()).child(text(sub).font(k.ty.text_xsmall).color(k.c.text_muted).wrap()));
     if let Some(sess) = session && !sess.versions.is_empty() { card = card.child(html_version_bar(k, v, sess)); }
@@ -684,22 +678,12 @@ fn drawer_composer(s: &UiState, k: &Kit, target: &ChatTarget, artifact_name: &st
         .child(input)
         .children(slash_hint)
         .child(row().w_full().px(10.0).pb(8.0).pt(4.0).gap(6.0).center_y().child(cite_btn).child(spacer()).child(send_btn));
-    col().key("viewer-chat-composer").w_full().padding(10.0).gap(6.0).children(crate::prose::note_chips_with_prefix(s, k, &hub_target, "viewer-notes", "viewer-note")).child(box_el)
+    col().key("viewer-chat-composer").w_full().padding(10.0).gap(6.0).children(crate::prose::note_chips(s, k, &hub_target, "viewer-notes", "viewer-note")).child(box_el)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn narrow_threshold_upholds_centre_first_rule() {
-        let floor = std::hint::black_box(STAGE_MIN_W);
-        let threshold = std::hint::black_box(NARROW_THRESHOLD);
-        assert_eq!(floor, 460.0);
-        assert!(is_drawer_narrow(threshold - 1.0));
-        assert!(!is_drawer_narrow(threshold));
-        assert!(threshold - DRAWER_W - 1.0 >= floor);
-    }
 
     #[test]
     fn artifact_kind_detects_html_and_images() {

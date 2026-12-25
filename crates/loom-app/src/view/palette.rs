@@ -174,12 +174,6 @@ pub struct Item {
     pub urgent: Option<UrgentRowMeta>,
 }
 
-/// Ordered cross-project jump targets for `⌘]` / `⌥⌘]`, derived directly from the unified pure
-/// urgency selector (`crate::urgency::select`, SG-1 Single Source of Truth).
-pub fn needs_you_jump_targets(s: &UiState) -> Vec<crate::urgency::JumpTarget> {
-    crate::urgency::select(s).jump_targets(s)
-}
-
 /// Ordered list of threads in the open project that currently need the user (asks/stalls first,
 /// then failed, then ready to review). Derived from `crate::urgency::select`.
 pub fn needs_you_threads(s: &UiState) -> Vec<String> {
@@ -211,7 +205,8 @@ pub(crate) fn leave_subscreen(s: &mut UiState, force_main: bool) {
 /// subtle `"Switched to <Project>"` toast and `tx.instant()`. Returns `true` when navigation occurred.
 pub fn jump_needs_you(s: &mut UiState, dir: isize, tx: &mut Tx) -> bool {
     use crate::urgency::JumpTarget;
-    let list = needs_you_jump_targets(s);
+    // The one urgency selector (SG-1), so the jumps match the badge and the queue.
+    let list = crate::urgency::select(s).jump_targets(s);
     if list.is_empty() {
         return false;
     }
@@ -229,23 +224,19 @@ pub fn jump_needs_you(s: &mut UiState, dir: isize, tx: &mut Tx) -> bool {
     let prev_slug = s.current.clone();
     tx.instant();
     leave_subscreen(s, true);
-    match &list[next] {
-        JumpTarget::Thread { slug, tid } => {
-            if prev_slug.as_deref() != Some(slug.as_str()) {
-                s.select_project(slug);
-                if let Some(name) = s.projects.iter().find(|p| p.slug == *slug).map(|p| p.name.clone()) {
-                    s.toast(format!("Switched to {name}"));
-                }
-            }
-            s.open_thread(tid);
+    let (slug, tid) = match &list[next] {
+        JumpTarget::Thread { slug, tid } => (slug, Some(tid)),
+        JumpTarget::Coordinator { slug } => (slug, None),
+    };
+    if prev_slug.as_deref() != Some(slug.as_str()) {
+        s.select_project(slug);
+        if let Some(name) = s.projects.iter().find(|p| p.slug == *slug).map(|p| p.name.clone()) {
+            s.toast(format!("Switched to {name}"));
         }
-        JumpTarget::Coordinator { slug } => {
-            if prev_slug.as_deref() != Some(slug.as_str()) {
-                s.select_project(slug);
-                if let Some(name) = s.projects.iter().find(|p| p.slug == *slug).map(|p| p.name.clone()) {
-                    s.toast(format!("Switched to {name}"));
-                }
-            }
+    }
+    match tid {
+        Some(tid) => s.open_thread(tid),
+        None => {
             s.open_thread = None;
             s.checkpoints = None;
         }
@@ -347,7 +338,7 @@ pub fn all(s: &UiState) -> Vec<Item> {
     let mut items = Vec::new();
     let has_project = s.project().is_some();
     push_open_thread_commands(s, &mut items);
-    if !needs_you_jump_targets(s).is_empty() {
+    if !crate::urgency::select(s).jump_targets(s).is_empty() {
         push_cmd(&mut items, "Next needs you", "Jump to the next thread waiting on you or ready to review", Some("⌘]"), Action::NextNeedsYou);
         push_cmd(&mut items, "Previous needs you", "Jump to the previous thread waiting on you or ready to review", Some("⌥⌘]"), Action::PrevNeedsYou);
     }
@@ -540,11 +531,6 @@ pub fn match_results(s: &UiState) -> MatchResult {
         }
     }
     MatchResult::default()
-}
-
-/// The rows that match the query: thin wrapper over [`match_results`] keeping existing callers intact.
-pub fn matches(s: &UiState) -> Vec<Item> {
-    match_results(s).items
 }
 
 fn thread_entry_key(items: &[loom_core::model::TranscriptItem], entry_n: u64) -> String {
@@ -770,7 +756,7 @@ fn run(s: &mut UiState, action: Action, tx: &mut Tx) {
 }
 
 fn run_selected(s: &mut UiState, tx: &mut Tx) {
-    let list = matches(s);
+    let list = match_results(s).items;
     if let Some(i) = list.get(s.palette_sel.min(list.len().saturating_sub(1))) {
         run(s, i.action.clone(), tx);
     }
@@ -789,7 +775,7 @@ fn handle_palette_input_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool
         set_scope(s, next, tx);
         return true;
     }
-    let n = matches(s).len();
+    let n = match_results(s).items.len();
     let Some(action) = listbox::handle_key(ev, s.palette_sel, n, false) else { return false };
     tx.instant();
     match action {

@@ -1,12 +1,4 @@
-//! Phase 4 scenes (the design critique fixes). R1: one live permission card with its mirror
-//! lines, and a crowded strip. R2: long values on
-//! every surface that cuts text, and long context chips in the New project dialog. R3: the
-//! thinking state said once (the strip), conversation cards as dispatch records beside the
-//! rail, and the handoff card's two lines. R4: both composers idle and mid-turn (the send
-//! control carries the Enter rule), the checkpoints tab with a Revert menu open, a stopped
-//! revert's details, and the prompt picker attached to each composer. R5: the Overview rail
-//! with every one of the seven display states, Settings General with no Save button, the
-//! sidebar's project icons at sidebar size, and the merge-refused banner.
+//! Phase 4 scenes: crowded strips, long values, idle and mid-turn composers, and every icon.
 
 use super::*;
 
@@ -32,8 +24,7 @@ pub(super) fn strip_crowded(s: &mut UiState) {
     v.threads[2].state = ThreadState::from_old(v.threads[2].state.kind(), "Needs permission: Bash");
     // t-0005: parked on the usage limit, resumes by itself.
     v.threads[4].state = ThreadState::WaitingOnYou(Wait::Limit(LimitPark { since: NOW - 900, resets_at: Some(NOW + 2_700), auto: true }));
-    let mut extra = thread("t-0007", "Refresh checkout snapshot tests", StateKind::Working, "", "", 60, 0);
-    extra.origin = ThreadOrigin::Coordinator;
+    let extra = thread("t-0007", "Refresh checkout snapshot tests", StateKind::Working, "", "", 60, 0);
     v.threads.push(extra);
     v.activity = vec![
         loom_core::activity::ThreadActivity { tid: "t-0001".into(), action: "running pnpm vitest run cart".into(), action_since: NOW - 300, turn_started: NOW - 420, last_event: NOW - 190, queued: 0, steps: None, wait: None, perm_review: None },
@@ -52,14 +43,12 @@ pub const LONG_TITLE: &str = "Fix the flaky checkout total test that fails when 
 pub const LONG_BRANCH: &str = "loom/checkout-redesign/t-0001-fix-flaky-checkout-total-tests-after-the-nightly-ci-run-crosses-midnight-in-utc-and-the-tax-table-rolls-over-to-the-next-day";
 /// A project goal longer than any row it sits in.
 pub const LONG_GOAL: &str = "Ship the new checkout flow to every storefront locale without regressing conversion, payment success or the accessibility audit, before the Friday release.";
-/// A prompt description that does not fit its picker row.
-pub const LONG_DESCRIPTION: &str = "Run the failing test, read the whole output and the code it covers, and explain the cause in two sentences before proposing any fix";
 /// A deep path inside the open thread's worktree (shown relative to it).
 pub const DEEP_FILE: &str = "src/checkout/payments/providers/apple-pay/adapters/legacy/normalize-merchant-capabilities.test.ts";
 
 /// Deliberately long values on every surface that cuts text: the thread header's wrapped
 /// title and its middle-cut branch, tool rows with a deep path in the worktree and one outside
-/// it, the long goal, a thread card, and the prompt picker with a long description.
+/// it, the long goal and a thread card.
 pub(super) fn long_values(s: &mut UiState) {
     base(s);
     s.projects[0].goal = LONG_GOAL.into();
@@ -131,7 +120,6 @@ pub(super) fn say_once(s: &mut UiState) {
     v.conv.push(you(8, "Can you also check why the cart badge count lags behind?"));
     v.busy = true;
     v.threads[2].state = StateKind::Idle.into();
-    v.activity = vec![act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4)];
     settle_field(s);
 }
 
@@ -187,7 +175,6 @@ pub(super) fn composer_midturn(s: &mut UiState) {
     let v = scene_view(s);
     v.busy = true;
     v.conv.push(you(8, "Can you also check why the cart badge count lags behind?"));
-    v.activity = vec![act("t-0002", "editing cart/ApplePayButton.tsx", 72, 4)];
     v.transcripts.insert(
         "t-0002".into(),
         vec![
@@ -242,9 +229,7 @@ pub(super) fn overview_states(s: &mut UiState) {
     settle_field(s);
 }
 
-/// Every built-in icon in the sidebar at its own 16 points: the six letter-marks (muted toward
-/// the accent family) and the four tiles (a coarse check, a sparse diagonal, a dense gradient
-/// and a ring), one project each.
+/// Ten project icons in the sidebar at their own 16 points, one project each.
 pub(super) fn sidebar_icons_all(s: &mut UiState) {
     base(s);
     let first = s.projects[0].clone();
@@ -305,8 +290,7 @@ pub(super) fn rail_empty(s: &mut UiState) {
     settle_field(s);
 }
 
-/// The same fresh project with the Overview sheet opened: its empty Threads tab, with Context,
-/// Scheduled and Usage beside it.
+/// The same fresh project with the Overview sheet opened.
 pub(super) fn rail_empty_opened(s: &mut UiState) {
     rail_empty(s);
     s.open_overview(OverviewTab::Plan);

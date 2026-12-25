@@ -1,6 +1,5 @@
 //! The app as a screen reader and an agent meet it (research prototype of vercel-labs/ui's
-//! `snapshot`/`act` and `checkPattern`; helpers in `common/a11y.rs`, findings in
-//! docs/research/vercel-labs-ui.md).
+//! `snapshot`/`act` and `checkPattern`; helpers in `common/a11y.rs`).
 
 mod common;
 use common::a11y::*;
@@ -27,24 +26,7 @@ fn boot_project(tag: &str) -> (Fake, Runtime<UiState>) {
 #[cfg(test)]
 /// A fixture scene, headless and without a hub.
 fn scene(name: &str) -> Runtime<UiState> {
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no scene {name}")).1;
-    let mut rt = rune::App::new(loom_app::spec())
-        .init(move || {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            f(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, rune::Env::new(false, 2.0));
-    // Settle layout and entrance animations once, as ui_phase4's scene helper does.
-    rt.frame(0.0);
-    for _ in 0..8 {
-        if !rt.frame(0.0) {
-            break;
-        }
-    }
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    rt
+    scene_themed(name, false, loom_app::SIZE)
 }
 
 #[cfg(test)]
@@ -601,6 +583,7 @@ fn scene_themed(name: &str, dark: bool, size: (f32, f32)) -> Runtime<UiState> {
             s
         })
         .headless_runtime(size, rune::Env::new(dark, 2.0));
+    // Settle layout and entrance animations once, as ui_phase4's scene helper does.
     rt.frame(0.0);
     for _ in 0..8 {
         if !rt.frame(0.0) { break; }
@@ -748,6 +731,10 @@ fn f19_and_f24_sidebar_ax_order_collapsed_tooltips_distinct_settings_icons_and_s
             assert_eq!(tip("sidebar-new").as_deref(), Some("New project · ⌘N"));
             assert_eq!(tip("sidebar-palette").as_deref(), Some("Quick jump · ⌘K"));
             assert_eq!(tip("sidebar-loom-settings").as_deref(), Some("Loom Settings · ⌘,"));
+        } else {
+            for (key, shortcut) in [("sidebar-new", "· ⌘N"), ("sidebar-palette", "· ⌘K"), ("sidebar-loom-settings", "· ⌘,")] {
+                assert!(tip(key).is_some_and(|h| h.contains(shortcut)), "{key} tooltip names {shortcut}");
+            }
         }
 
         // 4. Project rows expose AXShowMenu (`context-menu` / `Action::ShowContextMenu`) and open project-menu.
@@ -755,6 +742,7 @@ fn f19_and_f24_sidebar_ax_order_collapsed_tooltips_distinct_settings_icons_and_s
         let row_key = format!("project:{first_slug}");
         let row_ax = find_node(&ax, &row_key).expect("project row in AX tree");
         let actions: Vec<&str> = row_ax.get("actions").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        assert!(ax.to_string().contains("\"Show menu\""), "{mode:?}: project rows carry the Show menu action");
         assert!(actions.contains(&"context-menu"), "{mode:?}: {row_key} must advertise context-menu (AXShowMenu), got {actions:?}");
         assert!(rt.accessibility_action(&row_key, rune::accesskit::Action::ShowContextMenu, None),
             "{mode:?}: ShowContextMenu action must dispatch on {row_key}");

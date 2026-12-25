@@ -1,4 +1,4 @@
-//! The Overview sheet: Plan | Files, a modal opened from the queue's footer.
+//! The Overview sheet: Plan | Context (files) | Scheduled, a modal opened from the queue's footer.
 //! Opening a thread from Plan or Files closes it.
 
 use crate::state::{OverviewTab, ProjectView, Screen, UiState};
@@ -32,8 +32,8 @@ fn overview_head(k: &Kit, p: &loom_core::model::Project, v: &ProjectView, fricti
     row()
         .key("overview-head")
         .w_full()
-        .px(SHEET_PAD)
-        .pt(SHEET_PAD)
+        .px(theme::SHEET_PAD)
+        .pt(theme::SHEET_PAD)
         .pb(10.0)
         .gap(10.0)
         .center_y()
@@ -83,7 +83,7 @@ pub fn sheet(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
         .h(BODY_H)
         .shrink()
         .min_h(0.0)
-        .child(row().w_full().px(SHEET_PAD).pb(10.0).center_y().child(tabs))
+        .child(row().w_full().px(theme::SHEET_PAD).pb(10.0).center_y().child(tabs))
         .child(rune::hairline(k.c.border_weak))
         .child(col().w_full().grow(1.0).min_h(0.0).pt(10.0).child(content));
     let panel = col()
@@ -383,7 +383,7 @@ fn friction_actions(k: &Kit, slug: &str, idx: usize, entry: &FrictionEntry, titl
             remove_local_friction(s, &ask_slug, &ask_entry);
             s.send(Command::Friction { slug: ask_slug.clone(), op: FrictionOp::Dismiss(ask_entry.clone()) });
             let restore = Command::Friction { slug: ask_slug.clone(), op: FrictionOp::Restore(vec![ask_entry.clone()]) };
-            let (label, stash) = match s.take_and_prefill_coordinator_draft(prompt.clone()) {
+            let (label, stash) = match s.take_and_prefill_coordinator_draft(&prompt) {
                 Some(stash) => ("Replaced Coordinator draft & dismissed tooling note", stash),
                 None => ("Moved tooling note to Coordinator", crate::compose::DraftStash::default()),
             };
@@ -468,6 +468,3 @@ fn coordinator_prompt(e: &FrictionEntry, title: &str) -> String {
     out.push_str("\n\nCheck whether it still reproduces on main. If so, start a focused fix thread.");
     out
 }
-
-/// The sheet's side padding: the dialog header's.
-pub const SHEET_PAD: f32 = theme::SHEET_PAD;

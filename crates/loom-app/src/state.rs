@@ -21,7 +21,6 @@ pub enum Screen {
     /// Loom Settings: app-wide settings, with or without a project (Cmd+,).
     LoomSettings,
     Review,
-    // ----
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -519,7 +518,6 @@ pub struct CiteDraft {
     pub note: TextEdit,
 }
 
-/// The New project dialog's fields.
 /// State for the compact "Fork into new worktree…" modal dialog.
 #[derive(Clone, Debug, Default)]
 pub struct ForkDialog {
@@ -540,6 +538,7 @@ pub struct CheckoutPrDialog {
     pub prompt: TextEdit,
 }
 
+/// The New project dialog's fields.
 #[derive(Default)]
 pub struct NewProject {
     pub open: bool,
@@ -805,7 +804,6 @@ pub struct PlanOps { pub goal_refreshing: bool, pub scanning: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PushBaseState { #[default] Idle, InFlight }
 
-/// Everything the UI knows about one project.
 /// Lifecycle of the inline "New project principle" draft form (Safeguard #18).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PrincipleDraftState {
@@ -834,6 +832,7 @@ pub struct PrinciplesUi {
     pub draft_body: TextEdit,
 }
 
+/// Everything the UI knows about one project.
 #[derive(Default)]
 pub struct ProjectView {
     pub conv: Vec<ConvEntry>,
@@ -917,7 +916,6 @@ pub struct ProjectView {
     pub remote_ops: Vec<loom_core::remote::RemoteOpRecord>,
     /// Persisted cross-project Coordinator queries (`project_queries.json`) for this project.
     pub project_queries: Vec<loom_core::model::ProjectQueryRecord>,
-    // ----
     /// Each thread's merge checks, by thread id.
     pub checks: HashMap<String, Vec<loom_core::checks::Check>>,
     /// Each thread's latest pre-land Advisor review, by thread id.
@@ -977,18 +975,12 @@ impl Default for DiffFadeState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FilterVisibility { #[default] Auto, Summoned }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RailHoverTarget {
-    Project(String),
-    Action(&'static str),
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidebarUi {
     pub show_archived: bool,
     pub hover: bool,
     pub filter_mode: FilterVisibility,
-    pub rail_hover: Option<RailHoverTarget>,
+    pub rail_hover: Option<String>,
     pub rail_hover_warm_until: f64,
 }
 
@@ -1300,7 +1292,7 @@ pub struct UiState {
     /// Options picked on an open question card that needs more than one press (several
     /// questions, or a multi-select one), keyed by request id: (question index, label).
     pub question_picks: HashMap<String, Vec<(usize, String)>>,
-    /// Uncommitted option picks on an in-thread decision card, keyed by `decision:{tid}:{n}`.
+    /// Uncommitted option picks on an in-thread decision card, keyed by `decision:{slug}:{tid}:{n}`.
     pub decision_picks: HashMap<String, Vec<usize>>,
     /// Spawned follow-up thread id -> parent research thread id (for "Back to research" breadcrumb).
     pub decision_parents: HashMap<String, String>,
@@ -1320,7 +1312,6 @@ pub struct UiState {
     pub tour_guide: TourGuideVis,
     pub tour_completed: std::collections::BTreeSet<u8>,
     pub tour_saved: Option<TourSaved>,
-    // ----
     /// The laid-out widths of the two composers: anchored popups size to the one they open from.
     pub composer_w: f32,
     pub thread_composer_w: f32,
@@ -2121,7 +2112,6 @@ impl UiState {
         if let Some(r) = &mut self.review {
             r.advisor_step = Some(idx);
         }
-        self.advisor_open.insert(format!("review:{tid}"));
         let place = self.finding_place(idx);
         self.sync_annotations();
         if let Some((file, at, _)) = place {
@@ -2285,10 +2275,6 @@ impl UiState {
         };
         let Some(ne) = self.nit_edit.as_mut() else { return };
         if ne.saving || ne.edit.text == ne.expected {
-            return;
-        }
-        if ne.edit.text.contains('\n') || ne.edit.text.contains('\r') {
-            self.writes.record_error("nit-edit".to_owned(), "Inline edit supports a single line without line breaks.".to_owned());
             return;
         }
         let (path, line, expected, replacement) = (ne.path.clone(), ne.line, ne.expected.clone(), ne.edit.text.clone());
@@ -2527,7 +2513,7 @@ impl UiState {
 
     /// Pre-fill the Coordinator composer with `text` and clear any stale images/pastes,
     /// returning the replaced unsent draft (if non-empty) so the caller can attach Undo.
-    pub fn take_and_prefill_coordinator_draft(&mut self, text: String) -> Option<crate::compose::DraftStash> {
+    pub fn take_and_prefill_coordinator_draft(&mut self, text: &str) -> Option<crate::compose::DraftStash> {
         let prev = (!self.composer_is_empty(crate::compose::Target::Coordinator)).then(|| crate::compose::DraftStash {
             text: crate::view::mention::wire(&self.draft),
             images: std::mem::take(&mut self.draft_images),
@@ -2535,21 +2521,13 @@ impl UiState {
         });
         self.draft_images.clear();
         self.draft_pastes.clear();
-        self.draft = TextEdit::new(text);
+        self.draft = crate::view::mention::draft_from(self, text);
         self.slash.close();
         self.mention.close();
         prev
     }
 
-    /// Pre-fill the Coordinator composer with `text`, clearing any stale images/pastes and offering
-    /// an Undo toast when an unsent Coordinator draft (text, images, or pastes) was replaced.
-    pub fn prefill_coordinator_draft(&mut self, text: String) {
-        if let Some(stash) = self.take_and_prefill_coordinator_draft(text) {
-            self.toast_local_undo("Replaced Coordinator draft", LocalUndo::RestoreCoordinatorDraft(Box::new(stash)));
-        }
-    }
-
-    /// Restore a Coordinator composer draft captured by [`Self::prefill_coordinator_draft`].
+    /// Restore a Coordinator composer draft captured by [`Self::take_and_prefill_coordinator_draft`].
     pub fn restore_coordinator_draft(&mut self, stash: crate::compose::DraftStash) {
         self.draft = crate::view::mention::draft_from(self, &stash.text);
         self.draft_images = stash.images;
@@ -2568,52 +2546,36 @@ impl UiState {
 
     /// Stash a non-empty composer draft (Ctrl+S), or restore the stashed draft when empty.
     pub fn toggle_draft_stash(&mut self, target: crate::compose::Target) {
-        let empty = self.composer_is_empty(target);
-        match target {
-            crate::compose::Target::Coordinator => {
-                if !empty {
-                    let stash = crate::compose::DraftStash {
-                        text: crate::view::mention::wire(&self.draft),
-                        images: std::mem::take(&mut self.draft_images),
-                        pastes: std::mem::take(&mut self.draft_pastes),
-                    };
-                    self.draft.clear();
-                    self.slash.close();
-                    self.mention.close();
-                    let replaced = self.draft_stash.replace(stash).is_some();
-                    self.toast(if replaced { "Draft stashed (replaced earlier stash) · ⌃S restores" } else { "Draft stashed · ⌃S restores" });
-                } else if let Some(stash) = self.draft_stash.take() {
-                    self.draft = crate::view::mention::draft_from(self, &stash.text);
-                    self.draft_images = stash.images;
-                    self.draft_pastes = stash.pastes;
-                    self.toast("Draft restored");
-                } else {
-                    self.toast("Nothing stashed");
-                }
-            }
-            crate::compose::Target::Thread => {
-                let Some(tid) = self.open_thread.clone() else { return };
-                if !empty {
-                    let stash = crate::compose::DraftStash {
-                        text: crate::view::mention::wire(&self.thread_draft),
-                        images: std::mem::take(&mut self.thread_draft_images),
-                        pastes: std::mem::take(&mut self.thread_draft_pastes),
-                    };
-                    self.thread_draft.clear();
-                    self.slash.close();
-                    self.mention.close();
-                    let replaced = self.thread_draft_stash.insert(tid, stash).is_some();
-                    self.toast(if replaced { "Draft stashed (replaced earlier stash) · ⌃S restores" } else { "Draft stashed · ⌃S restores" });
-                } else if let Some(stash) = self.thread_draft_stash.remove(&tid) {
-                    self.thread_draft = crate::view::mention::draft_from(self, &stash.text);
-                    self.thread_draft_images = stash.images;
-                    self.thread_draft_pastes = stash.pastes;
-                    self.toast("Draft restored");
-                } else {
-                    self.toast("Nothing stashed");
-                }
-            }
+        use crate::compose::Target;
+        let Some(tid) = (match target {
+            Target::Coordinator => Some(String::new()),
+            Target::Thread => self.open_thread.clone(),
+        }) else { return };
+        if !self.composer_is_empty(target) {
+            let stash = crate::compose::DraftStash {
+                text: crate::view::mention::wire(self.draft_mut(target)),
+                images: std::mem::take(self.draft_images_mut(target)),
+                pastes: std::mem::take(self.draft_pastes_mut(target)),
+            };
+            self.draft_mut(target).clear();
+            self.slash.close();
+            self.mention.close();
+            let replaced = match target {
+                Target::Coordinator => self.draft_stash.replace(stash),
+                Target::Thread => self.thread_draft_stash.insert(tid, stash),
+            };
+            self.toast(if replaced.is_some() { "Draft stashed (replaced earlier stash) · ⌃S restores" } else { "Draft stashed · ⌃S restores" });
+            return;
         }
+        let stash = match target {
+            Target::Coordinator => self.draft_stash.take(),
+            Target::Thread => self.thread_draft_stash.remove(&tid),
+        };
+        let Some(stash) = stash else { return self.toast("Nothing stashed") };
+        *self.draft_mut(target) = crate::view::mention::draft_from(self, &stash.text);
+        *self.draft_images_mut(target) = stash.images;
+        *self.draft_pastes_mut(target) = stash.pastes;
+        self.toast("Draft restored");
     }
 
     /// Send the conversation composer's draft to the coordinator: Enter (`Steer`), Cmd+Enter
@@ -2723,16 +2685,7 @@ impl UiState {
         if q.is_empty() {
             return;
         }
-        let had_draft = !self.draft.text.trim().is_empty() || !self.draft_images.is_empty() || !self.draft_pastes.is_empty();
-        let prev = had_draft.then(|| crate::compose::DraftStash {
-            text: crate::view::mention::wire(&self.draft),
-            images: std::mem::take(&mut self.draft_images),
-            pastes: std::mem::take(&mut self.draft_pastes),
-        });
-        self.draft = crate::view::mention::draft_from(self, &q);
-        self.slash.close();
-        self.mention.close();
-        if let Some(stash) = prev {
+        if let Some(stash) = self.take_and_prefill_coordinator_draft(&q) {
             self.toast_local_undo("Moved question to composer", LocalUndo::RestoreCoordinatorDraft(Box::new(stash)));
         }
     }
@@ -2938,10 +2891,9 @@ impl UiState {
     pub fn constellation_set_lens(&mut self, lens: Option<loom_core::ideas::IdeaLens>) {
         if let Some(v) = self.view_mut() {
             v.constellation.lens_filter = lens;
-            let first_visible = v.constellation.visible_ideas().first().map(|i| i.id.clone());
             let keep = v.constellation.active_idea().map(|i| i.id.clone());
             if let Some(ConstellationPhase::Ready { focus_idea_id, .. }) = v.constellation.phase.as_mut()
-                && let Some(next) = keep.or(first_visible)
+                && let Some(next) = keep
             {
                 *focus_idea_id = next;
             }
@@ -3036,16 +2988,7 @@ impl UiState {
 
     fn prefill_constellation_draft(&mut self, text: &str, undo_msg: &str) {
         self.open_thread = None;
-        let had_draft = !self.draft.text.trim().is_empty() || !self.draft_images.is_empty() || !self.draft_pastes.is_empty();
-        let prev = had_draft.then(|| crate::compose::DraftStash {
-            text: crate::view::mention::wire(&self.draft),
-            images: std::mem::take(&mut self.draft_images),
-            pastes: std::mem::take(&mut self.draft_pastes),
-        });
-        self.draft = crate::view::mention::draft_from(self, text);
-        self.slash.close();
-        self.mention.close();
-        if let Some(stash) = prev {
+        if let Some(stash) = self.take_and_prefill_coordinator_draft(text) {
             self.toast_local_undo(undo_msg, LocalUndo::RestoreCoordinatorDraft(Box::new(stash)));
         } else {
             self.toast(undo_msg);
@@ -3353,36 +3296,29 @@ impl UiState {
 
     /// Replace the composer draft with the improved prompt (after no-clobber), keeping Undo to the prior draft + pastes.
     pub fn apply_improve_replace(&mut self, target: crate::compose::Target) {
-        let (Some(slug), Some(key)) = (self.current.clone(), self.improve_hub_target(target)) else { return };
-        let Some(improved) = self.views.get(&slug).and_then(|v| v.improves.get(&key)).and_then(|s| match &s.phase {
-            loom_core::improve::ImprovePhase::Ready { improved, .. } => Some(improved.clone()),
-            loom_core::improve::ImprovePhase::Running { .. } | loom_core::improve::ImprovePhase::Failed { .. } | loom_core::improve::ImprovePhase::Cleared => None,
-        }) else { return };
-        let prev = self.composer_snapshot(target);
-        let prev_expanded = crate::compose::with_pastes(&prev.text, &prev.pastes);
-        *self.draft_mut(target) = crate::view::mention::draft_from(self, &improved);
-        self.draft_pastes_mut(target).clear();
-        self.slash.close();
-        self.mention.close();
-        if let Some(slip) = self.views.get_mut(&slug).and_then(|v| v.improves.get_mut(&key)) {
-            slip.original = prev_expanded;
-            slip.undo_snapshot = prev;
-            slip.apply = ImproveApply::AppliedInPlace;
-        }
-        self.toast("Replaced draft with improved prompt");
+        self.apply_improve(target, false);
     }
 
     /// Append the improved prompt to the user's current composer draft (after no-clobber), keeping Undo + pastes.
     pub fn apply_improve_append(&mut self, target: crate::compose::Target) {
+        self.apply_improve(target, true);
+    }
+
+    fn apply_improve(&mut self, target: crate::compose::Target, append: bool) {
         let (Some(slug), Some(key)) = (self.current.clone(), self.improve_hub_target(target)) else { return };
-        let Some(improved) = self.views.get(&slug).and_then(|v| v.improves.get(&key)).and_then(|s| match &s.phase {
+        let Some(mut improved) = self.views.get(&slug).and_then(|v| v.improves.get(&key)).and_then(|s| match &s.phase {
             loom_core::improve::ImprovePhase::Ready { improved, .. } => Some(improved.clone()),
             loom_core::improve::ImprovePhase::Running { .. } | loom_core::improve::ImprovePhase::Failed { .. } | loom_core::improve::ImprovePhase::Cleared => None,
         }) else { return };
         let prev = self.composer_snapshot(target);
         let prev_expanded = crate::compose::with_pastes(&prev.text, &prev.pastes);
-        let merged = if prev.text.trim().is_empty() { improved } else { format!("{}\n\n{improved}", prev.text.trim_end()) };
-        *self.draft_mut(target) = crate::view::mention::draft_from(self, &merged);
+        if append && !prev.text.trim().is_empty() {
+            improved = format!("{}\n\n{improved}", prev.text.trim_end());
+        }
+        *self.draft_mut(target) = crate::view::mention::draft_from(self, &improved);
+        if !append {
+            self.draft_pastes_mut(target).clear();
+        }
         self.slash.close();
         self.mention.close();
         if let Some(slip) = self.views.get_mut(&slug).and_then(|v| v.improves.get_mut(&key)) {
@@ -3390,7 +3326,7 @@ impl UiState {
             slip.undo_snapshot = prev;
             slip.apply = ImproveApply::AppliedInPlace;
         }
-        self.toast("Appended improved prompt");
+        self.toast(if append { "Appended improved prompt" } else { "Replaced draft with improved prompt" });
     }
 
     pub fn toggle_improve_findings(&mut self, target: crate::compose::Target) {
@@ -4142,8 +4078,7 @@ impl UiState {
         self.app_settings.as_ref().map_or(loom_core::model::Density::Comfortable, |a| a.cfg.density)
     }
 
-    /// Open Project Settings (Cmd+;), when a project is open. Leaving Loom Settings commits
-    /// nothing: every control on it applies at once.
+    /// Open Project Settings (Cmd+;), when a project is open.
     pub fn open_project_settings(&mut self) {
         if self.project().is_none() {
             return;
@@ -5212,7 +5147,6 @@ pub fn setting_write_key(control: &str) -> &str {
     }
 }
 
-/// Environment variables as the field shows them: one KEY=VALUE per line.
 /// A Loom Settings text field (committed like the Project Settings ones, but to `config.json`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoomField {
@@ -5264,6 +5198,7 @@ pub enum PendingReveal {
     Thread { slug: String, tid: String, entry_n: u64 },
 }
 
+/// Environment variables as the field shows them: one KEY=VALUE per line.
 pub fn env_text(env: &std::collections::BTreeMap<String, String>) -> String {
     env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")
 }

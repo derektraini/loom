@@ -329,3 +329,27 @@ pub fn close_rail_by_hand(rt: &mut Runtime<UiState>) {
     click(rt, "needs-toggle");
     pump_until(rt, 5.0, "the rail closed by hand", |rt| !rt.state.inspector.is_open() && rt.state.rail.closed_by_hand && rail_width(rt) < 1.0);
 }
+
+pub fn el(rt: &Runtime<UiState>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
+}
+
+pub fn keys(rt: &Runtime<UiState>, prefix: &str) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with(prefix)).collect()
+}
+
+/// A fixture scene, headless and without a hub, changed by `tweak` and drawn for one frame.
+pub fn boot_scene(name: &'static str, size: (f32, f32), dark: bool, tweak: impl Fn(&mut UiState) + 'static) -> Runtime<UiState> {
+    let scene = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == name).expect("named scene").1;
+    let mut rt = App::new(loom_app::spec())
+        .chrome(loom_app::chrome())
+        .init(move || {
+            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
+            scene(&mut s);
+            tweak(&mut s);
+            s
+        })
+        .headless_runtime(size, Env::new(dark, 2.0));
+    rt.frame(0.0);
+    rt
+}

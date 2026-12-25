@@ -19,51 +19,31 @@ use rune::{Color, El, TextStyle, Tx, col, row, text};
 use rune_kit::diff::{Annotation, DiffRowKind, DiffRowMeta, DiffView, FileDiff, FileStatus, LineRef, Side};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, Placement, TextArea, TextInput, TextRole};
 
-/// `Open PR` / `Push to PR` strip button on Review; takes `Contrast` only when Pull requests is
-/// enabled and no PR exists yet (Option B), while `Merge locally` yields to `Outline`.
-#[expect(clippy::too_many_arguments, reason = "builds one strip button from independent review state inputs")]
-fn review_pr_button(s: &UiState, k: &Kit, slug: &str, tid: &str, label: &str, help: &str, enabled_primary: Option<bool>, pr_busy: bool) -> El {
-    let (sl, th) = (slug.to_owned(), tid.to_owned());
-    let btn = Button::new(label)
-        .variant(if enabled_primary == Some(true) { ButtonVariant::Contrast } else { ButtonVariant::Outline })
-        .control_size(ControlSize::Regular)
-        .disabled(enabled_primary.is_none())
-        .help(help)
-        .on_press(move |s: &mut UiState| s.press_open_pr(&sl, &th))
-        .build(k)
-        .press_scale(theme::motion::PRESS_SCALE)
-        .key("review-open-pr");
-    if pr_busy {
-        row()
-            .gap(6.0)
-            .center_y()
-            .key("review-open-pr-group")
-            .child(crate::dither::live(s, k.c.text_muted, k.c.text_accent).key("review-pr-busy"))
-            .child(btn)
-    } else {
-        btn
-    }
-}
+/// What a strip PR button on Review is keyed by and does.
+type StripPress = (&'static str, fn(&mut UiState, &str, &str));
+const OPEN_PR: StripPress = ("review-open-pr", UiState::press_open_pr);
+const SIGN_PUSH_PR: StripPress = ("review-sign-push-pr", UiState::press_sign_and_push_pr);
 
-/// Two-step `Sign & push PR` strip button on Review: takes `Contrast` when safeguards are clear
-/// and the branch needs signing/pushing to open or update a Ready-for-review PR.
+/// The `Open PR` / `Push to PR` strip button on Review, or the two-step `Sign & push PR`; takes
+/// `Contrast` when it is the next step (`enabled_primary`), while `Merge locally` yields to
+/// `Outline`.
 #[expect(clippy::too_many_arguments, reason = "builds one strip button from independent review state inputs")]
-fn review_sign_push_button(s: &UiState, k: &Kit, slug: &str, tid: &str, label: &str, help: &str, enabled_primary: Option<bool>, pr_busy: bool) -> El {
+fn review_pr_button(s: &UiState, k: &Kit, (key, press): StripPress, slug: &str, tid: &str, label: &str, help: &str, enabled_primary: Option<bool>, pr_busy: bool) -> El {
     let (sl, th) = (slug.to_owned(), tid.to_owned());
     let btn = Button::new(label)
         .variant(if enabled_primary == Some(true) { ButtonVariant::Contrast } else { ButtonVariant::Outline })
         .control_size(ControlSize::Regular)
         .disabled(enabled_primary.is_none())
         .help(help)
-        .on_press(move |s: &mut UiState| s.press_sign_and_push_pr(&sl, &th))
+        .on_press(move |s: &mut UiState| press(s, &sl, &th))
         .build(k)
         .press_scale(theme::motion::PRESS_SCALE)
-        .key("review-sign-push-pr");
+        .key(key);
     if pr_busy {
         row()
             .gap(6.0)
             .center_y()
-            .key("review-sign-push-pr-group")
+            .key(format!("{key}-group"))
             .child(crate::dither::live(s, k.c.text_muted, k.c.text_accent).key("review-pr-busy"))
             .child(btn)
     } else {
@@ -131,8 +111,6 @@ pub fn all_safeguards_verified(list: &[loom_core::checks::Check], head: Option<&
     !list.is_empty() && loom_core::checks::unsettled(list, head).is_empty()
 }
 
-/// Review inside the main window's centre pane: a 40 pt strip (preserved across loading for zero
-/// CLS) above the banners/cards (uniform 16 pt inset, capped at `theme::WIDE`) and the diff.
 struct ReviewCtx<'a> {
     slug: String,
     r: &'a crate::state::Review,
@@ -414,9 +392,9 @@ fn review_strip_trail(s: &UiState, k: &Kit, ctx: &ReviewCtx<'_>, strip_w: f32, s
         trail = if two_step { trail.child(ask_btn) } else { trail.child(ask_btn).child(merge) };
     } else if two_step && two_step_needs_sp && !landing {
         let can_sp = can_open_pr && !pr_busy && ctx.checks_wait.is_none();
-        trail = trail.child(review_sign_push_button(s, k, &ctx.slug, &ctx.r.tid, &sign_push_label, &sign_push_help, can_sp.then_some(true), pr_busy));
+        trail = trail.child(review_pr_button(s, k, SIGN_PUSH_PR, &ctx.slug, &ctx.r.tid, &sign_push_label, &sign_push_help, can_sp.then_some(true), pr_busy));
     } else if pr_shown && !two_step && !open_pr_in_menu {
-        let pr_btn = review_pr_button(s, k, &ctx.slug, &ctx.r.tid, pr_action_label, pr_action_help, (can_open_pr && !pr_busy).then_some(open_pr_primary), pr_busy);
+        let pr_btn = review_pr_button(s, k, OPEN_PR, &ctx.slug, &ctx.r.tid, pr_action_label, pr_action_help, (can_open_pr && !pr_busy).then_some(open_pr_primary), pr_busy);
         trail = if open_pr_primary { trail.child(merge).child(pr_btn) } else { trail.child(pr_btn).child(merge) };
     } else {
         trail = trail.child(merge);
@@ -618,7 +596,7 @@ fn review_diff_view(s: &UiState, k: &Kit, ctx: &ReviewCtx<'_>, centre_w: f32) ->
             .grow(1.0)
             .center()
             .gap(6.0)
-            .child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint))
+            .child(crate::scope::empty_scope(96.0, 60.0, k.c.text_faint))
             .child(text("No changes").font(k.ty.ui_medium).color(k.c.text_base))
             .child(theme::muted(k, "This thread has not changed any files relative to its base."));
     }
@@ -655,6 +633,8 @@ pub fn review_above_cap(body_h: f32) -> f32 {
     (h * 0.52).min((h - 220.0).max(h * 0.45)).max(120.0_f32.min(h * 0.5))
 }
 
+/// Review inside the main window's centre pane: a 40 pt strip (preserved across loading for zero
+/// CLS) above the banners/cards (uniform 16 pt inset, capped at `theme::WIDE`) and the diff.
 pub fn view(s: &UiState, k: &Kit, centre_w: f32, centre_h: f32, layer: &mut Vec<El>) -> El {
     let Some(r) = &s.review else { return col() };
     let ctx = build_review_ctx(s, r);
@@ -1057,8 +1037,6 @@ fn branch_base_chip(k: &Kit, t: Option<&ThreadMeta>, base: &str, max_w: f32) -> 
     )
 }
 
-/// Tabular monospace diff stats: file count + green `+adds` + red `−dels` (or `+adds −dels` when
-/// compact, keeping the full file count in its tooltip).
 fn diff_look(k: &Kit) -> rune_kit::diff::DiffLook {
     let look = rune_kit::diff::DiffLook::from_kit(k);
     if k.dark { return look; }
@@ -1066,6 +1044,8 @@ fn diff_look(k: &Kit) -> rune_kit::diff::DiffLook {
     look.added(bg.mix(add, 0.13), bg.mix(add, 0.20), bg.mix(add, 0.36)).removed(bg.mix(del, 0.13), bg.mix(del, 0.20), bg.mix(del, 0.36))
 }
 
+/// Tabular monospace diff stats: file count + green `+adds` + red `−dels` (or `+adds −dels` when
+/// compact, keeping the full file count in its tooltip).
 fn diff_counts(k: &Kit, files: usize, adds: usize, dels: usize, compact: bool) -> El {
     let file_words = loom_core::words::plural(files, "file");
     let tip = format!("{} · +{adds} −{dels}", loom_core::words::phrase(files, "file", "changed"));
@@ -1127,20 +1107,10 @@ pub fn pr_chip_label(pr: &PullRequest, state: PrChipState) -> String {
                 format!("PR #{} · CI {}/{}", pr.number, pr.passed_checks, pr.ci_total())
             } else if pr.unresolved_threads > 0 {
                 format!("PR #{} · {}", pr.number, loom_core::words::plural(pr.unresolved_threads, "thread"))
-            } else if pr.is_ready_to_merge() {
-                if pr.ci_total() > 0 && pr.review.as_deref() == Some("Approved") {
-                    format!("PR #{} · CI {}/{} · Approved", pr.number, pr.passed_checks, pr.ci_total())
-                } else if pr.ci_total() > 0 {
-                    format!("PR #{} · CI {}/{}", pr.number, pr.passed_checks, pr.ci_total())
-                } else if pr.review.as_deref() == Some("Approved") {
-                    format!("PR #{} · Approved", pr.number)
-                } else {
-                    format!("PR #{}", pr.number)
-                }
-            } else if pr.ci_total() > 0 {
-                format!("PR #{} · CI {}/{}", pr.number, pr.passed_checks, pr.ci_total())
             } else {
-                format!("PR #{}", pr.number)
+                let ci = if pr.ci_total() > 0 { format!(" · CI {}/{}", pr.passed_checks, pr.ci_total()) } else { String::new() };
+                let approved = if pr.is_ready_to_merge() && pr.review.as_deref() == Some("Approved") { " · Approved" } else { "" };
+                format!("PR #{}{ci}{approved}", pr.number)
             }
         }
     }
@@ -1190,8 +1160,6 @@ struct MenuFlags {
     has_unsettled: bool,
 }
 
-/// The `⋯` overflow menu for secondary Review utilities: crisp 1-line rows (~232 pt) grouped by
-/// Review actions / Git & merge / View options, with explanations in `.help()` tooltips.
 fn review_menu_view_prefs(s: &UiState, menu: Menu, slug: &str, tid: &str) -> Menu {
     let explain_first = s.diff_order == loom_core::review::DiffOrder::ExplainFirst;
     let wrapped = s.diff.wrap();
@@ -1267,6 +1235,8 @@ fn review_menu_merge_and_tools(s: &UiState, mut menu: Menu, slug: &str, tid: &st
     review_menu_view_prefs(s, menu, slug, tid)
 }
 
+/// The `⋯` overflow menu for secondary Review utilities: crisp 1-line rows (~232 pt) grouped by
+/// Review actions / Git & merge / View options, with explanations in `.help()` tooltips.
 #[expect(clippy::too_many_arguments, reason = "menu gathers independent action states for one thread")]
 fn review_menu(
     s: &UiState,
@@ -1412,10 +1382,7 @@ pub fn silenced_section(k: &Kit, lines: &[String]) -> Option<El> {
 }
 
 /// Text label for the Thread strip's PR pill (shared with strip width measurement for zero CLS).
-pub fn pr_pill_label(pr: &PullRequest, local_head: Option<&str>, compact: bool) -> String {
-    if compact {
-        return format!("PR #{}", pr.number);
-    }
+pub fn pr_pill_label(pr: &PullRequest, local_head: Option<&str>) -> String {
     let stale = pr.state == PrState::Open && pr.head.as_deref().is_some_and(|ph| local_head.is_some_and(|lh| lh != ph));
     if stale {
         format!("PR #{} · behind local", pr.number)
@@ -1432,17 +1399,12 @@ pub fn pr_pill_label(pr: &PullRequest, local_head: Option<&str>, compact: bool) 
     }
 }
 
-/// A thread's pull request as a pill: live CI/review badge (or "PR #12" when compact, keeping
-/// the full summary in its tooltip), coloured by state (used on the thread strip).
-pub fn pr_pill_for(k: &Kit, pr: &PullRequest, local_head: Option<&str>, compact: bool) -> El {
+/// A thread's pull request as a pill: live CI/review badge, coloured by state (used on the thread
+/// strip).
+pub fn pr_pill_for(k: &Kit, pr: &PullRequest, local_head: Option<&str>) -> El {
     let stale = pr.state == PrState::Open && pr.head.as_deref().is_some_and(|ph| local_head.is_some_and(|lh| lh != ph));
-    let label = pr_pill_label(pr, local_head, compact);
-    let help = if compact {
-        format!("{} · {}", pr.summary(), pr.url)
-    } else {
-        pr.url.clone()
-    };
-    theme::pill(k, label, pr_ink_for(k, pr, stale)).help(help)
+    let label = pr_pill_label(pr, local_head);
+    theme::pill(k, label, pr_ink_for(k, pr, stale)).help(pr.url.clone())
 }
 
 /// Quiet Faint tier tag (`Test`, `Fixture`, `Lockfile`, `Generated`) rendered at the end of a
@@ -1481,44 +1443,13 @@ fn annotation(k: &Kit, s: &UiState, slug: &str, tid: &str, a: &Annotation) -> El
 }
 
 fn advisor_inline_nav(k: &Kit, total: usize) -> El {
+    use super::advisor::walk_button;
     row()
         .gap(6.0)
         .center_y()
-        .child(
-            Button::new("Prev")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .disabled(total <= 1)
-                .help("Previous Advisor finding")
-                .on_press(|s: &mut UiState, tx: &mut Tx| s.step_advisor_delta(-1, tx))
-                .build(k)
-                .label("Previous finding in diff")
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("review-advisor-inline-prev"),
-        )
-        .child(
-            Button::new("Next")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .disabled(total <= 1)
-                .help("Next Advisor finding")
-                .on_press(|s: &mut UiState, tx: &mut Tx| s.step_advisor_delta(1, tx))
-                .build(k)
-                .label("Next finding in diff")
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("review-advisor-inline-next"),
-        )
-        .child(
-            Button::new("Close")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help("Hide inline Advisor walkthrough card")
-                .on_press(|s: &mut UiState| s.close_advisor_walkthrough())
-                .build(k)
-                .label("Close advisor walkthrough")
-                .press_scale(theme::motion::PRESS_SCALE)
-                .key("review-advisor-inline-close"),
-        )
+        .child(walk_button(k, "Prev", total, "Previous Advisor finding", "review-advisor-inline-prev", "Previous finding in diff", |s, tx| s.step_advisor_delta(-1, tx)))
+        .child(walk_button(k, "Next", total, "Next Advisor finding", "review-advisor-inline-next", "Next finding in diff", |s, tx| s.step_advisor_delta(1, tx)))
+        .child(walk_button(k, "Close", 2, "Hide inline Advisor walkthrough card", "review-advisor-inline-close", "Close advisor walkthrough", |s, _| s.close_advisor_walkthrough()))
 }
 
 /// Active Advisor finding mounted inline under its resolved diff line: borderless `lifted_card`
@@ -2088,6 +2019,17 @@ mod tests {
         let mut s = UiState::blank();
         s.current = Some("demo".into());
 
+        let review = |tid: &str, verification: VerificationBundle| UiEvent::Review {
+            slug: "demo".into(),
+            tid: tid.into(),
+            diff: String::new(),
+            blocker: None,
+            merge_cmd: String::new(),
+            modified_tests: Vec::new(),
+            declared_writes: Vec::new(),
+            verification,
+        };
+
         // 1. Visuals only -> collapsed by default.
         let visuals_only = VerificationBundle {
             turns: vec![TurnArtifacts {
@@ -2096,30 +2038,12 @@ mod tests {
             }],
             failures: Vec::new(),
         };
-        s.apply(UiEvent::Review {
-            slug: "demo".into(),
-            tid: "t-0001".into(),
-            diff: String::new(),
-            blocker: None,
-            merge_cmd: String::new(),
-            modified_tests: Vec::new(),
-            declared_writes: Vec::new(),
-            verification: visuals_only.clone(),
-        });
+        s.apply(review("t-0001", visuals_only.clone()));
         assert!(!s.review.as_ref().unwrap().sections.artifacts_open, "visuals-only defaults collapsed");
 
         // User opens it manually -> preserved across refresh of same thread.
         s.review.as_mut().unwrap().sections.artifacts_open = true;
-        s.apply(UiEvent::Review {
-            slug: "demo".into(),
-            tid: "t-0001".into(),
-            diff: String::new(),
-            blocker: None,
-            merge_cmd: String::new(),
-            modified_tests: Vec::new(),
-            declared_writes: Vec::new(),
-            verification: visuals_only,
-        });
+        s.apply(review("t-0001", visuals_only));
         assert!(s.review.as_ref().unwrap().sections.artifacts_open, "manual disclosure preserved on refresh");
 
         // 2. Failures present on a fresh thread -> auto-expanded.
@@ -2136,16 +2060,7 @@ mod tests {
                 exit_code: Some(101),
             }],
         };
-        s.apply(UiEvent::Review {
-            slug: "demo".into(),
-            tid: "t-0002".into(),
-            diff: String::new(),
-            blocker: None,
-            merge_cmd: String::new(),
-            modified_tests: Vec::new(),
-            declared_writes: Vec::new(),
-            verification: with_failure,
-        });
+        s.apply(review("t-0002", with_failure));
         assert!(s.review.as_ref().unwrap().sections.artifacts_open, "failures auto-expand verification section");
     }
 }

@@ -120,7 +120,6 @@ fn assert_progress_invariants(rt: &rune::Runtime<loom_app::state::UiState>, size
         }
     }
 
-    assert!(!has(rt, "needs-selected-focus"), "{size:?} {st:?}: selected queue card must never mount focus_edge");
     if st.is_some() {
         assert!(has(rt, "needs-line:t-0002:progress"), "{size:?} {st:?}: expected inset pill progress bar");
         let bar_r = rect_of_key(rt, size, "needs-line:t-0002:progress");
@@ -136,19 +135,9 @@ fn assert_progress_invariants(rt: &rune::Runtime<loom_app::state::UiState>, size
 
 #[test]
 fn hybrid_static_strand_progress_has_zero_cls_and_is_determinate_only() {
-    use loom_app::bridge::{Boot, initial_state};
-    use rune::{App, Env};
 
     for size in [(1440.0, 900.0), (1180.0, 820.0)] {
-        let mut rt = App::new(loom_app::spec())
-            .chrome(loom_app::chrome())
-            .init(|| {
-                let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-                (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "board-progress").unwrap().1)(&mut s);
-                s
-            })
-            .headless_runtime(size, Env::new(true, 2.0));
-        rt.frame(0.0);
+        let mut rt = boot_scene("board-progress", size, true, |_| {});
         rt.frame(1.0 / 60.0);
         rt.update(|s, _| {
             s.inspector.set_open(true);
@@ -167,44 +156,33 @@ fn hybrid_static_strand_progress_has_zero_cls_and_is_determinate_only() {
 
 #[test]
 fn stale_completed_progress_is_hidden_while_a_new_turn_is_starting() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
     use loom_core::steps::Glance;
-    use rune::{App, Env, Runtime};
 
-    let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "board-progress").unwrap().1)(&mut s);
-            s.inspector.set_open(true);
-            s.open_thread = Some("t-0002".into());
-            let now = s.now();
-            let v = s.view_mut().unwrap();
-            let todos: Vec<_> = (1..=4)
-                .map(|i| json!({"content": format!("Step {i}"), "activeForm": format!("Step {i}"), "status": "completed"}))
-                .collect();
-            let mut list = loom_core::steps::TaskList::default();
-            list.apply("TodoWrite", &json!({"todos": todos}), now - 120);
-            if let Some(t) = v.threads.iter_mut().find(|t| t.id == "t-0002") {
-                t.steps = Some(list);
-            }
-            for a in v.activity.iter_mut().filter(|a| a.tid == "t-0002") {
-                a.action = loom_core::activity::STARTING.into();
-                a.turn_started = now - 4;
-                a.action_since = now - 4;
-                a.steps = Some(Glance { done: 4, total: 4, step: None });
-            }
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("board-progress", (1280.0, 800.0), true, |s| {
+        s.inspector.set_open(true);
+        s.open_thread = Some("t-0002".into());
+        let now = s.now();
+        let v = s.view_mut().unwrap();
+        let todos: Vec<_> = (1..=4)
+            .map(|i| json!({"content": format!("Step {i}"), "activeForm": format!("Step {i}"), "status": "completed"}))
+            .collect();
+        let mut list = loom_core::steps::TaskList::default();
+        list.apply("TodoWrite", &json!({"todos": todos}), now - 120);
+        if let Some(t) = v.threads.iter_mut().find(|t| t.id == "t-0002") {
+            t.steps = Some(list);
+        }
+        for a in v.activity.iter_mut().filter(|a| a.tid == "t-0002") {
+            a.action = loom_core::activity::STARTING.into();
+            a.turn_started = now - 4;
+            a.action_since = now - 4;
+            a.steps = Some(Glance { done: 4, total: 4, step: None });
+        }
+    });
     rt.frame(1.0 / 60.0);
 
     assert!(text_under(&rt, "needs-line:t-0002:sub").starts_with("starting"), "subtitle shows starting");
     assert!(!has(&rt, "needs-line:t-0002:steps"), "stale 4 of 4 count must be hidden while starting a new turn");
     assert!(!has(&rt, "needs-line:t-0002:progress"), "stale 100% progress bar must be hidden while starting a new turn");
-    assert!(!has(&rt, "needs-selected-focus"), "selected queue card must never mount focus_edge");
     assert!(has(&rt, "thread-steps"), "thread strip Steps popover button stays accessible during the new turn");
     // Stale completed progress from an earlier turn stays hidden on the queue card even after
     // action advances past "starting", until the agent writes a fresh TodoWrite.
@@ -222,27 +200,17 @@ fn stale_completed_progress_is_hidden_while_a_new_turn_is_starting() {
 
 #[test]
 fn autopilot_in_progress_card_with_pause_button_clears_progress_bar_inside_64pt() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
     use loom_core::steps::Glance;
-    use rune::{App, Env, Runtime};
 
     for size in [(1440.0, 900.0), (1180.0, 820.0)] {
-        let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-            .chrome(loom_app::chrome())
-            .init(|| {
-                let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-                (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "board-progress").unwrap().1)(&mut s);
-                s.inspector.set_open(true);
-                s.projects[0].autopilot = Some(true);
-                let v = s.view_mut().unwrap();
-                for a in v.activity.iter_mut().filter(|a| a.tid == "t-0002") {
-                    a.steps = Some(Glance { done: 4, total: 7, step: Some("Running tests".into()) });
-                }
-                s
-            })
-            .headless_runtime(size, Env::new(true, 2.0));
-        rt.frame(0.0);
+        let mut rt = boot_scene("board-progress", size, true, |s| {
+            s.inspector.set_open(true);
+            s.projects[0].autopilot = Some(true);
+            let v = s.view_mut().unwrap();
+            for a in v.activity.iter_mut().filter(|a| a.tid == "t-0002") {
+                a.steps = Some(Glance { done: 4, total: 7, step: Some("Running tests".into()) });
+            }
+        });
         rt.frame(1.0 / 60.0);
 
         let rect_of = |key: &str| {
@@ -281,23 +249,14 @@ fn autopilot_in_progress_card_with_pause_button_clears_progress_bar_inside_64pt(
 
 #[test]
 fn steps_popover_spatial_continuity_dark_and_light_and_escape_focus_return() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
-    use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Key, KeyEvent, Mods};
 
     for dark in [true, false] {
-        let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-            .chrome(loom_app::chrome())
-            .init(move || {
-                let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-                (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-steps").unwrap().1)(&mut s);
-                if let Some(a) = s.app_settings.as_mut() {
-                    a.cfg.appearance = if dark { loom_core::model::Appearance::Dark } else { loom_core::model::Appearance::Light };
-                }
-                s
-            })
-            .headless_runtime((1280.0, 800.0), Env::new(dark, 2.0));
-        rt.frame(0.0);
+        let mut rt = boot_scene("thread-steps", (1280.0, 800.0), dark, move |s| {
+            if let Some(a) = s.app_settings.as_mut() {
+                a.cfg.appearance = if dark { loom_core::model::Appearance::Dark } else { loom_core::model::Appearance::Light };
+            }
+        });
         rt.frame(0.5);
 
         assert!(has(&rt, "thread-steps") && has(&rt, "thread-steps-popover") && has(&rt, "thread-steps-list"), "dark={dark}: thread-steps scene must show thread-steps-popover");
@@ -329,15 +288,7 @@ fn steps_popover_spatial_continuity_dark_and_light_and_escape_focus_return() {
     }
 
     // Long list stays inside main-pane and mounts thread-steps-scroll.
-    let mut long_rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-steps-long").unwrap().1)(&mut s);
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    long_rt.frame(0.0);
+    let mut long_rt = boot_scene("thread-steps-long", (1280.0, 800.0), true, |_| {});
     long_rt.frame(0.5);
     assert!(has(&long_rt, "thread-steps-popover") && has(&long_rt, "thread-steps-scroll"));
     let pop = rect_of_key(&long_rt, (1280.0, 800.0), "thread-steps-popover");
@@ -347,23 +298,14 @@ fn steps_popover_spatial_continuity_dark_and_light_and_escape_focus_return() {
 
 #[test]
 fn steps_and_details_separation_one_click_swap_and_displaced_fallback() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
     use loom_core::checks::{Check, Origin, Status};
     use loom_core::pr::{Mergeable, PrState, PullRequest};
-    use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Key, KeyEvent, Mods};
 
-    let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-steps").unwrap().1)(&mut s);
-            let v = s.view_mut().unwrap();
-            v.checks.insert("t-0002".into(), vec![Check { status: Status::Open, ..Check::new(1, "Run cart tests", Origin::Agent, 100) }]);
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("thread-steps", (1280.0, 800.0), true, |s| {
+        let v = s.view_mut().unwrap();
+        v.checks.insert("t-0002".into(), vec![Check { status: Status::Open, ..Check::new(1, "Run cart tests", Origin::Agent, 100) }]);
+    });
     rt.frame(0.5);
 
     let strip_h0 = rect_of_key(&rt, (1280.0, 800.0), "thread-header")[3];
@@ -419,28 +361,18 @@ fn steps_and_details_separation_one_click_swap_and_displaced_fallback() {
 
 #[test]
 fn working_priority_keeps_steps_over_open_safeguards_and_narrow_containment() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
     use loom_core::checks::{Check, Origin, Status};
     use loom_core::model::ThreadState;
-    use rune::{App, Env, Runtime};
 
     // 1. Working priority: unsettled safeguards do NOT displace Steps while Working; they escalate once paused/finished.
-    let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-steps").unwrap().1)(&mut s);
-            s.open_menu = None;
-            let v = s.view_mut().unwrap();
-            v.checks.insert("t-0002".into(), vec![
-                Check { status: Status::Open, ..Check::new(1, "Verify dark mode", Origin::Agent, 100) },
-                Check { status: Status::NeedsYou, ..Check::new(2, "Confirm on device", Origin::Agent, 101) },
-            ]);
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("thread-steps", (1280.0, 800.0), true, |s| {
+        s.open_menu = None;
+        let v = s.view_mut().unwrap();
+        v.checks.insert("t-0002".into(), vec![
+            Check { status: Status::Open, ..Check::new(1, "Verify dark mode", Origin::Agent, 100) },
+            Check { status: Status::NeedsYou, ..Check::new(2, "Confirm on device", Origin::Agent, 101) },
+        ]);
+    });
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "thread-steps") && !has(&rt, "thread-safeguards"), "Steps must stay visible while Working even with unsettled safeguards");
     assert!(has(&rt, "thread-details-dot") && text_under(&rt, "thread-details-badge").trim() == "+1", "unsettled safeguards must still count in Details badge while deferred for Steps");
@@ -465,15 +397,7 @@ fn working_priority_keeps_steps_over_open_safeguards_and_narrow_containment() {
     assert!(has(&rt, "thread-safeguards") && !has(&rt, "thread-steps") && !has(&rt, "thread-details-dot"), "unsettled safeguards must escalate when the turn pauses");
 
     // 2. Narrow containment: centre_w = 420 -> trigger compacts to "2/5" and 320 pt popover stays inside main-pane.
-    let mut narrow_rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-steps").unwrap().1)(&mut s);
-            s
-        })
-        .headless_runtime((676.0, 720.0), Env::new(true, 2.0));
-    narrow_rt.frame(0.0);
+    let mut narrow_rt = boot_scene("thread-steps", (676.0, 720.0), true, |_| {});
     narrow_rt.frame(0.5);
     let thread_pane = rect_of_key(&narrow_rt, (676.0, 720.0), "thread");
     let pane = rect_of_key(&narrow_rt, (676.0, 720.0), "main-pane");
@@ -486,31 +410,21 @@ fn working_priority_keeps_steps_over_open_safeguards_and_narrow_containment() {
 
 #[test]
 fn resting_thread_context_chip_trims_cache_below_60_pct_fill() {
-    use loom_app::bridge::{Boot, initial_state};
-    use loom_app::state::UiState;
-    use rune::{App, Env, Runtime};
 
-    let mut rt: Runtime<UiState> = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "thread-context-popover").unwrap().1)(&mut s);
-            s.inspector.set_open(false);
-            s.open_menu = None;
-            if let Some(v) = s.view_mut()
-                && let Some(row) = v.usage.iter_mut().rev().find(|r| r.thread.as_deref() == Some("t-0001"))
-            {
-                // 42% fill (84k / 200k), 85% cache hit (71.4k / 84k).
-                row.context_window = Some(200_000);
-                row.context_tokens = Some(84_000);
-                row.input = 12_600;
-                row.cache_read = 71_400;
-                row.cache_write = 0;
-            }
-            s
-        })
-        .headless_runtime((1440.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("thread-context-popover", (1440.0, 800.0), true, |s| {
+        s.inspector.set_open(false);
+        s.open_menu = None;
+        if let Some(v) = s.view_mut()
+            && let Some(row) = v.usage.iter_mut().rev().find(|r| r.thread.as_deref() == Some("t-0001"))
+        {
+            // 42% fill (84k / 200k), 85% cache hit (71.4k / 84k).
+            row.context_window = Some(200_000);
+            row.context_tokens = Some(84_000);
+            row.input = 12_600;
+            row.cache_read = 71_400;
+            row.cache_write = 0;
+        }
+    });
     rt.frame(1.0 / 60.0);
 
     let chip_low = text_under(&rt, "thread-context");

@@ -71,9 +71,9 @@ pub struct Document {
     pub defaults: Vec<(String, FieldValue)>,
 }
 
-impl Document {
-    /// Every node, `root` first, in pre-order (including nested `Tabs` and `Disclosure` content).
-    pub fn nodes(&self) -> Vec<&Node> {
+impl Node {
+    /// This node and everything inside it, in pre-order.
+    pub fn walk(&self) -> Vec<&Node> {
         fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
             out.push(n);
             match n {
@@ -123,8 +123,15 @@ impl Document {
             }
         }
         let mut out = Vec::new();
-        walk(&self.root, &mut out);
+        walk(self, &mut out);
         out
+    }
+}
+
+impl Document {
+    /// Every node, `root` first, in pre-order (including nested `Tabs` and `Disclosure` content).
+    pub fn nodes(&self) -> Vec<&Node> {
+        self.root.walk()
     }
 
     /// Deepest component nesting level (`root` is 1).

@@ -384,10 +384,7 @@ fn split_terminal_menu(s: &mut UiState, dir: terminal::SplitDir, tx: &mut Tx) {
     terminal::split(s, dir, tx);
 }
 
-/// Loom's own items in the macOS menu bar (mac-design Rule 17): Loom > Settings… (⌘,),
-/// Project (New Project ⌘N, Quick Jump ⌘K, Improve Prompt ⇧⌘P, Plan, Files, Idea Constellation ⇧⌘I, Project Settings ⌘;),
-/// View (Toggle Sidebar ⇧⌘B, Hide Sidebar Completely ⌥⇧⌘B, Toggle Needs You ⌥⌘I, Terminal ⌘J, Split Right ⌘D, Split Down),
-/// Thread (Thread Details ⌃⌘I, Review Changes ⇧⌘D, Checkpoints… ⇧⌘H), and Help (What's New in Loom…, Start Interactive Tour).
+/// Loom's own items in the macOS menu bar (mac-design Rule 17).
 ///
 /// Native menu items use macOS HIG Title Case and static `Toggle` verbs (`Toggle Sidebar`,
 /// `Toggle Needs You`) because `rune::MenuItem` titles are registered once at launch; in-app UI
