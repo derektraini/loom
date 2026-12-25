@@ -848,10 +848,6 @@ fn match_pitfall_signal(low: &str, memory_pitfalls: &str) -> Option<DiagnosticFi
 }
 
 fn match_missing_principle(low: &str, project: &Project, principles: &PrinciplesRegistry) -> Option<DiagnosticFix> {
-    let candidates = discover_repo_candidates(&project.repos, principles);
-    if candidates.is_empty() {
-        return None;
-    }
     let design_cue = low.contains("design.md")
         || low.contains("five inks")
         || low.contains("state_tile")
@@ -861,8 +857,13 @@ fn match_missing_principle(low: &str, project: &Project, principles: &Principles
         || low.contains("mix 2");
     let threat_cue = low.contains("threat_model") || low.contains("threat model") || low.contains("security.md") || low.contains("untrusted");
     let arch_cue = low.contains("architecture.md") || low.contains("import boundary") || low.contains("layer violation");
+    // The Tooling notes list calls this for every card on every frame, so read the repositories
+    // only when the note names a rule that a document could match.
+    if !(design_cue || threat_cue || arch_cue) {
+        return None;
+    }
 
-    for (repo, rel_path, title) in candidates {
+    for (repo, rel_path, title) in discover_repo_candidates(&project.repos, principles) {
         let rel_low = rel_path.to_ascii_lowercase();
         let matched = (design_cue && rel_low.contains("design"))
             || (threat_cue && (rel_low.contains("threat") || rel_low.contains("security")))
@@ -1156,6 +1157,30 @@ mod tests {
         assert!(!out_e.status.success(), "set -e failure must fail setup: {c_errexit}");
         assert!(!dir.join("after_false.txt").exists(), "set -e must abort before subsequent lines inside existing script");
         assert!(!dir.join("after_errexit.txt").exists(), "appended command must not run after set -e abort");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_links_a_repo_document_only_when_it_names_a_rule() {
+        let dir = std::env::temp_dir().join(format!("loom-diag-cues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let docs = [("DESIGN.md", "It broke the five inks rule"), ("THREAT_MODEL.md", "It read untrusted input"), ("ARCHITECTURE.md", "It crossed an import boundary")];
+        for (doc, _) in docs {
+            std::fs::write(dir.join(doc), "# Rules\n\nOne rule.\n").unwrap();
+        }
+        let p = Project {
+            id: "p1".into(), slug: "demo".into(), name: "Demo".into(),
+            repos: vec![Repo { name: "app".into(), path: dir.to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() }],
+            ..Default::default()
+        };
+        let reg = PrinciplesRegistry::default();
+        assert_eq!(discover_repo_candidates(&p.repos, &reg).len(), docs.len());
+        for (doc, said) in docs {
+            let fix = match_missing_principle(&said.to_ascii_lowercase(), &p, &reg).unwrap_or_else(|| panic!("{said:?} links {doc}"));
+            assert_eq!(fix.id, build_principle_fix("app", doc, "", 0, "").id);
+        }
+        assert!(match_missing_principle("the browser helper lost its window", &p, &reg).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
