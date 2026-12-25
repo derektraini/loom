@@ -294,7 +294,7 @@ fn viewer_drawer_loads_unopened_thread_transcript_and_routes_better_to_target() 
 
     // Safeguards #9 & #11: /better in the drawer is refused with a visible explanation and never touches open_thread.
     click(&mut rt, "viewer-chat-input");
-    type_text(&mut rt, "/better tighten header contrast");
+    type_keys(&mut rt, "/better tighten header contrast");
     assert!(has(&rt, "viewer-chat-better-hint"), "/better must show visible explanation in drawer");
     enter(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -358,7 +358,7 @@ fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw()
     pump_until(&mut rt, 5.0, "chat drawer open", |rt| has(rt, "viewer-target-coordinator"));
     click(&mut rt, "viewer-target-coordinator");
     click(&mut rt, "viewer-chat-input");
-    type_text(&mut rt, "/btw what changed?");
+    type_keys(&mut rt, "/btw what changed?");
     assert!(has(&rt, "viewer-chat-better-hint"));
     enter(&mut rt);
     rt.frame(1.0 / 60.0);

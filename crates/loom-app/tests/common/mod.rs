@@ -85,6 +85,13 @@ pub fn type_text(rt: &mut Runtime<UiState>, text: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Type one key at a time, as a person does. A field that loses the focus after a key fails here.
+pub fn type_keys(rt: &mut Runtime<UiState>, text: &str) {
+    for c in text.chars() {
+        type_text(rt, c.encode_utf8(&mut [0; 4]));
+    }
+}
+
 pub fn enter(rt: &mut Runtime<UiState>) {
     rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
     rt.frame(1.0 / 60.0);
