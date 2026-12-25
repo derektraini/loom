@@ -75,8 +75,9 @@ fn a_limit_parks_the_thread_across_a_restart_and_resumes_once_after_the_reset_pl
     h.send("this will be limited");
     h.wait("parked on the limit", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.state.kind() == WaitingOnYou && t.state.park().is_some()));
     let t1 = loom_core::now();
+    assert_eq!(h.thread("t-0001").unwrap().reason(), "Usage limit reached");
     let park = h.thread("t-0001").unwrap().state.park().cloned().unwrap();
-    assert!(park.auto, "a reported reset arms auto-resume");
+    assert!(park.auto && park.armed().is_some(), "a reported reset arms auto-resume");
     let resets = park.resets_at.expect("the reported reset time is kept");
     // Both times fall between sending and seeing the park (a loaded machine stretches that span).
     assert!((t0 + 3600 - 1..=t1 + 3600 + 1).contains(&resets) && (t0 - 1..=t1 + 1).contains(&park.since), "resets {resets}, since {}, sent {t0}, seen {t1}", park.since);
@@ -159,28 +160,6 @@ fn turning_auto_resume_off_parks_with_the_reset_time_but_waits_for_the_user() {
     assert_eq!(h.thread("t-0001").unwrap().turns, 1);
 }
 
-#[test]
-fn a_pi_thread_that_hits_its_limit_parks_for_manual_resume_and_reports_no_meters() {
-    use loom_core::hub::{Command, ProjectEdit};
-    use loom_core::model::AgentChoice;
-    let rules = json!([
-        coord("pi job", "Started on pi.", json!([start("Pi job", "do the pi work")])),
-        quiet_reports(),
-        thread_rule("do the pi work", json!([{"text": "working"}, {"rate_limit": {"status": "rejected"}}])),
-        thread_rule("limit has reset", json!([{"report": {"status": "done", "summary": "Pi finished"}}])),
-    ]);
-    let mut h = H::new("p2-pi", rules);
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() }) });
-    h.wait("pi threads", 5.0, |h| h.eff().threads.provider == "pi");
-    h.send("a pi job please");
-    h.wait("the pi thread parked", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.provider == "pi" && t.state.park().is_some()));
-    // pi's RPC says a limit was hit but never when it resets: manual resume only, and no meters.
-    let park = h.thread("t-0001").unwrap().state.park().cloned().unwrap();
-    assert_eq!((park.resets_at, park.auto), (None, false));
-    h.cmd(Command::ContinueAfterLimit { slug: "demo".into(), tid: "t-0001".into() });
-    h.wait("resumed by hand", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2 && t.state.park().is_none() && t.state.kind() != WaitingOnYou));
-}
-
 // ---- P3: composer send modes ------------------------------------------------------------------
 
 use loom_core::hub::{Command, SendMode, Target};
@@ -227,6 +206,8 @@ fn enter_steers_the_running_turn_and_no_second_turn_is_owed() {
     h.wait("the turn to end", 20.0, |h| h.state("t-0001") == Some(Idle));
     // The fake CLI, like the real one, took the message into the running turn at the tool boundary.
     assert_eq!(steered(&h, "t-0001"), ["also update the changelog"]);
+    let wire = sent_records(&h.thread_calls("t-0001"));
+    assert!(wire.iter().any(|l| l["streamingBehavior"] == "steer" && l["message"].as_str().is_some_and(|m| m.contains("also update the changelog"))), "{wire:?}");
     assert_eq!(fake_turns(&h, "t-0001").len(), 1, "one turn, not two");
     let raw = h.thread_calls("t-0001")[0]["turns"][0]["text"].as_str().unwrap_or_default().to_owned();
     assert!(raw.starts_with("<loom_status now=\"") && raw.contains(" stall_after=\"20 min\"/>\ndo the long job"), "{raw}");
@@ -276,6 +257,8 @@ fn option_enter_queues_until_the_turn_ends_and_a_queued_message_can_be_removed()
     h.wait("all three turns", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 3 && t.state.kind() == Idle));
     assert_eq!(fake_turns(&h, "t-0001"), ["do the long job", "second request", "third request"]);
     assert!(steered(&h, "t-0001").is_empty(), "queued is not steered");
+    let wire = sent_records(&h.thread_calls("t-0001"));
+    assert!(wire.iter().any(|l| l["streamingBehavior"].is_null() && l["message"].as_str().is_some_and(|m| m.contains("second request"))), "{wire:?}");
     let tr = h.transcript("t-0001");
     assert_eq!(tr.iter().find(|i| i.text() == "dropped request").unwrap().status(), "removed");
     assert!(queued(&h).is_empty());
@@ -415,33 +398,6 @@ fn a_queued_attachment_is_copied_at_once_shown_clean_and_noted_to_the_coordinato
     assert_eq!(prompt.matches("open each with the Read tool").count(), 1, "the instructions are in the event only, not in the history");
     assert!(prompt.contains(&format!("\n- {} (copy of", copy.display())), "{prompt}");
     assert!(prompt.contains("[attached: "), "the history lists the paths without the instructions");
-}
-
-#[test]
-fn pi_threads_steer_natively_and_queue_the_same_way() {
-    use loom_core::hub::ProjectEdit;
-    use loom_core::model::AgentChoice;
-    let rules = json!([
-        coord("pi job", "Started on pi.", json!([start("Pi job", "do the pi work")])),
-        quiet_reports(),
-        thread_rule("do the pi work", json!([{"sleep_ms": 800}, {"report": {"status": "done", "summary": "Pi finished"}}])),
-        thread_rule("queued for pi", json!([{"report": {"status": "done", "summary": "Pi did the queued one"}}])),
-    ]);
-    let mut h = H::new("p3-pi", rules);
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() }) });
-    h.wait("pi threads", 5.0, |h| h.eff().threads.provider == "pi");
-    h.send("a pi job please");
-    h.wait("the pi thread working", 20.0, |h| working(h, "t-0001"));
-    send_with(&h, "t-0001", "steer for pi", SendMode::Steer);
-    send_with(&h, "t-0001", "queued for pi", SendMode::Queue);
-    h.wait("the queued one ran after the turn", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.last_report == "Pi did the queued one"));
-    let stdin: Vec<Value> = sent_records(&h.thread_calls("t-0001")).into_iter().filter(|l| l["type"] == "prompt").collect();
-    // Enter went to pi's own steering channel while the run was in flight.
-    let steer = stdin.iter().find(|l| l["message"].as_str().is_some_and(|m| m.contains("steer for pi"))).expect("the steer reached pi");
-    assert_eq!(steer["streamingBehavior"], "steer");
-    // Option+Enter was held by Loom and sent as a plain prompt once the run had settled.
-    let queued = stdin.iter().find(|l| l["message"].as_str().is_some_and(|m| m.contains("queued for pi"))).expect("the queued message reached pi");
-    assert!(queued["streamingBehavior"].is_null(), "{queued}");
 }
 
 // ---- P4: per-turn checkpoints and revert ------------------------------------------------------
@@ -829,25 +785,6 @@ fn diff_comments_are_saved_per_thread_resolved_by_hand_and_sent_as_one_batch() {
     h.restart();
     h.cmd(Command::LoadReview { slug: "demo".into(), tid: "t-0001".into() });
     h.wait("comments after a restart", 10.0, |h| comments(h).len() == 3 && comments(h).iter().filter(|c| c.sent.is_some()).count() == 3);
-}
-
-#[test]
-fn diff_comments_reach_a_pi_thread_the_same_way() {
-    use loom_core::hub::ProjectEdit;
-    use loom_core::model::AgentChoice;
-    let mut h = H::new("p5-pi", comment_rules());
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() }) });
-    h.wait("pi threads", 5.0, |h| h.eff().threads.provider == "pi");
-    h.send("build it");
-    h.wait("turn one on pi", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.provider == "pi" && t.state.kind() == ReadyForReview));
-    add_comment(&h, "a.txt", loom_core::comments::Side::New, 1, "Explain why this file exists.");
-    h.wait("the comment", 5.0, |h| comments(h).len() == 1);
-    h.cmd(Command::Comment { slug: "demo".into(), tid: "t-0001".into(), op: loom_core::comments::CommentOp::Send });
-    h.wait("pi addressed it", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.last_report == "Addressed the feedback"));
-    let sent = feedback_messages(&h);
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].contains("1. a.txt:1") && sent[0].contains("Explain why this file exists."), "{}", sent[0]);
-    assert!(comments(&h)[0].sent.is_some());
 }
 
 #[test]

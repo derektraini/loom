@@ -8,42 +8,6 @@ use loom_core::model::StateKind;
 use serde_json::json;
 
 #[test]
-fn a_question_card_is_answered_with_one_press() {
-    let q = "Which colour do you prefer, red or blue?";
-    let rules = json!([
-        coord("colour", "Started **Colours**.", json!([{"type": "start_thread", "title": "Colours", "prompt": "ask about colour", "repo": "demo", "kind": "code"}])),
-        quiet_reports(),
-        {"when": {"role": "thread", "contains": "ask about colour"}, "script": [
-            {"tool": "AskUserQuestion", "input": {"questions": [{"question": q, "header": "Colour", "options": [{"label": "Red", "description": "Choose red"}, {"label": "Blue", "description": "Choose blue"}], "multiSelect": false}]}, "ask_permission": true},
-            {"report": {"status": "done", "summary": "Asked"}}
-        ]},
-    ]);
-    let f = Fake::new("q-card", rules);
-    let mut rt = f.boot();
-    create_project_with_repo(&mut rt, "Demo", &f.repo);
-    send_message(&mut rt, "Pick a colour with me");
-
-    pump_until(&mut rt, 20.0, "the queue card", |rt| has(rt, "needs-ask:t-0001") && has(rt, "needs-open:t-0001"));
-    let words = text_under(&rt, "needs-ask:t-0001");
-    assert!(words.contains("Colours") && words.contains(q) && words.contains("Open the thread to answer."), "{words}");
-    assert_eq!(rt.state.thread("t-0001").unwrap().reason(), q);
-    let req = rt.state.view().and_then(|v| v.transcripts.get("t-0001")).and_then(|t| t.iter().find_map(|i| i.permission().filter(|p| p.status == loom_core::model::ReqStatus::Open))).map(|p| p.id.clone()).expect("the open request");
-
-    click(&mut rt, "needs-open:t-0001");
-    pump_until(&mut rt, 5.0, "the question card", |rt| has(rt, &format!("q:{req}:0:1")));
-    assert!(screen_text(&rt).contains(q));
-    assert!(has(&rt, &format!("q:{req}:skip")));
-    assert!(!has(&rt, &format!("q:{req}:answer")), "one question, one answer: no Answer button");
-
-    click(&mut rt, &format!("q:{req}:0:1"));
-    pump_until(&mut rt, 5.0, "the card settles", |rt| has(rt, &format!("q:{req}:done")));
-    assert!(text_under(&rt, &format!("q:{req}:done")).contains("You answered: Blue"));
-    pump_until(&mut rt, 5.0, "the queue card closes", |rt| !has(rt, "needs-ask:t-0001"));
-    pump_until(&mut rt, 20.0, "the thread carries on", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state.kind() != StateKind::WaitingOnYou && t.turns == 1));
-    loom_app::bridge::shutdown(&mut rt.state);
-}
-
-#[test]
 fn a_pi_question_card_is_answered_with_one_press() {
     let q = "Which colour do you prefer, red or blue?";
     let rules = json!([
@@ -64,6 +28,8 @@ fn a_pi_question_card_is_answered_with_one_press() {
 
     pump_until(&mut rt, 20.0, "the pi queue card", |rt| has(rt, "needs-ask:t-0001") && has(rt, "needs-open:t-0001"));
     assert_eq!(rt.state.thread("t-0001").unwrap().provider, "pi");
+    let words = text_under(&rt, "needs-ask:t-0001");
+    assert!(words.contains("Pi Colours") && words.contains(q) && words.contains("Open the thread to answer."), "{words}");
     assert_eq!(rt.state.thread("t-0001").unwrap().reason(), q);
     let req = rt.state.view().and_then(|v| v.transcripts.get("t-0001")).and_then(|t| t.iter().find_map(|i| i.permission().filter(|p| p.status == loom_core::model::ReqStatus::Open))).map(|p| p.id.clone()).expect("the open pi request");
 
@@ -71,6 +37,7 @@ fn a_pi_question_card_is_answered_with_one_press() {
     pump_until(&mut rt, 5.0, "the pi question card", |rt| has(rt, &format!("q:{req}:0:1")) && !has(rt, "thread-unattended"));
     assert!(screen_text(&rt).contains(q));
     assert!(has(&rt, &format!("q:{req}:skip")));
+    assert!(!has(&rt, &format!("q:{req}:answer")), "one question, one answer: no Answer button");
 
     click(&mut rt, &format!("q:{req}:0:1"));
     pump_until(&mut rt, 5.0, "the pi card settles", |rt| has(rt, &format!("q:{req}:done")));

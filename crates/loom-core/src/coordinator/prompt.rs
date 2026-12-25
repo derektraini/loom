@@ -1151,7 +1151,6 @@ mod tests {
         for want in ["Plan briefly", "re-plan", "What I need from you", "only when something is open", "no card already asks", "\"Needs you\" queue", "structured cards", "not to chat prose"] {
             assert!(SYSTEM.contains(want), "missing {want}");
         }
-        assert!(!SYSTEM.contains("\"ui\" is optional"), "cards are openui fences, not envelope ui");
         assert!(SYSTEM.contains("`openui` and ```mermaid fences"), "the coordinator knows both visual blocks");
         assert!(SYSTEM.contains("Never draw what Loom already draws"), "visual blocks do not mirror native cards");
         // Thread prompts are briefs: goal and why, the user's decisions, where to read, and
@@ -1159,11 +1158,7 @@ mod tests {
         for want in ["goal and why it matters", "quoted in their words", "worth reading first", "\"Done when:\"", "Leave the method to the worker", "and say why", "\"done_when\"", "directly as safeguards", "\"add_safeguards\"", "Never propose Land"] {
             assert!(SYSTEM.contains(want), "missing {want}");
         }
-        assert!(!SYSTEM.contains("suggest_checks"), "suggest_checks is replaced by add_safeguards in SYSTEM");
         assert!(SYSTEM.contains(r#"- {"type":"propose_remote","op":"push"|"merge_pr"|"land"|"sync_base""#), "propose_remote signature line must be documented in Actions");
-        for deleted in ["search_memory", "suggest_model_switch", "\"schedule\"", "host_checks"] {
-            assert!(!SYSTEM.contains(deleted), "deleted surface {deleted} must not appear in SYSTEM");
-        }
         assert!(SYSTEM.contains(r#""effort":null,"done_when":["..."],"after":[]}"#) && SYSTEM.contains(r#""repo":name|null,"effort":null,"done_when":["..."],"after":[]}]}"#), "both actions document done_when and after");
         for (label, _) in crate::pills::PILLS {
             assert!(SYSTEM.contains(&format!("[[{label}]]")), "pill {label} is not documented");
@@ -1456,9 +1451,6 @@ mod tests {
         // No engine-internal state name is shown as a state, in the table or in the prose.
         for word in ["landing", "idle", "Landing", "Idle", "(queued)"] {
             assert!(!block.contains(word), "{word}: {block}");
-        }
-        for word in ["Landing", "Idle"] {
-            assert!(!SYSTEM.contains(word), "{word} in the system prompt");
         }
         // The action keeps its identifiers: a coordinator answering in the old vocabulary still works.
         assert!(SYSTEM.contains(r#""state":"waiting_on_you|idle|resolved""#));

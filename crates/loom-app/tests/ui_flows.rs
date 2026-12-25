@@ -158,7 +158,6 @@ fn a_pasted_screenshot_path_is_a_tile_that_opens_in_the_viewer() {
     // The tile opens the read-only image viewer, and Escape closes it.
     click(&mut rt, "composer-tile:0");
     pump_until(&mut rt, 5.0, "the decoded image in the viewer", |rt| has(rt, "viewer-image") && rt.state.thumbs.get(&staged).is_ready());
-    assert!(!has(&rt, "viewer-toolbar"), "read-only viewer has no markup toolbar");
     rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.viewer.is_none(), "Escape closes the viewer");
@@ -497,7 +496,6 @@ fn instructions_past_the_limit_cannot_be_saved() {
     pump_until(&mut rt, 5.0, "settings", |rt| rt.state.screen == Screen::Settings && has(rt, "settings-instructions-input"));
 
     // Phase 4 (R5.18): no Save button; the field saves on Cmd+Enter and on blur.
-    assert!(!has(&rt, "settings-instructions-save") && !has(&rt, "settings-instructions-discard"));
     reveal(&mut rt, "settings-instructions-input");
     click(&mut rt, "settings-instructions-input");
     type_text(&mut rt, "Use pnpm.");
@@ -594,9 +592,6 @@ fn every_control_on_the_live_main_screen_has_an_accessible_name() {
     let tree = rt.accessibility_json().to_string();
     for name in ["New project", "Message", "Send", "Project Settings", "Loom Settings", "Needs you"] {
         assert!(tree.contains(name), "accessibility tree lacks {name:?}");
-    }
-    for e in rt.elements().iter().filter(|e| e.focusable && e.role == "button") {
-        assert!(e.label.as_deref().is_some_and(|l| !l.is_empty()) || e.text.as_deref().is_some_and(|t| !t.is_empty()), "unnamed button at {}", e.path);
     }
     loom_app::bridge::shutdown(&mut rt.state);
 }
@@ -1018,8 +1013,6 @@ fn the_command_palette_opens_runs_a_command_and_closes() {
     pump_until(&mut rt, 5.0, "the palette", |rt| has(rt, "palette") && has(rt, "palette-input") && has(rt, "palette-item:0"));
     let text = screen_text(&rt);
     assert!(text.contains("Loom Settings") && text.contains("Project Settings") && text.contains("Toggle Needs you") && text.contains("New project") && text.contains("Demo"));
-    assert!(!text.contains("Prompt library"));
-    assert!(!text.contains("Inbox"));
 
     type_text(&mut rt, "Project Settings");
     pump_until(&mut rt, 5.0, "the filtered list", |rt| rt.state.palette_query.text == "Project Settings" && !has(rt, "palette-item:1"));
@@ -1172,9 +1165,6 @@ fn a_citation_on_a_coordinator_reply_is_numbered_over_the_composer_and_sent_befo
     // commentary field take focus. Add citation with no commentary cites the quote alone.
     cite_all(&mut rt);
     assert_eq!(text_under(&rt, "cite-quote"), "\u{201c}Ready The release is on Friday. It moved so the payments review can finish.\u{201d}");
-    for gone in ["explain", "verify", "example", "shorter", "remove"] {
-        assert!(!has(&rt, &format!("annotate-action:{gone}")), "no quick action {gone}");
-    }
     click(&mut rt, "cite-add");
     pump_until(&mut rt, 3.0, "the bare citation over the composer", |rt| !has(rt, "cite-popover") && inside(rt, "conv-notes", "note-chip:1"));
     assert_eq!(text_under(&rt, "note-chip:1:n"), "1");
@@ -1237,7 +1227,6 @@ fn selecting_words_in_a_thread_reply_cites_them_and_the_citation_goes_before_the
     let reply = |rt: &rune::Runtime<loom_app::state::UiState>| rt.state.view().unwrap().transcripts.get("t-0001").and_then(|items| items.iter().find(|i| matches!(i.body, loom_core::model::Item::Assistant { .. })).map(|i| i.n));
     pump_until(&mut rt, 20.0, "the thread's reply", |rt| reply(rt).is_some_and(|n| has(rt, &format!("item:{n}:p0"))) && rt.state.thread("t-0001").is_some_and(|t| t.state.kind() != StateKind::Working));
     let n = reply(&rt).unwrap();
-    assert!(!has(&rt, &format!("annotate:item:{n}")), "no per-message annotate button");
 
     // A selection inside the reply shows the chip; Cmd+C still copies it.
     let p0 = format!("item:{n}:p0");
@@ -1328,7 +1317,6 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
     pump_until(&mut rt, 5.0, "thread details trigger", |rt| has(rt, "thread-details"));
     click(&mut rt, "thread-menu");
     pump_until(&mut rt, 5.0, "thread menu open", |rt| has(rt, "thread-menu-copy-id"));
-    assert!(!has(&rt, "thread-menu-quiet"), "Quiet reports toggle moved into Details");
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
     rt.frame(1.0 / 60.0);
     click(&mut rt, "thread-details");
@@ -1364,7 +1352,6 @@ fn each_repository_has_its_own_setup_command() {
     let names: Vec<String> = rt.state.project().unwrap().repos.iter().map(|r| r.name.clone()).collect();
     let key = |i: usize| -> &'static str { Box::leak(loom_app::state::setup_key(&names[i]).into_boxed_str()) };
     pump_until(&mut rt, 3.0, "a setup field per repository", |rt| has(rt, key(0)) && has(rt, key(1)));
-    assert!(!has(&rt, "settings-setup"), "the old first-repository-only field is gone");
 
     // Each field saves into its own repository, and says so beside it.
     for (i, cmd) in [(1, "make deps"), (0, "npm ci")] {

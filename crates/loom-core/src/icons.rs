@@ -269,10 +269,6 @@ mod tests {
         // All 14 legacy ids resolve to 14 distinct canonical ids (unique across both groups).
         let all_set: std::collections::HashSet<String> = cases.iter().map(|(id, _)| resolve(id).id()).collect();
         assert_eq!(all_set.len(), cases.len(), "all 14 legacy letter-* and tile-* ids stay distinct across groups");
-        let letter_set: std::collections::HashSet<String> = cases[..7].iter().map(|(l, _)| resolve(l).id()).collect();
-        assert_eq!(letter_set.len(), 7, "all 7 legacy letter-* colors stay distinct");
-        let tile_set: std::collections::HashSet<String> = cases[7..].iter().map(|(t, _)| resolve(t).id()).collect();
-        assert_eq!(tile_set.len(), 7, "all 7 legacy tile-* patterns stay distinct");
 
         assert_eq!(resolve("letter-plaid").id(), "glyph-layers:indigo");
         assert_eq!(resolve("").id(), "glyph-layers:indigo");

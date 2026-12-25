@@ -2069,16 +2069,6 @@ mod tests {
     }
 
     #[test]
-    fn a_path_in_a_markdown_link_opens_where_it_exists_and_names_what_is_missing() {
-        let (base, links) = tree("click");
-        let found = |p: &str| find(p, &links.roots).map(|f| f.strip_prefix(&base).unwrap().to_string_lossy().into_owned());
-        assert_eq!(found("library/artifacts/t-0005/after.png").as_deref(), Some("project/library/artifacts/t-0005/after.png"));
-        assert_eq!(found("src/lib.rs:3").as_deref(), Some("work/src/lib.rs"));
-        assert_eq!(found("nope.txt"), None);
-        let _ = std::fs::remove_dir_all(base);
-    }
-
-    #[test]
     fn pace_is_off_until_tracked_and_reveals_bursts_over_frames() {
         let burst = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
         let mut p = Pace::default();

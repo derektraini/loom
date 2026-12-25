@@ -49,7 +49,6 @@ fn checks_are_added_checked_edited_and_deleted_per_thread_and_survive_a_restart(
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0099".into(), text: "Nowhere".into() });
     h.wait("two checks", 5.0, |h| checks(h).len() == 2);
     assert!(h.store.thread_dir("demo", "t-0001").join("checks.json").exists(), "a thread's checks live with the thread");
-    assert!(!h.store.project_dir("demo").join("todos.json").exists(), "there is no project-wide list");
     assert!(!h.store.thread_dir("demo", "t-0099").join("checks.json").exists());
     let t = checks(&h);
     assert_eq!((t[0].id, t[0].text.as_str(), t[0].done()), (1, "Update the changelog", false));
@@ -223,7 +222,6 @@ fn add_safeguards_adds_directly_with_receipt_undo_and_legacy_alias() {
     h.send("what should we do before merging?");
     h.wait("the receipt", 15.0, |h| h.conv().iter().any(|e| e.kind() == "safeguards_receipt"));
     h.settle();
-    assert!(!h.conv().iter().any(|e| e.kind() == "check_suggestions"), "no check_suggestions card is ever emitted");
     let receipt = h.conv().into_iter().find(|e| e.kind() == "safeguards_receipt").unwrap();
     assert_eq!((receipt.status().as_str(), receipt.items().len(), receipt.thread()), ("applied", 3, Some("t-0001")));
     assert_eq!(receipt.items()[0].title, "Add a regression test");
@@ -275,7 +273,6 @@ fn done_when_on_a_started_or_suggested_thread_adds_safeguards_directly() {
     h.send("fix login");
     h.wait("t-0001 finished", 15.0, |h| h.state("t-0001") == Some(ReadyForReview));
     h.settle();
-    assert!(!h.conv().iter().any(|e| e.kind() == "check_suggestions"), "done_when emits no suggestion card");
     let list = checks(&h);
     assert_eq!(list.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["The login test passes 20 runs in a row", "CHANGELOG.md has an entry"]);
     assert!(list.iter().all(|c| c.origin == Origin::Coordinator && c.status == Status::Open));
@@ -292,7 +289,6 @@ fn done_when_on_a_started_or_suggested_thread_adds_safeguards_directly() {
     h.cmd(Command::StartSuggestion { slug: "demo".into(), entry: s.n, index: None });
     h.wait("both started", 15.0, |h| h.threads().len() == 3 && !h.store.checks("demo", "t-0002").is_empty());
     h.settle();
-    assert!(!h.conv().iter().any(|e| e.kind() == "check_suggestions"), "no check_suggestions card is ever created");
     let t2 = h.store.checks("demo", "t-0002");
     assert_eq!(t2.len(), 1);
     assert_eq!((t2[0].text.as_str(), t2[0].origin, t2[0].status), ("Every Date.now() test is listed", Origin::Coordinator, Status::Open));

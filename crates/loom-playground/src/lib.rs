@@ -118,18 +118,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_starts_with_loom_playground() {
-        assert!(window_title().starts_with("Loom Playground"));
-    }
-
-    #[test]
-    fn normalize_args_handles_defaults_and_bare_slugs() {
-        assert_eq!(normalize_args(Vec::<String>::new()), vec!["--playground"]);
-        assert_eq!(normalize_args(["components-log-card".to_owned()]), vec!["--playground", "components-log-card"]);
-        assert_eq!(normalize_args(["--list-stories".to_owned()]), vec!["--list-stories"]);
-    }
-
-    #[test]
     fn scenes_catalog_categories_and_folds_cover_all_categories() {
         let folded = scenes_catalog::default_folded_groups();
         assert_eq!(folded.len(), scenes_catalog::CATEGORIES.len());

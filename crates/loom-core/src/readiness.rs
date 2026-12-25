@@ -1076,6 +1076,7 @@ mod tests {
         assert_eq!(h, vec![waiting("t-0002", "Search bar", true)]);
         assert_eq!(h[0].words(), "Waiting on Search bar · it stopped");
         assert!(h[0].needs_you());
+        assert_eq!(slot(&a, &h), Slot::InProgressWaiting, "still In progress, not Ready to land");
 
         // Peer delete: the wait is gone (the hub writes the receipt) and the title survives.
         assert_eq!(wait_state(&w, &[a.clone()], false), WaitState::Deleted);
