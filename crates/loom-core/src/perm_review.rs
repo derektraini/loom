@@ -1,7 +1,7 @@
 //! Tiered AI-reviewed permission policy: Layer 0 floor, Layer 1 preset + narrow Allow/Ask/Block
 //! rules, and Layer 2 tool-free cross-model reviewer helpers. Fail-closed everywhere.
 
-use crate::{activity::ToolKind, model::clip, scope::ScopeReach};
+use crate::{activity::ToolKind, model::clip, scope::{ScopeReach, inline_script, name_of, strip_prefix}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -127,7 +127,7 @@ pub fn narrow_patterns(tool: &str, detail: &str) -> Vec<String> {
         [g, grp @ ("pr" | "issue" | "release" | "repo" | "run" | "workflow"), sub, ..] if g.rsplit('/').next() == Some("gh") && !sub.starts_with('-') => format!("{g} {grp} {sub}"),
         [a, b, ..] => format!("{a} {b}"),
     };
-    let is_nav = |s: &[String]| strip_wrappers(s).first().is_some_and(|w| matches!(*w, "cd" | "pushd" | "popd" | "export" | "set" | "unset"));
+    let is_nav = |s: &[String]| strip_prefix(s).1.first().is_some_and(|w| matches!(w.as_str(), "cd" | "pushd" | "popd" | "export" | "set" | "unset"));
     let mut out = Vec::new();
     for s in segs.iter().filter(|s| unwrapped_inner(s).is_none() && !is_nav(s) && !is_safe_segment(s, PermissionPreset::Balanced)) {
         let p = seg_pat(s);
@@ -200,28 +200,11 @@ fn unwrap_segments(cmd: &str, depth: u8) -> Vec<Vec<String>> {
     segs
 }
 fn unwrapped_inner(seg: &[String]) -> Option<String> {
-    for (idx, tok) in seg.iter().enumerate() {
-        if tok.rsplit('/').next() != Some("env") { continue; }
-        let mut j = idx + 1;
-        while j < seg.len() {
-            let a = seg[j].as_str();
-            if a == "--" { break; }
-            if let Some(s) = a.strip_prefix("--split-string=") { return Some(s.to_owned()); }
-            if matches!(a, "-S" | "--split-string") { return seg.get(j + 1).cloned(); }
-            if matches!(a, "-u" | "-C" | "--unset" | "--chdir") { j += 2; } else if a.starts_with('-') || (a.contains('=') && !a.starts_with('/')) { j += 1; } else { break; }
-        }
-    }
-    let words = strip_wrappers(seg);
-    let (&first, rest) = words.split_first()?;
-    let base = first.rsplit('/').next().unwrap_or(first);
-    if matches!(base, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish") {
-        let pos = rest.iter().position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))?;
-        return rest.get(pos + 1).map(|s| (*s).to_owned());
-    }
-    (base == "eval" && !rest.is_empty()).then(|| rest.join(" "))
+    // Anywhere in the segment, so a runner this file does not know (`xcrun bash -c '…'`) hides nothing.
+    seg.iter().enumerate().find_map(|(i, w)| inline_script(name_of(w), &seg[i + 1..]).filter(|s| !s.is_empty()))
 }
 fn normalize_cmd_words(seg: &[String]) -> Vec<&str> {
-    let words = strip_wrappers(seg);
+    let words: Vec<&str> = strip_prefix(seg).1.iter().map(String::as_str).collect();
     let Some((&first, rest)) = words.split_first() else { return words; };
     let val_opts: &[&str] = match first.rsplit('/').next().unwrap_or(first) {
         "git" => &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"],
@@ -231,26 +214,6 @@ fn normalize_cmd_words(seg: &[String]) -> Vec<&str> {
     let (mut out, mut i) = (vec![first], 0);
     while i < rest.len() { if val_opts.contains(&rest[i]) { i += 2; } else if rest[i].starts_with('-') { i += 1; } else { out.extend_from_slice(&rest[i..]); break; } }
     out
-}
-
-/// Strip leading shell control keywords, brace groups, env assignments, and wrapper commands.
-fn strip_wrappers(seg: &[String]) -> Vec<&str> {
-    let skip_opts = |seg: &[String], i: &mut usize, takes_arg: &[&str]| { while *i < seg.len() && seg[*i].starts_with('-') { *i += if takes_arg.contains(&seg[*i].as_str()) { 2 } else { 1 }; } };
-    let mut i = 0;
-    while i < seg.len() {
-        let w = seg[i].as_str();
-        let base = w.rsplit('/').next().unwrap_or(w);
-        if (w.contains('=') && !w.starts_with('-') && !w.starts_with('/')) || matches!(w, "{" | "}" | "if" | "then" | "else" | "elif" | "fi" | "do" | "done" | "while" | "until" | "!" | "nohup" | "command" | "exec" | "time") { i += 1; continue; }
-        match base {
-            "env" => { i += 1; while i < seg.len() { let a = seg[i].as_str(); if a == "--" { i += 1; break; } else if matches!(a, "-u" | "-C" | "-S" | "--unset" | "--chdir") { i += 2; } else if a.starts_with('-') || (a.contains('=') && !a.starts_with('/')) { i += 1; } else { break; } } }
-            "timeout" => { i += 1; skip_opts(seg, &mut i, &["-k", "-s", "--kill-after", "--signal"]); if i < seg.len() { i += 1; } }
-            "sudo" | "doas" => { i += 1; skip_opts(seg, &mut i, &["-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t"]); }
-            "nice" => { i += 1; skip_opts(seg, &mut i, &["-n"]); }
-            "xargs" => { i += 1; skip_opts(seg, &mut i, &["-I", "-L", "-n", "-P", "-d", "-E", "-J"]); }
-            _ => break,
-        }
-    }
-    seg[i..].iter().map(String::as_str).collect()
 }
 
 fn has_signing_bypass(raw: &str, segs: &[Vec<String>]) -> bool {
@@ -269,7 +232,7 @@ fn has_signing_bypass(raw: &str, segs: &[Vec<String>]) -> bool {
             let mut i = k + 1;
             while i < refs.len() {
                 if refs[i] == "--config-env" && refs.get(i + 1).is_some_and(|v| { let vl = v.to_ascii_lowercase(); vl.starts_with("commit.gpgsign") || vl.starts_with("tag.gpgsign") }) { return true; }
-                if matches!(refs[i], "-C" | "-c" | "--git-dir" | "--work-tree" | "--config-env") { i += 2; continue; }
+                if matches!(refs[i], "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" | "--config-env") { i += 2; continue; }
                 if refs[i].starts_with('-') { i += 1; continue; }
                 if refs[i] == "config" && refs[i + 1..].iter().any(|a| matches!(a.to_ascii_lowercase().as_str(), "commit.gpgsign" | "tag.gpgsign")) { return true; }
                 break;
@@ -409,6 +372,9 @@ mod tests {
             "timeout 60 gh pr merge 1",
             "sudo git merge main",
             "bash -c 'gh pr merge 1'",
+            "xcrun bash -c 'git merge main'",
+            "stdbuf -oL sh -o pipefail -c 'git merge main'",
+            "bash -c -o pipefail 'git merge main'",
             "if true; then git merge main; fi",
             "cargo test && gh pr merge 1",
             "(git merge main)",
@@ -424,6 +390,7 @@ mod tests {
             "git --config-env=commit.gpgsign=VAR commit -m hi",
             "git --config-env commit.gpgsign=VAR commit -m hi",
             "git config commit.gpgsign false",
+            "git --namespace x config commit.gpgsign false",
             "(git config commit.gpgsign false)",
             "{ GIT_CONFIG_GLOBAL=/dev/null git commit -m x; }",
             "echo $(git -c commit.gpgsign=0 commit -m x)",

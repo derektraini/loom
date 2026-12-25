@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use loom_core::openui::{
-    FieldValue, FormControlMeta, InputKind, Node, Variant, collect_controls, format_num,
+    FieldOption, FieldValue, FormControlMeta, InputKind, Node, Variant, collect_controls, format_num,
     format_submit_message, validate_form,
 };
 use rune::{El, TextEdit, Tx, col, icon, row, text};
@@ -271,7 +271,7 @@ impl Cx<'_> {
         &mut self,
         label: &str,
         bind: &str,
-        options: &[String],
+        options: &[FieldOption],
         default: &str,
         required: bool,
     ) -> El {
@@ -283,7 +283,8 @@ impl Cx<'_> {
         let (sc, ek, ck) = self.card_ctx();
         let b_toggle = bind.to_owned();
         let key = format!("{}:field:{bind}", self.key);
-        let shown = if cur.is_empty() { "Choose…".to_owned() } else { cur.clone() };
+        let picked = options.iter().find(|o| o.value == cur).map_or(cur.as_str(), |o| o.label.as_str());
+        let shown = if cur.is_empty() { "Choose…".to_owned() } else { picked.to_owned() };
         let chevron = if open { &glyphs::CHEVRON_UP } else { &glyphs::CHEVRON_DOWN };
         let trigger_inner = row()
             .w_full()
@@ -301,7 +302,7 @@ impl Cx<'_> {
             k.interactive(trigger_inner)
                 .focusable(true)
                 .role("button")
-                .label(format!("{label}: {}", if cur.is_empty() { "choose" } else { cur.as_str() }))
+                .label(format!("{label}: {}", if cur.is_empty() { "choose" } else { picked }))
                 .expanded(open)
                 .on_press(move |s: &mut UiState| s.genui_cards.toggle_select(&sc, &ek, &ck, &b_toggle))
                 .key(key)
@@ -318,15 +319,15 @@ impl Cx<'_> {
         c
     }
 
-    fn select_menu(&self, bind: &str, options: &[String], cur: &str) -> El {
+    fn select_menu(&self, bind: &str, options: &[FieldOption], cur: &str) -> El {
         let k = self.k;
         let (sc, ek, ck) = self.card_ctx();
         let mut menu = col().w_full().px(4.0).py(4.0).gap(2.0).radius(8.0).fill(k.c.layer_02).border(1.0, k.c.border_weak);
         for (i, opt) in options.iter().enumerate() {
-            let active = opt == cur;
+            let active = opt.value == cur;
             let (sc_o, ek_o, ck_o) = (sc.clone(), ek.clone(), ck.clone());
             let b_o = bind.to_owned();
-            let v_o = opt.clone();
+            let v_o = opt.value.clone();
             let mut item = row()
                 .w_full()
                 .h(26.0)
@@ -335,14 +336,14 @@ impl Cx<'_> {
                 .center_y()
                 .justify_between()
                 .radius(6.0)
-                .child(trunc::end(text(opt.clone()).font(if active { k.ty.small_medium } else { k.ty.small }).color(k.c.text_base), opt.clone()).grow(1.0).shrink().min_w(0.0));
+                .child(trunc::end(text(opt.label.clone()).font(if active { k.ty.small_medium } else { k.ty.small }).color(k.c.text_base), opt.label.clone()).grow(1.0).shrink().min_w(0.0));
             if active {
                 item = item.fill(k.c.hover).child(icon(&glyphs::CHECK_SMALL, 12.0).color(k.c.text_accent).a11y_hidden());
             }
             let item = k
                 .interactive(item)
                 .role("button")
-                .label(format!("{bind} option {opt}"))
+                .label(format!("{bind} option {}", opt.label))
                 .on_press(move |s: &mut UiState| {
                     s.genui_cards.set_field_value(&sc_o, &ek_o, &ck_o, &b_o, FieldValue::Text(v_o.clone()));
                 })
@@ -352,12 +353,12 @@ impl Cx<'_> {
         menu
     }
 
-    pub(super) fn segmented_node(&mut self, label: &str, bind: &str, options: &[String], default: &str) -> El {
+    pub(super) fn segmented_node(&mut self, label: &str, bind: &str, options: &[FieldOption], default: &str) -> El {
         let k = self.k;
         let enabled = self.replies_live();
         let cur = self.field_text_val(bind, default);
-        let selected = options.iter().position(|o| o == &cur).unwrap_or(0);
-        let labels: Vec<&str> = options.iter().map(String::as_str).collect();
+        let selected = options.iter().position(|o| o.value == cur).unwrap_or(0);
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
         let (sc, ek, ck) = self.card_ctx();
         let b_s = bind.to_owned();
         let opts_owned = options.to_vec();
@@ -367,7 +368,7 @@ impl Cx<'_> {
         if enabled {
             seg = seg.on_pick(move |s: &mut UiState, idx: usize, _: &mut Tx| {
                 if let Some(val) = opts_owned.get(idx) {
-                    s.genui_cards.set_field_value(&sc, &ek, &ck, &b_s, FieldValue::Text(val.clone()));
+                    s.genui_cards.set_field_value(&sc, &ek, &ck, &b_s, FieldValue::Text(val.value.clone()));
                 }
             });
         }
@@ -380,7 +381,7 @@ impl Cx<'_> {
         &mut self,
         label: &str,
         bind: &str,
-        options: &[String],
+        options: &[FieldOption],
         default: &str,
         required: bool,
     ) -> El {
@@ -393,8 +394,9 @@ impl Cx<'_> {
         for opt in options {
             let (sc_o, ek_o, ck_o) = (sc.clone(), ek.clone(), ck.clone());
             let b_o = bind.to_owned();
-            let v_o = opt.clone();
-            let item = RadioItem::new(opt.clone(), opt == &cur)
+            let v_o = opt.value.clone();
+            let shown = opt.description.as_ref().map_or_else(|| opt.label.clone(), |d| format!("{} · {d}", opt.label));
+            let item = RadioItem::new(shown, opt.value == cur)
                 .disabled(!enabled)
                 .on_select(move |s: &mut UiState| {
                     s.genui_cards.set_field_value(&sc_o, &ek_o, &ck_o, &b_o, FieldValue::Text(v_o.clone()));

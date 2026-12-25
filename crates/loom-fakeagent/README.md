@@ -90,6 +90,7 @@ An unknown key never matches, so a typo cannot turn a rule into a catch-all. A r
 | `"hang": true` | It never answers (for timeout tests). It still obeys an interrupt. |
 | `"ignore_abort": true` | With `hang`. The turn hangs inside a tool call. It acknowledges an abort but never ends the turn. Only a signal ends the process. |
 | `"delay_ms": n` | It waits before any of the above. You can combine it with them. |
+| `"wait_for": "/path"` | It waits until the file exists before any of the above. An interrupt ends the wait. |
 | `"usage": {...}` | Overrides `result.usage` fields. It also accepts `total_cost_usd` and `context_window`. |
 
 ### `"script": [ ...steps ]` (usually thread rules)
@@ -117,6 +118,7 @@ A `tool` step works like this:
 - A gated tool goes through Loom's tool gate as `loom-worker.mjs` does it: an `extension_ui_request` with the `__loom_tool_gate__:` sentinel, then approved or denied status. An allow returns `result`. A deny returns an error result, and the script continues. An ungated tool gets the approved status at once.
 - For `AskUserQuestion`, `ask_permission` opens an `extension_ui_request` input dialog, and the answers become the tool result.
 - `"run_ms": n` keeps the tool running that long before its result. An interrupt ends the wait.
+- `"run_until": "/path"` keeps the tool running until the file exists. An interrupt ends the wait.
 - `"via_extension": true` runs the real `loom-worker.mjs` (from `--extension`) under `node`.
   A small harness calls its `tool_call` hook and bridges `ctx.ui.input` and `ctx.ui.setStatus`
   to the RPC stream. Its env (for example
@@ -153,7 +155,7 @@ It rewrites the log as input arrives, so a test can read it while the process ru
 
 `env` holds only the variables that start with `LOOM_`. `turns[].rule` is the index of the matched rule. `null` means the default behaviour. Some runs add `steered`, `followed_up`, `dropped`, `model_changes`, `thinking_changes`, `ui_dialogs`, and `tool_blocked`.
 
-`fixtures/scenarios/basic.json` uses every whole-turn outcome except `ignore_abort`, and every step kind except `run_ms`, `no_reset`, `extension_ui_dialog`, and `via_extension`. The `loom-engine` and `loomctl` tests (`tests/fake_pi.rs`, `tests/cli.rs`) run against it.
+`fixtures/scenarios/basic.json` uses every whole-turn outcome except `ignore_abort`, and every step kind except `run_ms`, `run_until`, `no_reset`, `extension_ui_dialog`, and `via_extension`. The `loom-engine` and `loomctl` tests (`tests/fake_pi.rs`, `tests/cli.rs`) run against it.
 
 ## Testing
 

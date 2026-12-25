@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use loom_app::state::{Screen, SettingsTab};
+use loom_core::hub::{Command, ProjectEdit};
 use loom_core::model::{INSTRUCTIONS_LIMIT, StateKind};
 use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
@@ -292,7 +293,7 @@ fn viewer_drawer_loads_unopened_thread_transcript_and_routes_better_to_target() 
 
     // Safeguards #9 & #11: /better in the drawer is refused with a visible explanation and never touches open_thread.
     click(&mut rt, "viewer-chat-input");
-    type_text(&mut rt, "/better tighten header contrast");
+    type_keys(&mut rt, "/better tighten header contrast");
     assert!(has(&rt, "viewer-chat-better-hint"), "/better must show visible explanation in drawer");
     enter(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -356,13 +357,17 @@ fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw()
     pump_until(&mut rt, 5.0, "chat drawer open", |rt| has(rt, "viewer-target-coordinator"));
     click(&mut rt, "viewer-target-coordinator");
     click(&mut rt, "viewer-chat-input");
-    type_text(&mut rt, "/btw what changed?");
+    type_keys(&mut rt, "/btw what changed?");
     assert!(has(&rt, "viewer-chat-better-hint"));
     enter(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.view().unwrap().btw.is_none() && rt.state.draft.text == "/btw what changed?");
 
     // Safeguard #15: sending from the drawer renders an optimistic pending (Local) bubble on the next frame.
+    // A busy coordinator queues the message instead, so wait until it has read both threads' reports.
+    pump_until(&mut rt, 20.0, "the coordinator is idle", |rt| {
+        !rt.state.view().unwrap().busy && ["t-0001", "t-0002"].iter().all(|t| rt.state.thread(t).is_some_and(|t| !t.last_report.is_empty()))
+    });
     rt.update(|s, _| s.draft = rune::TextEdit::new("Tighten card border"));
     click(&mut rt, "viewer-chat-send");
     rt.frame(1.0 / 60.0);
@@ -521,6 +526,13 @@ fn instructions_past_the_limit_cannot_be_saved() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/instructions.md")).unwrap(), "Use pnpm.", "the over-limit text was not saved");
+    // Leaving and coming back keeps the refused text, to be shortened.
+    rt.update(|s, _| {
+        s.leave_settings();
+        s.load_settings_drafts();
+        s.screen = Screen::Settings;
+    });
+    pump_until(&mut rt, 5.0, "still over the limit", |rt| has(rt, "settings-instructions-over"));
     // Escape in the field restores the saved text (and stays on the page).
     click(&mut rt, "settings-instructions-input");
     rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
@@ -1312,7 +1324,8 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
     let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "start");
-    pump_until(&mut rt, 15.0, "thread exists", |rt| rt.state.thread("t-0001").is_some());
+    // The turn must end first: the header moves its buttons then, and a click could miss them.
+    pump_until(&mut rt, 15.0, "thread finished", |rt| rt.state.thread("t-0001").is_some_and(|t| !t.last_report.is_empty() && !matches!(t.state.kind(), StateKind::Queued | StateKind::Working)));
     click(&mut rt, "thread-card:t-0001");
     pump_until(&mut rt, 5.0, "thread details trigger", |rt| has(rt, "thread-details"));
     click(&mut rt, "thread-menu");
@@ -1326,6 +1339,54 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
 
     click(&mut rt, "thread-details-quiet-toggle");
     pump_until(&mut rt, 5.0, "quiet disabled", |rt| rt.state.thread("t-0001").is_some_and(|t| !t.quiet) && text_under(rt, "thread-details-quiet").contains("Off"));
+}
+
+#[test]
+fn a_settings_visit_never_undoes_a_change_made_elsewhere() {
+    let f = Fake::new("settings-stale-drafts", json!([]));
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    let elsewhere = |rt: &mut rune::Runtime<loom_app::state::UiState>, goal: &str, setup: &str| {
+        let mut repos = rt.state.project().unwrap().repos.clone();
+        repos[0].setup_cmd = setup.into();
+        for edit in [ProjectEdit::Goal(goal.into()), ProjectEdit::Repos(repos)] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: edit.clone() }));
+        }
+        pump_until(rt, 5.0, "the change arrived", |rt| rt.state.project().is_some_and(|p| p.goal == goal && p.repos[0].setup_cmd == setup));
+    };
+    let open = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        rt.update(|s, _| {
+            s.load_settings_drafts();
+            s.screen = Screen::Settings;
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let saved = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        // A later edit that lands proves that nothing sent on leaving is still on its way.
+        for name in ["Later", "Demo"] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Name(name.into()) }));
+            pump_until(rt, 5.0, "the hub caught up", |rt| rt.state.project().is_some_and(|p| p.name == name));
+        }
+        let p = rt.state.project().unwrap();
+        (p.goal.clone(), p.repos[0].setup_cmd.clone())
+    };
+
+    // Changed between two visits.
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    elsewhere(&mut rt, "Ship it", "npm ci");
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    assert_eq!(saved(&mut rt), ("Ship it".into(), "npm ci".into()));
+
+    // Changed during a visit: clean fields follow, and the user's own edit still wins.
+    open(&mut rt);
+    rt.update(|s, _| s.goal_edit = rune::TextEdit::new("Mine"));
+    elsewhere(&mut rt, "Theirs", "make deps");
+    rt.update(|s, _| s.leave_settings());
+    pump_until(&mut rt, 5.0, "the user's edit saved", |rt| rt.state.project().is_some_and(|p| p.goal == "Mine"));
+    assert_eq!(saved(&mut rt), ("Mine".into(), "make deps".into()));
+    loom_app::bridge::shutdown(&mut rt.state);
 }
 
 #[test]
@@ -1472,7 +1533,7 @@ const PHASE2_FORM_REPLY: &str = r#"Configure the release.
 ```openui
 root = Card([Form([
   Input("Service", bind: $service, required: true, pattern: "^[a-z0-9-]+$"),
-  Select("Environment", ["staging", "production"], bind: $env, value: "staging"),
+  Select("Environment", [{label: "Staging", value: "staging"}, {label: "Live", value: "production"}], bind: $env, value: "staging"),
   Stepper("Replicas", bind: $replicas, min: 1, max: 5, value: 1),
   Toggle("Dry run", bind: $dry_run, value: false),
   Submit("Deploy", message: "Deploy $service to $env x$replicas dry=$dry_run", variant: "contrast")
@@ -1503,6 +1564,7 @@ fn assert_phase2_form_validation_and_submit(rt: &mut rune::Runtime<loom_app::sta
     click(rt, "entry:2:openui:0:field:env");
     pump_until(rt, 5.0, "select options", |rt| has(rt, "entry:2:openui:0:field:env:opt:1"));
     click(rt, "entry:2:openui:0:field:env:opt:1");
+    pump_until(rt, 5.0, "the option's label shown", |rt| text_under(rt, "entry:2:openui:0:field:env").contains("Live"));
     click(rt, "entry:2:openui:0:field:replicas:inc");
     click(rt, "entry:2:openui:0:field:dry_run");
     reveal(rt, "entry:2:openui:0:btn:0");
@@ -1513,7 +1575,8 @@ fn assert_phase2_form_validation_and_submit(rt: &mut rune::Runtime<loom_app::sta
     assert!(text_under(rt, "entry:2:openui:0:answered").contains("Sent · Deploy"));
     assert!(text_under(rt, "entry:2:openui:0:unlock").contains("Change"));
     pump_until(rt, 5.0, "user message recorded", |rt| rt.state.view().is_some_and(|v| v.conv.len() >= 3));
-    let sent = rt.state.view().and_then(|v| v.conv.last()).map(|e| e.text().to_owned());
+    // The reply can land in the same frame, so look for the last user message, not the last entry.
+    let sent = rt.state.view().and_then(|v| v.conv.iter().rfind(|e| matches!(e.body, loom_core::model::ConvBody::User { .. }))).map(|e| e.text().to_owned());
     assert_eq!(sent.as_deref(), Some("Deploy api-v2 to production x2 dry=yes"));
     pump_until(rt, 10.0, "form reply landed", |rt| rt.state.view().is_some_and(|v| v.conv.iter().any(|e| e.text().contains("Deploying api-v2."))));
 }

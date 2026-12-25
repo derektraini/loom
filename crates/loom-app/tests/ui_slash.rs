@@ -475,13 +475,18 @@ fn coordinator_prose_thread_links_render_live_state_chips_and_tooltips() {
     };
     let h1 = drawn_help(&rt, "loom-thread:t-0001").expect("t-0001 link has drawn tooltip");
     assert!(h1.starts_with("Open · Build UI · ") && h1.ends_with(" · t-0001"), "{h1}");
-    rt.update(|s, _| {
-        if let Some(t) = s.view_mut().and_then(|v| v.threads.iter_mut().find(|t| t.id == "t-0001")) {
-            t.state = loom_core::model::ThreadState::from(loom_core::model::StateKind::WaitingOnYou);
+    // The hub puts its own state back with each update to this thread, so set it again until it draws.
+    pump_until(&mut rt, 5.0, "the tooltip follows the state", |rt| {
+        if drawn_help(rt, "loom-thread:t-0001").as_deref() == Some("Open · Build UI · Waiting on you · t-0001") {
+            return true;
         }
+        rt.update(|s, _| {
+            if let Some(t) = s.view_mut().and_then(|v| v.threads.iter_mut().find(|t| t.id == "t-0001")) {
+                t.state = loom_core::model::ThreadState::from(loom_core::model::StateKind::WaitingOnYou);
+            }
+        });
+        false
     });
-    rt.frame(1.0 / 60.0);
-    assert_eq!(drawn_help(&rt, "loom-thread:t-0001").as_deref(), Some("Open · Build UI · Waiting on you · t-0001"));
     // The link's drawn rect sits on a single line (height <= one line height).
     let link_rect = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("loom-thread:t-0001")).unwrap().rect;
     assert!(link_rect[3] <= 26.0, "thread link stays on one line: {link_rect:?}");
