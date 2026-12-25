@@ -54,6 +54,46 @@ fn a_frame_does_not_get_slower_as_history_grows() {
     assert!(huge < small * 12.0 + 6.0, "a 3000-entry history is not windowed: {small:.2} ms -> {huge:.2} ms");
 }
 
+#[test]
+#[ignore = "many-thread frame benchmark, run on demand with --profile bench-ui"]
+fn bench_frame_with_many_threads() {
+    for threads in [100usize, 200, 500, 1000, 2000] {
+        let init = move || {
+            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
+            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").expect("conversation scene").1)(&mut s);
+            let v = s.view_mut().expect("current project view");
+            let base = v.threads.clone();
+            for i in 0..threads {
+                let mut t = base[i % base.len()].clone();
+                t.id = format!("t-{:05}", 5000 + i);
+                t.title = format!("Thread {i}");
+                t.after.clear();
+                t.waits.clear();
+                // Most threads in an old project are done.
+                if i % 10 != 0 {
+                    t.state = loom_core::model::ThreadState::from(loom_core::model::StateKind::Resolved);
+                }
+                v.threads.push(t);
+            }
+            s
+        };
+        let mut rt = App::new(loom_app::spec()).init(init).headless_runtime(loom_app::SIZE, Env::new(false, 2.0));
+        for i in 0..30 {
+            rt.frame(if i == 0 { 0.0 } else { 1.0 / 60.0 });
+        }
+        let mut ms: Vec<f64> = (0..30)
+            .map(|i| {
+                let t0 = Instant::now();
+                rt.update(move |s, _| s.view_mut().unwrap().stream = format!("streaming {i}"));
+                rt.frame(1.0 / 60.0);
+                t0.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        println!("MANY_THREADS threads={threads} median={:.2} min={:.2}", ms[ms.len() / 2], ms[0]);
+    }
+}
+
 #[cfg(test)]
 fn large_tool_run_state() -> UiState {
     use loom_core::model::{Item, ToolCall, ToolStatus, TranscriptItem};
