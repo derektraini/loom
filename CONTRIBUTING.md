@@ -265,6 +265,9 @@ take the brief exclusive `loom-gate-solo.lock` in the same folder. Set `LOOM_GAT
 serialize gates, or set `LOOM_GATE_LOCK` to another path/directory, or to `off` to skip both
 the slot and solo locks.
 
+A full pass on a clean tree also counts for every other checkout of the same tree and compiler on
+this Mac (`loom-gate-pass/` in the same folder). `gate --no-cache` runs everything again.
+
 A test listed in `scripts/flaky.json` that fails is run again once, alone. If it then passes,
 its check reports `FLAKY` (counted as `flaky=` and listed in `flaky_ids=`), not `PASS`, and the
 gate still passes. An unlisted test never receives a second run. Add a test to the list only with

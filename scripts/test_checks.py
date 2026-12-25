@@ -2041,6 +2041,83 @@ class GateFastFailAndCacheTest(unittest.TestCase):
         finally:
             agent_cli.OK = prev_ok
 
+    def test_a_milestone_gate_never_records_a_full_pass(self):
+        for milestone, recorded in (("m0", False), ("all", True)):
+            ns = argparse.Namespace(jobs=None, base=None, rebase=False, only=None, failed=False, scenes_only=False,
+                                    changed=False, milestone=milestone, timeout=60, no_cache=True, json=True)
+            emitted, prev_ok = [], agent_cli.OK
+            agent_cli.OK = True
+            try:
+                with mock.patch.object(agent_cli, "resolve_env", return_value=({}, {"ok": True})), \
+                     mock.patch.object(agent_cli, "run_static_checks", return_value=[]), \
+                     mock.patch.object(agent_cli, "_load_verify_module"), \
+                     mock.patch.object(agent_cli, "ensure_gate_slot"), \
+                     mock.patch.object(agent_cli, "_tla_trigger_files", return_value=[]), \
+                     mock.patch.object(agent_cli, "_gate_tla_candidates", return_value=[]), \
+                     mock.patch.object(agent_cli, "_tree_dirty", return_value=False), \
+                     mock.patch.object(agent_cli, "_shared_pass_path", return_value=Path("tree.json")), \
+                     mock.patch.object(agent_cli, "sh", return_value=(0, "PASS M0.build ok", "")), \
+                     mock.patch.object(agent_cli, "_record_pass", return_value=None) as own, \
+                     mock.patch.object(agent_cli, "_record_shared_pass") as shared, \
+                     mock.patch.object(agent_cli, "emit", side_effect=lambda a, data: emitted.append(data)):
+                    agent_cli._cmd_gate(ns)
+            finally:
+                agent_cli.OK = prev_ok
+            self.assertIs(emitted[0]["ok"], True, emitted)
+            self.assertEqual(own.called, recorded, milestone)
+            self.assertEqual(shared.call_args.args[1], Path("tree.json") if recorded else None, milestone)
+
+    def test_full_pass_is_shared_between_checkouts_of_the_same_tree(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(cwd, *args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                               cwd=cwd, check=True, capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+            one, two, locks = Path(td, "one"), Path(td, "two"), Path(td, "locks")
+            one.mkdir()
+            locks.mkdir()
+            git(one, "init", "-q")
+            (one / "a.txt").write_text("a\n")
+            git(one, "add", "-A")
+            git(one, "commit", "-qm", "a")
+            git(td, "clone", "-q", str(one), str(two))
+            # The same files under another commit id, as after a squash merge.
+            git(two, "commit", "-q", "--amend", "-m", "squashed")
+            rustc = ["rustc 1.0"]
+            real_sh = agent_cli.sh
+
+            def fake_sh(args, cwd=None, **kw):
+                if args[0] == "rustc":
+                    return 0, rustc[0], ""
+                return real_sh(args, cwd=cwd or agent_cli.ROOT, **kw)
+
+            def hit(root):
+                with mock.patch.object(agent_cli, "ROOT", root):
+                    return agent_cli._shared_pass_hit({})
+
+            with mock.patch.object(agent_cli, "gate_lock_dir", return_value=locks), \
+                 mock.patch.object(agent_cli, "sh", side_effect=fake_sh), \
+                 mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LOOM_GATE_NO_CACHE", None)
+                self.assertIsNone(hit(two))
+                with mock.patch.object(agent_cli, "ROOT", one):
+                    started = agent_cli._shared_pass_path({})
+                    agent_cli._record_shared_pass({}, None)
+                    agent_cli._record_shared_pass({}, locks / "another-tree.json")
+                    self.assertIsNone(hit(two), "a tree that moved during the gate must not record")
+                    agent_cli._record_shared_pass({}, started)
+                self.assertEqual(hit(two)["checkout"], "one")
+                rustc[0] = "rustc 2.0"
+                self.assertIsNone(hit(two), "another compiler must run the gate again")
+                rustc[0] = "rustc 1.0"
+                with mock.patch.dict(os.environ, {"LOOM_GATE_NO_CACHE": "1"}):
+                    self.assertIsNone(hit(two))
+                (two / "a.txt").write_text("changed\n")
+                self.assertIsNone(hit(two), "an uncommitted change must run the gate")
+                with mock.patch.object(agent_cli, "ROOT", two):
+                    agent_cli._record_shared_pass({}, agent_cli._shared_pass_path({}))
+                git(two, "commit", "-qam", "b")
+                self.assertIsNone(hit(two), "a dirty checkout must not record a pass")
+
     def test_gate_cache_misses_when_base_moved(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
