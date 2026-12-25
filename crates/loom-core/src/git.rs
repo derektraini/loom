@@ -1085,7 +1085,7 @@ fn diff_untracked_at_once(worktree: &Path, files: &[Untracked<'_>], oid_len: usi
     let index = crate::checkpoint::TempIndex::new();
     let run = |args: &[&str], input: &str| -> Result<String> {
         use std::io::Write;
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(worktree)
             // A split index would leave its shared half in the repository.
