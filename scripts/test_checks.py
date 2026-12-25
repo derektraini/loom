@@ -2162,6 +2162,22 @@ class ReleaseChecksTests(unittest.TestCase):
             "docs/install.md": "Install `v0.12.0`\n",
             "crates/loom-app/src/view/whats_new.rs": 'pub const RELEASES: &[Release] = &[Release { key: "0.12", badge: "v0.12", highlights: &[] }];\n',
         })
+class ReleaseNotesDigestTests(unittest.TestCase):
+    def test_every_placeholder_and_stale_digest_is_replaced(self):
+        script = (ROOT / "scripts/release.sh").read_text()
+        code = script.split("SHA256=\"$sha256\" DRY_RUN=\"$dry_run\" python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        new, dmg = "a" * 64, "Loom-1.2.3.dmg"
+        for old in ["<paste-64-char-sha256>", "SHA256_PLACEHOLDER", "b" * 64]:
+            for line in ["{0}  {1}", "- `{0}  {1}`", "{1} {0}", "`{1}  {0}`."]:
+                with tempfile.TemporaryDirectory() as td:
+                    notes = Path(td) / "notes.md"
+                    notes.write_text("Notes\n" + line.format(old, dmg) + "\n")
+                    env = dict(os.environ, NOTES_FILE=str(notes), DMG_NAME=dmg, SHA256=new, DRY_RUN="0")
+                    p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertEqual(notes.read_text(), "Notes\n" + line.format(new, dmg) + "\n")
+
+
         with td:
             res = release_checks.check_docs(root, version="0.13.0", run_docs_cli=False)
             kinds = {f["kind"] for f in res["findings"]}
