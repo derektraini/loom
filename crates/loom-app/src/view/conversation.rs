@@ -215,9 +215,9 @@ fn render_conv_row(s: &UiState, k: &Kit, slug: &str, p_status: ProjectStatus, bu
 }
 
 fn coord_pending_model_banner(k: &Kit, slug: &str, running: &loom_core::model::AgentChoice, configured: &loom_core::model::AgentChoice) -> El {
-    let run_m = loom_engine::model_display(&running.provider, &running.model);
+    let run_m = loom_engine::model_display(&running.model);
     let run_e = super::model_deck::effort_short(&running.effort);
-    let next_m = loom_engine::model_display(&configured.provider, &configured.model);
+    let next_m = loom_engine::model_display(&configured.model);
     let next_e = super::model_deck::effort_short(&configured.effort);
     let words = format!("Current Coordinator turn is still running on {run_m} ({run_e}). Next turns use {next_m} ({next_e}).");
     let (sl_r, ch_r) = (slug.to_owned(), running.clone());

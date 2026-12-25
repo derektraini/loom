@@ -834,17 +834,16 @@ mod tests {
         mem.ensure().expect("ensure mem");
         mem.write_hub("coordinator-and-ui.md", "# Coordinator & UI Architecture\n\nUnified centre page and braided Strand tracks.", 1_000)
             .expect("write hub");
-        mem.remember_with_meta_and_tier(
+        mem.remember_with_meta(
             "pitfalls.md",
             "Rune dark SegmentedControl quirk",
             "theme::segmented_kit short-circuits dark mode.",
             MemoryKind::Pitfall,
             SectionMeta { hook: Some("dark segmented control inversion"), ..Default::default() },
-            None,
             1_001,
         )
         .expect("write pitfall");
-        mem.remember_with_meta_and_tier(
+        mem.remember_with_meta(
             "decisions.md",
             "Zero-Rex Sign-at-Land",
             "Host signs commit-tree -S on Land.",
@@ -855,7 +854,6 @@ mod tests {
                 source: Some("t-0313"),
                 ..Default::default()
             },
-            None,
             1_002,
         )
         .expect("write decision");

@@ -1564,6 +1564,12 @@ impl ThreadMeta {
     pub fn branch(&self) -> Option<&str> {
         if let Workspace::Worktree { branch, .. } = &self.workspace { Some(branch) } else { None }
     }
+    /// Record fresh git facts; a thread resolved after landing or a merged PR stays landed.
+    pub fn set_git_facts(&mut self, facts: GitFacts) {
+        let landed = self.state.kind() == StateKind::Resolved
+            && (self.git.landed || self.pr.as_ref().is_some_and(|p| p.state == crate::pr::PrState::Merged));
+        self.git = GitFacts { landed: facts.landed || landed, ..facts };
+    }
     /// The commit a worktree's branch forked from, once the worktree is prepared.
     pub fn base_oid(&self) -> Option<&str> {
         if let Workspace::Worktree { base_oid, .. } = &self.workspace { base_oid.as_deref() } else { None }

@@ -20,6 +20,7 @@ struct ChildRow {
 
 /// Off-actor output of [`Hub::load_review`]: git facts, diff, merge blocker, merge command,
 /// modified existing test summaries, and per-turn verification evidence.
+#[derive(Default)]
 pub(crate) struct ReviewData {
     pub facts: GitFacts,
     pub new_base: Option<String>,
@@ -122,7 +123,7 @@ impl ReviewWorker {
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         if q.closed {
             if self.join.is_none() {
-                let data = ReviewData { facts: GitFacts::default(), new_base: None, diff: String::new(), blocker: Some("Review worker thread failed to start.".into()), merge_cmd: String::new(), modified_tests: Vec::new(), verification: crate::artifacts::VerificationBundle::default() };
+                let data = ReviewData { blocker: Some("Review worker thread failed to start.".into()), ..Default::default() };
                 let _ = self.hub_tx.send(HubMsg::ReviewLoaded { slug: job.slug, tid: job.tid, seq: job.seq, orig_base_oid: job.orig_base_oid, data });
             }
             return;
@@ -805,8 +806,12 @@ impl Hub {
         for slug in slugs {
             self.halt_project(&slug);
         }
-        self.shutdown_review_worker();
-        self.shutdown_search_worker();
+        if let Some(worker) = self.review_worker.take() {
+            worker.shutdown();
+        }
+        if let Some(worker) = self.search_worker.take() {
+            worker.shutdown();
+        }
         self.shutdown_checkpoint_worker();
         if let Some(pm) = self.power_monitor.take() {
             pm.shutdown();
@@ -815,18 +820,6 @@ impl Hub {
             let _ = handle.join();
         }
         self.update_keep_awake();
-    }
-
-    fn shutdown_review_worker(&mut self) {
-        if let Some(worker) = self.review_worker.take() {
-            worker.shutdown();
-        }
-    }
-
-    fn shutdown_search_worker(&mut self) {
-        if let Some(worker) = self.search_worker.take() {
-            worker.shutdown();
-        }
     }
 
     pub(crate) fn search_messages(&mut self, slug: &str, ui_seq: u64, query: String) {
@@ -878,7 +871,6 @@ impl Hub {
         });
     }
 
-    /// Stop the coordinator turn and close every worker process of a project, synchronously.
     fn halt_live_worker(&mut self, slug: &str, tid: &str, mut live: Live, joins: &mut Vec<std::thread::JoinHandle<()>>) {
         let pgid = live.pgid;
         let had_session = live.session.is_some();
@@ -919,6 +911,7 @@ impl Hub {
         }
     }
 
+    /// Stop the coordinator turn and close every worker process of a project, synchronously.
     fn halt_project(&mut self, slug: &str) {
         self.cancel_handoffs(slug);
         self.cancel_advisors(slug);
@@ -1144,15 +1137,7 @@ impl Hub {
             if let Some(worker) = &self.review_worker {
                 worker.cancel_thread(slug, tid, seq);
             }
-            let data = ReviewData {
-                facts: GitFacts::default(),
-                new_base: None,
-                diff: String::new(),
-                blocker: Some("This thread has no branch to review.".to_owned()),
-                merge_cmd: String::new(),
-                modified_tests: Vec::new(),
-                verification: crate::artifacts::VerificationBundle::default(),
-            };
+            let data = ReviewData { blocker: Some("This thread has no branch to review.".to_owned()), ..Default::default() };
             self.on_review_loaded(slug, tid, seq, orig_base_oid, data);
             return;
         }
@@ -1259,17 +1244,6 @@ impl Hub {
         self.merges_in_flight.remove(&(slug.to_owned(), tid.to_owned()));
     }
 
-    /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.
-    ///
-    /// - `MergeTarget::GitHubPr`: merges an open pull request on GitHub (`merge_pr`), or checks
-    ///   GitHub first (`check_and_merge`) so an already-merged PR reconciles cleanly and a missing
-    ///   PR refuses without silently falling back to a local merge.
-    /// - `MergeTarget::LocalOnly`: explicitly merges locally into the base branch (`git::merge`).
-    ///
-    /// Every merge goes through here: unsettled safeguards at the thread's head refuse it, named,
-    /// with no bypass. Allowed while a project is paused (merging spawns no worker and spends no
-    /// tokens), provided the thread is not working, preparing, queued, or holding pending outbox
-    /// messages.
     fn validate_merge_target(&mut self, slug: &str, tid: &str) -> Option<(ThreadMeta, Repo, String, String)> {
         let t = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned()?;
         if self.is_landing(slug, tid) {
@@ -1318,6 +1292,17 @@ impl Hub {
         Some((t, repo, branch, base))
     }
 
+    /// The user pressed Merge. Runs off the hub thread; never pushes, never forces.
+    ///
+    /// - `MergeTarget::GitHubPr`: merges an open pull request on GitHub (`merge_pr`), or checks
+    ///   GitHub first (`check_and_merge`) so an already-merged PR reconciles cleanly and a missing
+    ///   PR refuses without silently falling back to a local merge.
+    /// - `MergeTarget::LocalOnly`: explicitly merges locally into the base branch (`git::merge`).
+    ///
+    /// Every merge goes through here: unsettled safeguards at the thread's head refuse it, named,
+    /// with no bypass. Allowed while a project is paused (merging spawns no worker and spends no
+    /// tokens), provided the thread is not working, preparing, queued, or holding pending outbox
+    /// messages.
     pub(crate) fn merge(&mut self, slug: &str, tid: &str, target: super::MergeTarget) {
         self.proceed_merge(slug, tid, target, super::LandRebaseState::Check);
     }
@@ -1449,7 +1434,7 @@ impl Hub {
                         if before.default_threads.provider != self.cfg.default_threads.provider {
                             self.emit_usage(&slug);
                         }
-                        self.on_default_model_changed_for_routing(&slug);
+                        self.harvest_routing(&slug, crate::routing::HarvestTrigger::ModelChanged);
                     }
                 }
                 if before.project_defaults() != self.cfg.project_defaults() {
@@ -1533,14 +1518,7 @@ fn append_curate_git_and_candidates(
     if !deduped.is_empty() {
         prompt.push_str("\n<memory_candidates>\nPending memory candidates from recent threads (deduplicated; accept worthwhile ones in \"remember\", ignore noise or duplicates):\n");
         for c in deduped {
-            let mut extra = String::new();
-            if !c.paths.is_empty() {
-                extra.push_str(&format!(" [paths: {}]", c.paths.join(", ")));
-            }
-            if !c.rejected_alternatives.is_empty() {
-                extra.push_str(&format!(" (rejected: {})", c.rejected_alternatives.join("; ")));
-            }
-            prompt.push_str(&format!("- from {} [{}] {}: {}{}\n", c.thread, c.kind.as_str(), c.title, clip(&c.content, 400), extra));
+            prompt.push_str(&super::coord::candidate_line(c));
         }
         prompt.push_str("</memory_candidates>\n");
     }
@@ -1607,7 +1585,6 @@ fn build_curate_prompt(
 struct CuratedApplyOutcome {
     ops_requested: usize,
     ops_applied: usize,
-    patched: usize,
     files_touched: Vec<String>,
     errors: Vec<String>,
     write_failed: bool,
@@ -1650,7 +1627,7 @@ fn apply_curated_answer(
     now: i64,
     batch: &mut crate::memory::HistoryBatch,
 ) -> CuratedApplyOutcome {
-    let mut out = CuratedApplyOutcome { ops_requested: 0, ops_applied: 0, patched: 0, files_touched: Vec::new(), errors: Vec::new(), write_failed: false };
+    let mut out = CuratedApplyOutcome { ops_requested: 0, ops_applied: 0, files_touched: Vec::new(), errors: Vec::new(), write_failed: false };
     if let Some(files) = answer.get("files").and_then(serde_json::Value::as_array) {
         apply_curated_hub_files(mem, files, now, batch, &mut out);
     }
@@ -1674,18 +1651,6 @@ fn apply_curated_answer(
             }
         }
         out.errors.extend(report.errors);
-    }
-    if let Some(raw_patches) = answer.get("patches").and_then(serde_json::Value::as_array) {
-        let patches: Vec<crate::memory::MemoryPatch> = raw_patches.iter().take(120).filter_map(|v| serde_json::from_value::<crate::memory::MemoryPatch>(v.clone()).ok()).collect();
-        if !patches.is_empty() {
-            match mem.apply_patches_in_batch(&patches, now, batch) {
-                Ok(n) => out.patched = n,
-                Err(e) => {
-                    out.write_failed = true;
-                    out.errors.push(format!("apply_patches: {e}"));
-                }
-            }
-        }
     }
     out
 }
@@ -1729,6 +1694,7 @@ fn apply_curated_remembers(
             evidence: evidence.as_deref(),
             confidence,
             verified: verified.as_deref(),
+            tier: None,
         };
         match mem.remember_with_meta_in_batch(&file, title, content, kind, meta, now, batch) {
             Ok(()) => {
@@ -1854,17 +1820,16 @@ impl Hub {
     }
 
     fn report_curated_result(&mut self, slug: &str, out: &CuratedApplyOutcome, entries_saved: usize, summary: Option<String>) {
-        let total_applied = out.ops_applied + entries_saved + out.patched;
+        let total_applied = out.ops_applied + entries_saved;
         if total_applied > 0 {
             self.emit_memory(slug);
             let f_count = out.files_touched.len();
             let file_word = if f_count == 1 { "file" } else { "files" };
             let skipped = if out.errors.is_empty() { String::new() } else { format!(" ({} skipped)", out.errors.len()) };
-            let toast_msg = match (out.ops_applied, entries_saved, out.patched) {
-                (0, 0, n) => format!("Memory paths backfilled ({n} entr{}){skipped}. Undo it in Project Settings › General › Memory.", if n == 1 { "y" } else { "ies" }),
-                (o, 0, 0) => format!("Memory was tidied ({o} {} across {f_count} {file_word}){skipped}. Undo it in Project Settings › General › Memory.", if o == 1 { "change" } else { "changes" }),
-                (0, e, 0) => format!("Memory consolidated ({e} {}){skipped}. Undo it in Project Settings › General › Memory.", if e == 1 { "entry" } else { "entries" }),
-                (o, e, n) => format!("Memory updated ({} {}){skipped}. Undo it in Project Settings › General › Memory.", o + e + n, if o + e + n == 1 { "change" } else { "changes" }),
+            let toast_msg = match (out.ops_applied, entries_saved) {
+                (o, 0) => format!("Memory was tidied ({o} {} across {f_count} {file_word}){skipped}. Undo it in Project Settings › General › Memory.", if o == 1 { "change" } else { "changes" }),
+                (0, e) => format!("Memory consolidated ({e} {}){skipped}. Undo it in Project Settings › General › Memory.", if e == 1 { "entry" } else { "entries" }),
+                (o, e) => format!("Memory updated ({} changes){skipped}. Undo it in Project Settings › General › Memory.", o + e),
             };
             let note_msg = match summary {
                 Some(ref s) => format!("{toast_msg} {s}"),
@@ -1896,7 +1861,7 @@ impl Hub {
     ) {
         let now = self.now();
         let mem = self.memory(slug);
-        let total_applied = out.ops_applied + entries_saved + out.patched;
+        let total_applied = out.ops_applied + entries_saved;
         let status = match (total_applied > 0, out.errors.is_empty()) {
             (true, true) => "ok",
             (true, false) => "partial",
@@ -1964,7 +1929,7 @@ impl Hub {
         let answer = end.structured.clone().or_else(|| crate::coordinator::envelope::json_from_text(&end.final_text));
         let summary = answer.as_ref().and_then(|v| v["summary"].as_str()).map(|s| clip(s.trim(), 200)).filter(|s| !s.is_empty());
         let has_any = answer.as_ref().is_some_and(|a| {
-            ["ops", "remember", "patches", "files"].iter().any(|k| a.get(*k).and_then(serde_json::Value::as_array).is_some())
+            ["ops", "remember", "files"].iter().any(|k| a.get(*k).and_then(serde_json::Value::as_array).is_some())
         });
         let Some(answer) = answer.filter(|_| has_any) else {
             let err = "invalid curator response: missing ops array".to_owned();
@@ -1999,23 +1964,6 @@ pub(crate) enum TranscriptScan {
     Full { items: Vec<TranscriptItem>, maybe_handoff: bool, folded: bool },
 }
 
-fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else { return true };
-    let Some(limit) = haystack.len().checked_sub(needle.len()).map(|l| l + 1) else { return false };
-    let mut i = 0;
-    while i < limit {
-        let Some(off) = haystack[i..limit].iter().position(|&b| b == first) else {
-            return false;
-        };
-        let at = i + off;
-        if haystack[at + 1..at + needle.len()] == *rest {
-            return true;
-        }
-        i = at + 1;
-    }
-    false
-}
-
 /// Zero-allocation probe for `kind` and `status` on candidate transcript lines so huge tool
 /// output lines containing words like "queued" never allocate a `serde_json::Value` tree.
 #[derive(serde::Deserialize)]
@@ -2039,11 +1987,8 @@ static WAITING_RECOVERY_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = s
 static HANDOFF_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = std::sync::LazyLock::new(|| {
     regex::bytes::Regex::new(r#"\\u|"preparing""#).ok()
 });
+static RUNNING_TURN_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> = std::sync::LazyLock::new(|| regex::bytes::Regex::new(r"\\u|running").ok());
 
-/// Inspect one thread's `transcript.jsonl` once for startup crash recovery, reusing `buf`
-/// across threads on a worker to avoid per-file `fstat` and large-buffer page-fault churn.
-/// Quiet threads only need preparing handoffs and queued user messages; a single SIMD pass over
-/// the raw bytes jumps straight to matching lines without splitting or parsing the rest.
 /// Read a whole file into a pre-allocated reusable buffer without `fstat()` or per-file
 /// heap churn (a single `read()` + EOF check whenever the file fits in `buf.len()`).
 pub(crate) fn read_file_reusing<'a>(path: &std::path::Path, buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
@@ -2071,6 +2016,10 @@ fn full_scan(raw: &[u8], maybe_handoff: bool) -> TranscriptScan {
     TranscriptScan::Full { items: store::read_rows_from_str(&text), maybe_handoff, folded }
 }
 
+/// Inspect one thread's `transcript.jsonl` once for startup crash recovery, reusing `buf`
+/// across threads on a worker to avoid per-file `fstat` and large-buffer page-fault churn.
+/// Quiet threads only need preparing handoffs and queued user messages; a single SIMD pass over
+/// the raw bytes jumps straight to matching lines without splitting or parsing the rest.
 pub(crate) fn scan_transcript_into(path: &std::path::Path, state: StateKind, buf: &mut Vec<u8>) -> TranscriptScan {
     let Some(raw) = read_file_reusing(path, buf) else {
         return TranscriptScan::Quiet { queued: VecDeque::new() };
@@ -2234,7 +2183,7 @@ pub(crate) fn check_turn_entry(
         }
     }
     let bytes = std::fs::read(&p).ok()?;
-    if !bytes_contain(&bytes, b"running") && !bytes_contain(&bytes, b"\\u") {
+    if RUNNING_TURN_RE.as_ref().is_some_and(|re| !re.is_match(&bytes)) {
         return None;
     }
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -2244,53 +2193,10 @@ pub(crate) fn check_turn_entry(
 /// Find every `"state": "intent"` row in `dispatch.jsonl` that has no later non-intent row for
 /// the same `key`, in O(N) time instead of O(N^2).
 pub(crate) fn scan_uncertain_dispatches(ledger: &std::path::Path) -> Vec<String> {
-    let Ok(s) = std::fs::read_to_string(ledger) else { return Vec::new() };
-
-    #[derive(serde::Deserialize)]
-    struct FastRow<'a> {
-        #[serde(default, borrow)]
-        key: Option<std::borrow::Cow<'a, str>>,
-        #[serde(default, borrow)]
-        state: Option<std::borrow::Cow<'a, str>>,
-        #[serde(default, borrow)]
-        action: Option<std::borrow::Cow<'a, str>>,
-    }
-
-    type OptStr<'a> = Option<std::borrow::Cow<'a, str>>;
-    let mut intents: Vec<(OptStr<'_>, OptStr<'_>)> = Vec::new();
-    let mut settled: std::collections::HashSet<OptStr<'_>> = std::collections::HashSet::new();
-    let mut fallback = false;
-    for line in s.lines() {
-        match serde_json::from_str::<FastRow<'_>>(line) {
-            Ok(row) => {
-                if row.state.as_deref() == Some("intent") {
-                    intents.push((row.key, row.action));
-                } else {
-                    settled.insert(row.key);
-                }
-            }
-            Err(_) => {
-                // Only fall back when the line IS valid JSON with non-string fields (not a torn line).
-                if serde_json::from_str::<serde_json::Value>(line).is_ok() {
-                    fallback = true;
-                    break;
-                }
-            }
-        }
-    }
-    if !fallback {
-        return intents
-            .into_iter()
-            .filter(|(k, _)| !settled.contains(k))
-            .map(|(k, a)| format!("{} ({})", a.as_deref().unwrap_or("?"), k.as_deref().unwrap_or("?")))
-            .collect();
-    }
-    let rows: Vec<serde_json::Value> = s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    rows.iter()
-        .filter(|r| r["state"] == "intent")
-        .filter(|r| !rows.iter().any(|d| d["key"] == r["key"] && d["state"] != "intent"))
-        .map(|r| format!("{} ({})", r["action"].as_str().unwrap_or("?"), r["key"].as_str().unwrap_or("?")))
-        .collect()
+    use super::coord::{DispatchRow, DispatchState};
+    let (intents, settled): (Vec<DispatchRow>, Vec<DispatchRow>) = store::read_jsonl::<DispatchRow>(ledger).into_iter().partition(|r| matches!(r.state, DispatchState::Intent));
+    let settled: std::collections::HashSet<&str> = settled.iter().map(|r| r.key.as_str()).collect();
+    intents.iter().filter(|r| !settled.contains(r.key.as_str())).map(|r| format!("{} ({})", r.action, r.key)).collect()
 }
 
 /// What a project delete does with thread worktrees (`Command::Delete`).
@@ -2613,8 +2519,7 @@ mod tests {
 
         let structured = serde_json::json!({
             "files": [{"file": "hubs/architecture.md", "content": "# Architecture\n\nConcise hub.\n"}],
-            "ops": [{"op": "update_hook", "file": "decisions.md", "title": "Existing rule", "hook": "tighter hook"}],
-            "patches": [{"op": "add_paths", "file": "reference.md", "title": "Unscoped ref", "paths": ["crates/loom-core/src/hub/**"]}],
+            "ops": [{"op": "update_hook", "file": "decisions.md", "title": "Existing rule", "hook": "tighter hook"}, {"op": "add_paths", "file": "reference.md", "title": "Unscoped ref", "paths": ["crates/loom-core/src/hub/**"]}],
             "remember": [{"file": "pitfalls.md", "title": "New pitfall", "hook": "race pitfall", "content": "Watch out for race condition.", "kind": "pitfall"}],
             "summary": "Unified pass"
         });
@@ -2636,7 +2541,7 @@ mod tests {
         assert_eq!(mem.sections("reference.md")[0].paths, vec!["crates/loom-core/src/hub/**"]);
         assert_eq!(mem.sections("pitfalls.md").len(), 1);
 
-        // One single Undo must revert ops, newly created hub file, patches, and remembered topic file.
+        // One single Undo must revert ops, newly created hub file, and remembered topic file.
         assert!(mem.undo().unwrap().is_some());
         assert_eq!(mem.history_len(), hist_before);
         assert!(mem.read_hub("architecture.md").is_empty(), "newly created hub file must be removed by undo");

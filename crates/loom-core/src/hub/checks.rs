@@ -15,31 +15,6 @@ impl Hub {
         self.store.checks(slug, tid)
     }
 
-    /// Send every thread's checks (a project opened).
-    pub(crate) fn emit_all_checks(&self, slug: &str) {
-        let Some(p) = self.projects.get(slug) else { return };
-        let tids: Vec<&str> = p.threads.keys().map(String::as_str).collect();
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let loaded: Vec<(&str, Vec<Check>)> = if tids.len() < 16 || workers <= 1 {
-            tids.into_iter().map(|tid| (tid, self.checks_of(slug, tid))).collect()
-        } else {
-            let chunk = tids.len().div_ceil(workers);
-            let store = &self.store;
-            std::thread::scope(|s| {
-                let handles: Vec<_> = tids
-                    .chunks(chunk)
-                    .map(|slice| s.spawn(move || slice.iter().map(|&tid| (tid, store.checks(slug, tid))).collect::<Vec<_>>()))
-                    .collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-            })
-        };
-        for (tid, items) in loaded {
-            if !items.is_empty() {
-                self.emit(UiEvent::Checks { slug: slug.to_owned(), tid: tid.to_owned(), items });
-            }
-        }
-    }
-
     pub(crate) fn emit_checks(&self, slug: &str, tid: &str) {
         self.emit(UiEvent::Checks { slug: slug.to_owned(), tid: tid.to_owned(), items: self.store.checks(slug, tid) });
     }
@@ -57,7 +32,7 @@ impl Hub {
         }
     }
 
-    fn has_thread(&self, slug: &str, tid: &str) -> bool {
+    pub(crate) fn has_thread(&self, slug: &str, tid: &str) -> bool {
         self.projects.get(slug).is_some_and(|p| p.threads.contains_key(tid))
     }
 

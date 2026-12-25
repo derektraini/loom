@@ -994,7 +994,7 @@ fn autopilot_popover_actions(k: &Kit, slug: &str, t: &ThreadMeta, project_on: bo
 fn pending_model_notice(s: &UiState, k: &Kit, slug: &str, t: &ThreadMeta) -> Option<El> {
     let pm = t.pending_model.as_ref()?;
     let tid = t.id.as_str();
-    let model_name = loom_engine::model_display(&t.provider, &pm.model);
+    let model_name = loom_engine::model_display(&pm.model);
     let effort_name = super::model_deck::effort_short(&pm.effort);
     let active_project = s.project().is_some_and(|p| p.status == ProjectStatus::Active);
     let waiting_answer = t.state.kind() == StateKind::WaitingOnYou && t.state.park().is_none();
@@ -1372,7 +1372,7 @@ fn prompt_snapshot_sheet(s: &UiState, k: &Kit, v: &ProjectView, t: &ThreadMeta, 
     }
     let body = match v.prompt_snapshots.get(&t.id) {
         Some(snap) => {
-            let model = loom_engine::model_display("pi", &snap.model);
+            let model = loom_engine::model_display(&snap.model);
             let turn = snap.turn.map_or_else(|| "—".to_owned(), |n| format!("turn {n}"));
             let hash_part = snap.brief_hash.as_deref().map(|h| format!(" · brief {}", &h[..h.len().min(8)])).unwrap_or_default();
             let meta = format!("{model} · {} · {turn}{hash_part}", snap.effort);
@@ -1552,7 +1552,7 @@ fn switch_model_row(s: &UiState, k: &Kit, layer: &mut Vec<El>, slug: &str, t: &T
         .press_scale(crate::theme::motion::PRESS_SCALE)
         .key("thread-switch-model");
     let mut menu = Menu::new("thread-switch-model-list").label("Switch model").trigger(trigger).open(open).on_close(|s: &mut UiState| s.open_menu = None);
-    let labels = loom_engine::model_labels(&t.provider, &models);
+    let labels = loom_engine::model_labels(&models);
     let mut backend: Option<String> = None;
     for (m, label) in models.iter().cloned().zip(labels) {
         let here = m.split_once('/').map(|(b, _)| b.to_owned());
@@ -2594,8 +2594,8 @@ fn settled_permission(s: &UiState, k: &Kit, slug: &str, tid: &str, key: String, 
             0 => "Layer 0 non-negotiable floor — cannot be relaxed by rules or AI.".to_owned(),
             1 => "Layer 1 deterministic policy rule.".to_owned(),
             _ => match (m.model.is_empty(), m.cost_usd) {
-                (false, Some(usd)) => format!("{} · {} ms · ${usd:.4}", loom_engine::model_display("pi", &m.model), m.duration_ms),
-                (false, None) => format!("{} · {} ms", loom_engine::model_display("pi", &m.model), m.duration_ms),
+                (false, Some(usd)) => format!("{} · {} ms · ${usd:.4}", loom_engine::model_display(&m.model), m.duration_ms),
+                (false, None) => format!("{} · {} ms", loom_engine::model_display(&m.model), m.duration_ms),
                 _ => format!("AI reviewer · {} ms", m.duration_ms),
             },
         });

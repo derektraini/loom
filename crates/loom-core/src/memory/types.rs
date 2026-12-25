@@ -12,8 +12,6 @@ pub const ARCHIVE_FILE: &str = "archive.md";
 pub const CURATION_LOG: &str = "curation.jsonl";
 pub(super) const BATCH_TOMBSTONES_FILE: &str = "tombstones.added.jsonl";
 pub const FIXED_FILES: [&str; 5] = ["decisions.md", "requirements.md", "pitfalls.md", "preferences.md", "reference.md"];
-/// Topic files eligible for path-scope patches (preferences and requirements stay global).
-pub const BACKFILL_FILES: [&str; 3] = ["decisions.md", "pitfalls.md", "reference.md"];
 /// Maximum number of lines before the index is considered over budget.
 pub const INDEX_MAX_LINES: usize = 150;
 /// Maximum UTF-8 byte size (8 KB) for the injected memory index.
@@ -237,6 +235,8 @@ pub struct SectionMeta<'a> {
     pub evidence: Option<&'a str>,
     pub confidence: Option<MemoryConfidence>,
     pub verified: Option<&'a str>,
+    /// When the entry is put in a prompt; `None` keeps the tier it has (`Active` for a new one).
+    pub tier: Option<MemoryTier>,
 }
 
 /// One atomic per-entry operation emitted by the memory dreaming pass.
@@ -514,34 +514,10 @@ pub(super) struct Tombstone {
     pub(super) ts: i64,
 }
 
-/// Patch operations applied by the dreaming/curation pass to topic files.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum MemoryPatch {
-    /// Attach path globs to an existing section (matched by normalized title).
-    AddPaths { file: String, title: String, paths: Vec<String> },
-}
-
 /// Whether entries of `kind` should receive automated path scoping when no paths were provided.
 /// Preferences and requirements remain global by default.
 pub fn should_auto_scope(kind: &MemoryKind) -> bool {
     matches!(kind, MemoryKind::Decision | MemoryKind::Pitfall | MemoryKind::Reference)
-}
-
-/// Effective kind of a section for path patches: falls back to the topic file name when legacy
-/// entries omit `<!-- loom: kind=... -->` metadata (`MemoryKind::Unset`).
-pub fn effective_backfill_kind(file: &str, kind: &MemoryKind) -> MemoryKind {
-    if *kind != MemoryKind::Unset {
-        return kind.clone();
-    }
-    match file {
-        "decisions.md" => MemoryKind::Decision,
-        "pitfalls.md" => MemoryKind::Pitfall,
-        "reference.md" => MemoryKind::Reference,
-        "preferences.md" => MemoryKind::Preference,
-        "requirements.md" => MemoryKind::Requirement,
-        _ => MemoryKind::Unset,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

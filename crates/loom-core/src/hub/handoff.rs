@@ -18,9 +18,6 @@ use super::*;
 use crate::handoff::{self, PacketParts};
 use loom_engine::{Effort, SessionStart};
 
-/// The one-shot's cancel flag, and its handle once the process exists.
-type CancelSlot = Arc<Mutex<(bool, Option<Arc<dyn Cancel>>)>>;
-
 /// A handoff whose summary is being written.
 pub(crate) struct HandoffRun {
     /// The transcript item that records it (the fence for the one-shot's answer).
@@ -136,7 +133,7 @@ impl Hub {
             timeout_secs: self.cfg.coordinator_timeout_secs,
         };
         let mono_now = self.clock.monotonic();
-        let cancel: CancelSlot = Arc::new(Mutex::new((false, None)));
+        let cancel = CancelSlot::default();
         if let Some(p) = self.projects.get_mut(slug) {
             p.handoffs.insert(tid.to_owned(), HandoffRun { n, from: from.clone(), to: to.clone(), model, started_mono: mono_now, cancel: cancel.clone(), continue_as_new });
         }
@@ -145,14 +142,7 @@ impl Hub {
         let (s, th) = (slug.to_owned(), tid.to_owned());
         let (tx_err, s_err, th_err) = (tx.clone(), s.clone(), th.clone());
         if let Err(e) = std::thread::Builder::new().name(format!("loom-handoff-{tid}")).spawn(move || {
-            let mut on_spawn = |c: Arc<dyn Cancel>| {
-                let mut g = cancel.lock().unwrap_or_else(|e| e.into_inner());
-                if g.0 {
-                    c.cancel();
-                }
-                g.1 = Some(c);
-            };
-            let result = provider.oneshot(&spec, &mut |_| {}, &mut on_spawn).map_err(|e| format!("{e:#}"));
+            let result = provider.oneshot(&spec, &mut |_| {}, &mut |c| cancel.attach(c)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(HubMsg::HandoffSummary { slug: s, tid: th, n, result });
         }) {
             let _ = tx_err.send(HubMsg::HandoffSummary { slug: s_err, tid: th_err, n, result: Err(format!("Failed to spawn handoff thread: {e}")) });
@@ -163,7 +153,7 @@ impl Hub {
     /// project's thread model when the project already uses that provider, else `opus`.
     fn handoff_model(&self, slug: &str, to: &str, current: &str) -> String {
         let fallback = self.eff_of(slug).map(|e| e.threads).filter(|t| t.provider == to).map(|t| t.model).unwrap_or_else(|| handoff::DEFAULT_MODEL.to_owned());
-        handoff::model_for(to, current, &handoff::model_for(to, &fallback, handoff::DEFAULT_MODEL))
+        handoff::model_for(current, &handoff::model_for(&fallback, handoff::DEFAULT_MODEL))
     }
 
     /// Move handoff row `n` to `to`, with what happened and (once written) its packet.
@@ -259,7 +249,7 @@ impl Hub {
             tm.started = false;
             tm.cost_checkpoint_usd = 0.0;
             tm.model = model;
-            tm.effort = handoff::effort_for(sw.to, &tm.effort);
+            tm.effort = handoff::effort_for(&tm.effort);
             tm.routed_by = crate::model::RoutedBy::Default;
             tm.limit_continued = false;
             if let ThreadState::Failed { retry, .. } = &mut tm.state {
@@ -292,13 +282,7 @@ impl Hub {
         let runs: Vec<(String, HandoffRun)> = self.projects.get_mut(slug).map(|p| p.handoffs.drain().collect()).unwrap_or_default();
         let quitting = self.stopping;
         for (tid, run) in runs {
-            {
-                let mut g = run.cancel.lock().unwrap_or_else(|e| e.into_inner());
-                g.0 = true;
-                if let Some(c) = g.1.take() {
-                    c.cancel();
-                }
-            }
+            run.cancel.cancel();
             let why = if quitting { "Loom quit" } else { "the project was paused" };
             self.set_handoff(slug, &tid, run.n, HandoffStatus::Interrupted, None, format!("The handoff to {} was interrupted because {why}. The thread is still on {}; nothing was switched.", run.to, run.from));
             self.drop_unsent_after_handoff(slug, &tid, &run.from);

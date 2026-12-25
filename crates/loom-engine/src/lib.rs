@@ -141,12 +141,4 @@ pub fn provider(id: &str) -> Option<Box<dyn Provider>> {
 /// The providers Loom can run, in the order pickers show them.
 pub const PROVIDERS: [&str; 1] = ["pi"];
 
-/// A clean name for a model id (`anthropic/claude-opus-5-5` → `Claude Opus 5.5`).
-pub fn model_display(_provider: &str, model: &str) -> String {
-    pi::model_display(model)
-}
-
-/// Display names for a list of model ids, in the same order, all different.
-pub fn model_labels(_provider: &str, models: &[String]) -> Vec<String> {
-    pi::model_labels(models)
-}
+pub use pi::{model_display, model_labels};

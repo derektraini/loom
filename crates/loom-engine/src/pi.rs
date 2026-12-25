@@ -1748,7 +1748,6 @@ fn sync_shared_events(shared: &Shared, line: &str, events: &[AgentEvent]) {
             | AgentEvent::ToolOutput { .. }
             | AgentEvent::ToolFinished { .. }
             | AgentEvent::ApiRetry { .. }
-            | AgentEvent::PermissionDenied { .. }
             | AgentEvent::MessageTaken { .. }
             | AgentEvent::ModelChanged { .. }
             | AgentEvent::CostProgress { .. }

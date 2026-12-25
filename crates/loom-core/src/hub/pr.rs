@@ -32,6 +32,19 @@ struct WorkerRebasePrompt<'a> {
     extra_prompt: Option<String>,
 }
 
+/// `(name, path, base)` of the project's repositories, or of the one named.
+fn base_targets(p: &crate::model::Project, repo_name: Option<&str>) -> Vec<(String, String, String)> {
+    p.repos.iter().filter(|r| repo_name.is_none_or(|want| r.name == want)).map(|r| (r.name.clone(), r.path.clone(), r.base.clone())).collect()
+}
+
+/// One repository's result as it is, or several with their names.
+fn joined_summaries(results: Vec<(&String, String)>) -> String {
+    match results.as_slice() {
+        [(_, only)] => only.clone(),
+        many => many.iter().map(|(name, r)| format!("{name}: {r}")).collect::<Vec<_>>().join(" "),
+    }
+}
+
 impl Hub {
     /// Why Open PR cannot run for this thread right now, if it cannot.
     fn pr_refusal(&self, slug: &str, tid: &str) -> Option<String> {
@@ -159,10 +172,6 @@ impl Hub {
         Ok(())
     }
 
-    /// Two-step PR landing (`Sign & push PR`): hard Safeguards gate -> host-side
-    /// `sign_branch_commits` -> `reanchor_signed_head` -> lease push -> open Ready-for-review PR
-    /// (or `gh pr ready` on an existing Draft PR). Leaves the thread open (`ReadyForReview`) so
-    /// `Merge PR #N` can run separately once CI and reviews clear without re-signing.
     fn validate_sign_and_push(&mut self, slug: &str, tid: &str) -> Option<(ThreadMeta, String, String)> {
         let fail = |hub: &mut Self, why: String, toast: bool| -> Option<(ThreadMeta, String, String)> {
             if toast {
@@ -199,6 +208,10 @@ impl Hub {
         Some((t, branch, base))
     }
 
+    /// Two-step PR landing (`Sign & push PR`): hard Safeguards gate -> host-side
+    /// `sign_branch_commits` -> `reanchor_signed_head` -> lease push -> open Ready-for-review PR
+    /// (or `gh pr ready` on an existing Draft PR). Leaves the thread open (`ReadyForReview`) so
+    /// `Merge PR #N` can run separately once CI and reviews clear without re-signing.
     pub(crate) fn sign_and_push_pr(&mut self, slug: &str, tid: &str) {
         self.proceed_sign_and_push_pr(slug, tid, false);
     }
@@ -363,17 +376,8 @@ impl Hub {
                 *why = format!("Merged PR #{} on GitHub", pr.number);
             }
         }
-        if repinned
-            && let Some(t_snap) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned()
-        {
-            let facts = self.git_facts(slug, &t_snap);
-            if let Some(t) = self.thread_mut(slug, tid) {
-                let keep_landed = t.git.landed;
-                t.git = facts;
-                if keep_landed {
-                    t.git.landed = true;
-                }
-            }
+        if repinned {
+            self.reload_git_facts(slug, tid);
         }
         Some((before, delta))
     }
@@ -392,7 +396,7 @@ impl Hub {
             }
         } else if opened {
             Some(format!("Pushed the branch and opened pull request #{}: {}", pr.number, pr.url))
-        } else if let Some((terminal, _)) = delta.terminal {
+        } else if let Some(terminal) = delta.terminal {
             let resolved = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.state.kind() == StateKind::Resolved);
             if ap_step != super::autopilot::AutopilotPrStep::PausedTerminalReported {
                 let coord_line = terminal.coordinator_line(tid, title, pr.number);
@@ -414,7 +418,7 @@ impl Hub {
             self.tr_note(slug, tid, note.clone());
             self.emit_pr_note(slug, tid, &note);
             self.emit(super::UiEvent::Attention { slug: slug.to_owned() });
-            let only_conflicts = delta.new_reasons.iter().all(|(r, _)| matches!(r, crate::pr::PrAttentionReason::Conflicts));
+            let only_conflicts = delta.new_reasons.iter().all(|r| matches!(r, crate::pr::PrAttentionReason::Conflicts));
             let deferred_at_land = only_conflicts
                 && self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.autopilot_state.stage == crate::autopilot::AutopilotStage::ReadyToSign && t.autopilot_state.base_stale);
             let suppress_coord = deferred_at_land
@@ -481,7 +485,7 @@ impl Hub {
         if pr.state == PrState::Merged {
             self.settle_links(slug);
             self.settle_remote_ops_for_thread(slug, tid, &format!("Pull request #{} was merged on GitHub.", pr.number));
-        } else if delta.terminal.as_ref().is_some_and(|(t, _)| *t == PrTerminalNotice::Closed) {
+        } else if delta.terminal == Some(PrTerminalNotice::Closed) {
             self.settle_merge_pr_ops_for_thread(slug, tid, &format!("Pull request #{} was closed on GitHub.", pr.number));
         }
         let title = self.projects.get(slug).and_then(|p| p.threads.get(tid)).map(|t| t.title.clone()).unwrap_or_default();
@@ -1041,16 +1045,9 @@ impl Hub {
                 }
             }
         }
-        if let Some(snap) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).cloned() {
-            let facts = self.git_facts(slug, &snap);
-            if let Some(t) = self.thread_mut(slug, tid) {
-                let keep_landed = t.git.landed;
-                t.git = facts;
-                t.git.head = Some(new_head.to_owned());
-                if keep_landed {
-                    t.git.landed = true;
-                }
-            }
+        self.reload_git_facts(slug, tid);
+        if let Some(t) = self.thread_mut(slug, tid) {
+            t.git.head = Some(new_head.to_owned());
         }
         let (_checks_carried, advisor_carried) = self.carry_forward_on_clean_rebase(slug, tid);
         let refusal = self.check_refusal(slug, tid);
@@ -1174,13 +1171,7 @@ impl Hub {
             return;
         }
         let Some(p) = self.projects.get(slug) else { return };
-        let targets: Vec<(String, String, String)> = p
-            .meta
-            .repos
-            .iter()
-            .filter(|r| repo_name.is_none_or(|want| r.name == want))
-            .map(|r| (r.name.clone(), r.path.clone(), r.base.clone()))
-            .collect();
+        let targets = base_targets(&p.meta, repo_name);
         if targets.is_empty() {
             self.toast("This project has no repository to sync.");
             return;
@@ -1202,11 +1193,7 @@ impl Hub {
 
     pub(crate) fn on_base_synced(&mut self, slug: &str, results: Vec<(String, crate::git::BaseSync)>) {
         self.sync_base_in_flight.remove(slug);
-        let msg = if results.len() == 1 {
-            results[0].1.summary()
-        } else {
-            results.iter().map(|(name, r)| format!("{name}: {}", r.summary())).collect::<Vec<_>>().join(" ")
-        };
+        let msg = joined_summaries(results.iter().map(|(name, r)| (name, r.summary())).collect());
         if !msg.is_empty() {
             self.toast(msg);
         }
@@ -1274,13 +1261,7 @@ impl Hub {
             self.emit(super::UiEvent::BasePushed { slug: slug.to_owned(), results: Vec::new() });
             return;
         };
-        let targets: Vec<(String, String, String)> = p
-            .meta
-            .repos
-            .iter()
-            .filter(|r| repo_name.is_none_or(|want| r.name == want))
-            .map(|r| (r.name.clone(), r.path.clone(), r.base.clone()))
-            .collect();
+        let targets = base_targets(&p.meta, repo_name);
         if targets.is_empty() {
             self.toast("This project has no repository to push.");
             self.emit(super::UiEvent::BasePushed { slug: slug.to_owned(), results: Vec::new() });
@@ -1307,11 +1288,7 @@ impl Hub {
 
     pub(crate) fn on_base_pushed(&mut self, slug: &str, results: Vec<(String, crate::git::PushBaseOutcome)>) {
         self.push_base_in_flight.remove(slug);
-        let msg = if results.len() == 1 {
-            results[0].1.summary()
-        } else {
-            results.iter().map(|(name, r)| format!("{name}: {}", r.summary())).collect::<Vec<_>>().join(" ")
-        };
+        let msg = joined_summaries(results.iter().map(|(name, r)| (name, r.summary())).collect());
         if !msg.is_empty() {
             self.toast(msg);
         }
@@ -1389,9 +1366,6 @@ impl Hub {
         }
     }
 
-    /// Check out an existing GitHub pull request (`#123`, `123`, or URL) into a new worktree
-    /// thread. Off-actor `loom-pr-checkout` validates the host/repo, fetches `+refs/pull/<N>/head`
-    /// and base ref, creates the worktree, seeds builds, and runs `setup_cmd`.
     fn resolve_pr_checkout_target(&mut self, slug: &str, repo: Option<&str>, pr_ref: &str) -> Option<(crate::model::Repo, crate::pr::PrTarget)> {
         if !self.pull_requests_on(slug) {
             self.toast("Pull requests are off for this project. Turn them on in Settings.");
@@ -1448,6 +1422,9 @@ impl Hub {
         Some((repo_meta, target))
     }
 
+    /// Check out an existing GitHub pull request (`#123`, `123`, or URL) into a new worktree
+    /// thread. Off-actor `loom-pr-checkout` validates the host/repo, fetches `+refs/pull/<N>/head`
+    /// and base ref, creates the worktree, seeds builds, and runs `setup_cmd`.
     pub(crate) fn checkout_pr(&mut self, slug: &str, repo: Option<&str>, pr_ref: &str, prompt: Option<&str>) {
         let Some((repo_meta, target)) = self.resolve_pr_checkout_target(slug, repo, pr_ref) else { return };
         let inflight_key = (slug.to_owned(), repo_meta.name.clone(), target.number);

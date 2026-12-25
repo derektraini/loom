@@ -127,14 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn done_with_decision_stays_waiting_on_you() {
-        let ev = Ev::TurnCompleted { status: ReportStatus::Done, question: Some("Which option?".into()), has_changes: false, has_decision: true };
-        let s = go(&Working, &ev);
-        assert_eq!(s.kind(), StateKind::WaitingOnYou);
-        assert_eq!(s.reason(), "Which option?");
-    }
-
-    #[test]
     fn everything_that_needs_the_user_lands_in_waiting_on_you() {
         let park = LimitPark { since: 1, resets_at: Some(5), auto: true };
         for ev in [

@@ -53,7 +53,6 @@ pub(crate) fn track_event(live: &mut Live, ev: &AgentEvent, now: i64) {
         | AgentEvent::Message { .. }
         | AgentEvent::ToolOutput { .. }
         | AgentEvent::PermissionRequested { .. }
-        | AgentEvent::PermissionDenied { .. }
         | AgentEvent::MessageTaken { .. }
         | AgentEvent::ModelChanged { .. }
         | AgentEvent::CostProgress { .. }
@@ -229,21 +228,7 @@ mod tests {
 
     #[test]
     fn track_event_respects_pi_timeout_units_and_subagent_calls() {
-        let mut live = Live {
-            session: None, run: 1, pgid: 0, in_turn: true, idle_since: None, stream: StreamBuf::new(MonoInstant::ZERO),
-            rules: HashMap::new(), scopes: HashMap::new(), stderr_tail: std::collections::VecDeque::new(),
-            preparing: false, pending_turns: 0, gap_since: None, steering: std::collections::VecDeque::new(), action: String::new(),
-            action_since: 0, turn_started: 1_000, turn_started_mono: None, last_event: 1_000, stop_deadline: None, progress_at: 1_000, api_retry: None,
-            running: Vec::new(), planned_wait: None, read_roots: Vec::new(), write_roots: Vec::new(), requested_effort: None, session_cost_usd: 0.0,
-            tool_started_at: HashMap::new(),
-            loop_guard: Default::default(),
-            denials: Default::default(),
-            pending_writes: HashMap::new(),
-            turn_declared_writes: Vec::new(),
-            turn_declared_omitted: 0,
-            perm_reviews: HashMap::new(),
-            perm_review_seq: 0,
-        };
+        let mut live = Live { in_turn: true, turn_started: 1_000, last_event: 1_000, progress_at: 1_000, ..super::super::threads::new_live(1, MonoInstant::ZERO) };
         // Pi bash: timeout is seconds -> 300 == 300 s; untimed bash -> open wait.
         track_event(&mut live, &AgentEvent::ToolStarted { id: "p1".into(), name: "bash".into(), input: json!({"command": "cargo test", "timeout": 300}) }, 1_000);
         assert_eq!(live.running[0].timeout_secs, Some(300));

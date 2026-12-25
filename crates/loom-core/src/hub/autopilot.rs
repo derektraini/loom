@@ -40,7 +40,7 @@ pub(crate) enum AutopilotPrStep {
     PausedTerminalReported,
 }
 
-/// Per-turn context carried from `Hub::on_turn_ended` into [`Hub::on_autopilot_turn_done`].
+/// Per-turn context carried from `Hub::on_turn_ended` into [`Hub::autopilot_evaluate`].
 pub(crate) struct AutopilotTurnCtx {
     pub verify_receipt: Option<String>,
     pub snap_files: Vec<String>,
@@ -432,12 +432,6 @@ impl Hub {
         for tid in candidates {
             self.autopilot_evaluate_step(slug, &tid, None, false, &moved);
         }
-    }
-
-    /// Hook called from `Hub::on_turn_ended` when a code thread finishes a `done` turn while
-    /// Auto-pilot is active on it.
-    pub(crate) fn on_autopilot_turn_done(&mut self, slug: &str, tid: &str, ctx: AutopilotTurnCtx) {
-        self.autopilot_evaluate(slug, tid, Some(ctx));
     }
 
     /// Hook called from `Hub::on_advisor_done` after persisting `advisor.json`.

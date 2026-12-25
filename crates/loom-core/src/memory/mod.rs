@@ -22,11 +22,11 @@ pub use paths::{
     suggest_candidate_paths, suggest_path_globs,
 };
 pub use types::{
-    dedupe_candidates, effective_backfill_kind, format_lint_findings, needs_review_findings,
+    dedupe_candidates, format_lint_findings, needs_review_findings,
     should_auto_scope, Candidate, CandidateProvenance, CurationLogEntry, DreamOp, DreamReport,
-    HistoryBatch, MemoryConfidence, MemoryKind, MemoryLintFinding, MemoryLintKind, MemoryPatch,
+    HistoryBatch, MemoryConfidence, MemoryKind, MemoryLintFinding, MemoryLintKind,
     MemoryTier, SearchHit, SearchSource, Section, SectionMeta, ARCHIVE_DIR, ARCHIVE_FILE,
-    BACKFILL_FILES, CUE_MAX_CHARS, CURATION_LOG, EVIDENCE_MAX_CHARS, FIXED_FILES, HOOK_MAX_CHARS,
+    CUE_MAX_CHARS, CURATION_LOG, EVIDENCE_MAX_CHARS, FIXED_FILES, HOOK_MAX_CHARS,
     HUBS_DIR, HUBS_MAX_FILES, HUBS_TOTAL_MAX_CHARS, HUB_MAX_CHARS, INDEX, INDEX_MAX_CHARS,
     INDEX_MAX_LINES, LINT_PROMPT_MAX_FINDINGS, MAX_DREAM_OPS, SEARCH_DEFAULT_LIMIT,
     SEARCH_MAX_CHARS, SEARCH_MAX_LIMIT,
@@ -452,8 +452,8 @@ impl Memory {
     }
 
     /// Add or replace a section with optional hook, scoping, rejected alternatives, provenance, and
-    /// verification metadata. When replacing an existing section and `meta.source` is `None`,
-    /// any existing `source` on that section is preserved.
+    /// verification metadata. Replacing a section keeps its source, source turn, cue, evidence,
+    /// confidence and tier where `meta` has none.
     pub fn remember_with_meta(
         &self,
         file: &str,
@@ -463,7 +463,7 @@ impl Memory {
         meta: SectionMeta<'_>,
         ts: i64,
     ) -> Result<()> {
-        self.remember_with_meta_and_tier_inner(file, title, content, kind, meta, None, ts, None)
+        self.remember_inner(file, title, content, kind, meta, ts, None)
     }
 
     /// Add or replace a section as part of a shared [`HistoryBatch`] so one [`Memory::undo`]
@@ -479,34 +479,17 @@ impl Memory {
         ts: i64,
         batch: &mut HistoryBatch,
     ) -> Result<()> {
-        self.remember_with_meta_and_tier_inner(file, title, content, kind, meta, None, ts, Some(batch))
+        self.remember_inner(file, title, content, kind, meta, ts, Some(batch))
     }
 
-    /// Add or replace a section with full metadata and an optional explicit injection tier in a
-    /// single snapshot/write.
     #[expect(clippy::too_many_arguments, reason = "explicit metadata arguments keep call sites clear without a throwaway builder")]
-    pub fn remember_with_meta_and_tier(
+    fn remember_inner(
         &self,
         file: &str,
         title: &str,
         content: &str,
         kind: MemoryKind,
         meta: SectionMeta<'_>,
-        tier: Option<MemoryTier>,
-        ts: i64,
-    ) -> Result<()> {
-        self.remember_with_meta_and_tier_inner(file, title, content, kind, meta, tier, ts, None)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "explicit metadata arguments keep call sites clear without a throwaway builder")]
-    fn remember_with_meta_and_tier_inner(
-        &self,
-        file: &str,
-        title: &str,
-        content: &str,
-        kind: MemoryKind,
-        meta: SectionMeta<'_>,
-        tier: Option<MemoryTier>,
         ts: i64,
         batch: Option<&mut HistoryBatch>,
     ) -> Result<()> {
@@ -525,7 +508,7 @@ impl Memory {
             title: title.trim().replace('\n', " "),
             kind,
             hook: meta.hook.map(str::trim).filter(|h| !h.is_empty()).map(|h| clip(h, 140)).unwrap_or_else(|| clip(content.trim().lines().next().unwrap_or(""), 100)),
-            tier: tier.unwrap_or(existing_tier),
+            tier: meta.tier.unwrap_or(existing_tier),
             paths: clean_paths(meta.paths),
             rejected_alternatives: clean_rejected(meta.rejected_alternatives),
             source: clean_meta_token(meta.source),

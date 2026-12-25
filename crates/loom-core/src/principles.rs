@@ -534,10 +534,6 @@ pub fn format_brief_section(registry: &PrinciplesRegistry, repos: &[Repo], proje
         }
     }
 
-    if out.len() > DIGEST_MAX_BYTES {
-        out = truncate_utf8(&out, DIGEST_MAX_BYTES - 1);
-        out.push('\n');
-    }
     debug_assert!(out.len() <= DIGEST_MAX_BYTES);
     out
 }
