@@ -64,15 +64,17 @@ mod tests {
 
     #[test]
     fn a_turn_appended_to_a_session_file_reads_back_and_other_files_do_not() {
-        let path = std::env::temp_dir().join(format!("loom-fakeagent-native-{}.jsonl", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let dir = std::env::temp_dir().join(format!("loom-fakeagent-native-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("session.jsonl");
         append(&path, &[json!({"type": "session", "version": 3, "id": "s1", "cwd": "/w"})]);
         pi_turn(&path, 10, "hello", "hi", 0.25);
         pi_turn(&path, 20, "again", "yes", 0.5);
         let record = read_pi(&path);
         fs::write(&path, "{\"type\":\"message\"}\n").unwrap();
         let headless = read_pi(&path);
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(record, Some(PiRecord { id: "s1".into(), cwd: "/w".into(), user_messages: 2, cost: 0.75 }));
         assert_eq!(headless, None, "a file that does not start with a session line is not a session");
     }
