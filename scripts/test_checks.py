@@ -2,10 +2,12 @@
 """Unit tests for static check scripts, bin/agent-cli (rules, parallel static checks, gate),
 scripts/ingest_rune.py, and the target-seed helper in scripts/env.sh."""
 import argparse
+import contextlib
 import datetime
 import fcntl
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -543,8 +545,6 @@ class FlakyRetryTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(r["failed"], {"echo_round_trips"})
 
-    def test_checked_in_list_names_real_targets(self):
-        for crate, target, test in verify.load_flaky_list():
     def test_a_failure_is_never_read_as_a_pass(self):
         def run(out, code):
             with tempfile.TemporaryDirectory() as d:
@@ -563,6 +563,8 @@ class FlakyRetryTests(unittest.TestCase):
         r, status = run("test a ... ok\ntest b - should panic ... ok\ntest result: ok. 2 passed;", 0)
         self.assertEqual((r["passed"], status), ({"a", "b"}, "PASS"))
 
+    def test_checked_in_list_names_real_targets(self):
+        for crate, target, test in verify.load_flaky_list():
             src = ROOT / "crates" / crate / "tests" / f"{target}.rs"
             self.assertTrue(src.is_file(), src)
             self.assertIn(f"fn {test}(", src.read_text())
@@ -1851,6 +1853,40 @@ class IngestRuneTests(unittest.TestCase):
     ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
+    def test_a_branch_resolves_to_its_newest_fetched_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            up, cache = Path(td) / "up", Path(td) / "cache.git"
+
+            def commit(branch):
+                subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=up, env=self.ENV, check=True)
+                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "next"], cwd=up, env=self.ENV, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=up, env=self.ENV, text=True).strip()
+
+            up.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "dev"], cwd=up, env=self.ENV, check=True)
+            first = commit("dev")
+            commit("topic")
+            with mock.patch.object(ingest_rune, "find_cargo_rune_dbs", return_value=[]):
+                ingest_rune.ensure_rune_repo(str(up), cache, self.ENV, False, ["dev"])
+                topic = commit("topic")
+                subprocess.run(["git", "checkout", "-q", "dev"], cwd=up, env=self.ENV, check=True)
+                dev = commit("dev")
+                repo = ingest_rune.ensure_rune_repo(str(up), cache, self.ENV, False, ["dev", "topic", first])
+            self.assertEqual([ingest_rune.git_rev_parse(repo, r) for r in ("dev", "topic", first)], [dev, topic, first])
+
+    def test_verify_renders_scenes_with_functions_that_verify_has(self):
+        done = subprocess.CompletedProcess([], 0, "ok", "")
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(ingest_rune.subprocess, "run", return_value=done), \
+                mock.patch.object(ingest_rune, "load_env", return_value={}), \
+                mock.patch.object(ingest_rune, "resolve_paths", return_value=(None, Path(td), None)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            args = argparse.Namespace(out=td, only=r"^M0\.snap$", skip_tests=True, app_only=True, release=False, skip_scenes=False)
+            ingest_rune.cmd_verify(args)
+            rows = {r["id"]: r for r in json.loads((Path(td) / "verify-rune.json").read_text())["results"]}
+        # Nothing was rendered here, so the scene fails for its missing files, not for a missing function.
+        self.assertEqual(rows["M0.snap"]["status"], "FAIL")
+        self.assertIn("missing PNG", rows["M0.snap"]["detail"])
+
     def test_parse_git_log_records_preserves_subjects_with_cr_and_tabs(self):
         raw = (
             "1111111111111111111111111111111111111111\x1f1111111\x1ffix(kit): handle\rcarriage\treturn\x1e\n"
@@ -2126,6 +2162,22 @@ class GenPrototypeTokensTests(unittest.TestCase):
         self.assertNotEqual(css_text, gen.render_css(drifted))
 
 
+class ReleaseNotesDigestTests(unittest.TestCase):
+    def test_every_placeholder_and_stale_digest_is_replaced(self):
+        script = (ROOT / "scripts/release.sh").read_text()
+        code = script.split("SHA256=\"$sha256\" DRY_RUN=\"$dry_run\" python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        new, dmg = "a" * 64, "Loom-1.2.3.dmg"
+        for old in ["<paste-64-char-sha256>", "SHA256_PLACEHOLDER", "b" * 64]:
+            for line in ["{0}  {1}", "- `{0}  {1}`", "{1} {0}", "`{1}  {0}`."]:
+                with tempfile.TemporaryDirectory() as td:
+                    notes = Path(td) / "notes.md"
+                    notes.write_text("Notes\n" + line.format(old, dmg) + "\n")
+                    env = dict(os.environ, NOTES_FILE=str(notes), DMG_NAME=dmg, SHA256=new, DRY_RUN="0")
+                    p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertEqual(notes.read_text(), "Notes\n" + line.format(new, dmg) + "\n")
+
+
 class ReleaseChecksTests(unittest.TestCase):
     def _git(self, cwd, *args, env_extra=None):
         env = dict(os.environ)
@@ -2162,22 +2214,6 @@ class ReleaseChecksTests(unittest.TestCase):
             "docs/install.md": "Install `v0.12.0`\n",
             "crates/loom-app/src/view/whats_new.rs": 'pub const RELEASES: &[Release] = &[Release { key: "0.12", badge: "v0.12", highlights: &[] }];\n',
         })
-class ReleaseNotesDigestTests(unittest.TestCase):
-    def test_every_placeholder_and_stale_digest_is_replaced(self):
-        script = (ROOT / "scripts/release.sh").read_text()
-        code = script.split("SHA256=\"$sha256\" DRY_RUN=\"$dry_run\" python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        new, dmg = "a" * 64, "Loom-1.2.3.dmg"
-        for old in ["<paste-64-char-sha256>", "SHA256_PLACEHOLDER", "b" * 64]:
-            for line in ["{0}  {1}", "- `{0}  {1}`", "{1} {0}", "`{1}  {0}`."]:
-                with tempfile.TemporaryDirectory() as td:
-                    notes = Path(td) / "notes.md"
-                    notes.write_text("Notes\n" + line.format(old, dmg) + "\n")
-                    env = dict(os.environ, NOTES_FILE=str(notes), DMG_NAME=dmg, SHA256=new, DRY_RUN="0")
-                    p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
-                    self.assertEqual(p.returncode, 0, p.stderr)
-                    self.assertEqual(notes.read_text(), "Notes\n" + line.format(new, dmg) + "\n")
-
-
         with td:
             res = release_checks.check_docs(root, version="0.13.0", run_docs_cli=False)
             kinds = {f["kind"] for f in res["findings"]}
