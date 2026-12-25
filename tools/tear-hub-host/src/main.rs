@@ -1,37 +1,6 @@
 //! Pass-2 `tear-host` model-based test binary driving real `Hub` + `fakeagent` + a local fake `gh`
 //! binary + a worktree `setup_cmd` hook to check all `LoomHubProtocol.tla` invariants directly
-//! against real Rust code and disk state:
-//!
-//! - `SlotCeiling`: active worker + answer slots never exceed the configured project cap (`CAP=1`).
-//! - `NoConcurrentPrep`: at most one worktree `prepare()` runs at a time per thread.
-//! - `NoConcurrentMerge`: at most one merge job runs at a time per thread branch (`LoomHubProtocol.tla`).
-//! - `NoConcurrentRepoMerge` (extra invariant outside `LoomHubProtocol.tla`, matching `t-0161`):
-//!   at most one merge job runs at a time across the same repository.
-//! - `NoWorkDuringMerge`: no worker turn or worktree prep runs on a thread while a merge is in flight.
-//! - `NoPausedWorker`: while the project is `Paused`, no thread is `Working` or emitting activity.
-//! - `NoStrandedOutbox`: on an active project, no thread (including `Failed` after prep error)
-//!   holds a `pending` user message on disk while neither `Queued` nor `Working` (guards fixed
-//!   bug #1 via `StartThreadFailPrep`).
-//! - `NoStrandedOutboxHealthy`: same for non-`Failed` threads.
-//! - `NoUnreconciledSending`: at quiet, no user message remains in `sending` on disk (guards
-//!   fixed bug #3 via `CrashMidSend` on `ReadyForReview`/`Stopped`/`Idle`/`WaitingOnYou`).
-//!
-//! Pass-2 actions: `StartThread { Commit | Question | Slow }`, `StartThreadFailPrep`, `Send`,
-//! `StopThread`, `ResumeThread`, `Pause`, `Resume`, `Merge`, `CrashAndRecover`, `CrashMidSend`,
-//! `Tick`.
-//!
-//! Tests served:
-//! - `hub-protocol`: sequential Pass-2 model test (`maxSteps = 12`).
-//! - `hub-protocol-concurrent`: concurrent-round Pass-2 model test (`concurrency = 2`, `maxSteps = 10`).
-//!
-//! Build:
-//!   cargo build -p loom-fakeagent --bin fakeagent
-//!   cargo build --manifest-path tools/tear-hub-host/Cargo.toml
-//!
-//! Run:
-//!   LOOM_FAKEAGENT_BIN="$PWD/target/debug/fakeagent" \
-//!     npx -y @anomaly/tear test --host "tools/tear-hub-host/target/debug/tear-hub-host" \
-//!     --runs 25 --keep-going
+//! against real Rust code and disk state. See README.md for the invariants, the tests and the commands.
 
 use loom_core::clock::{Clock, ManualClock};
 use loom_core::hub::{
@@ -87,8 +56,7 @@ enum HubAction {
 
 #[derive(Clone, Debug, Serialize)]
 struct HubReply {
-    ok: bool,
-    project_status: String,
+    project_status: ProjectStatus,
     thread_count: usize,
     target_state: Option<String>,
 }
@@ -108,7 +76,7 @@ struct ThreadSnap {
 
 #[derive(Clone, Debug, Serialize)]
 struct HubSnap {
-    project_status: String,
+    project_status: ProjectStatus,
     threads: Vec<ThreadSnap>,
     active_merges: BTreeMap<String, usize>,
     active_preps: BTreeMap<String, usize>,
@@ -158,30 +126,6 @@ struct HubApp {
     /// Matches `LoomHubProtocol.tla` (`HoldsAnswerSlot` lines 57-61 + `CrashAndRecover` line 419,
     /// `awaitingAnswer' = [t \in Threads |-> FALSE]`) and Hub's in-memory `ThreadRt.awaiting_answer`.
     recovered_waiting_tids: BTreeSet<String>,
-    /// Whether this trial should remove `root` on `close`.
-    owns_root: bool,
-}
-
-fn state_label(kind: StateKind) -> &'static str {
-    match kind {
-        StateKind::Queued => "Queued",
-        StateKind::Working => "Working",
-        StateKind::WaitingOnYou => "WaitingOnYou",
-        StateKind::ReadyForReview => "ReadyForReview",
-        StateKind::Landing => "Landing",
-        StateKind::Idle => "Idle",
-        StateKind::Failed => "Failed",
-        StateKind::Stopped => "Stopped",
-        StateKind::Resolved => "Resolved",
-    }
-}
-
-fn project_status_label(status: ProjectStatus) -> &'static str {
-    match status {
-        ProjectStatus::Active => "active",
-        ProjectStatus::Paused => "paused",
-        ProjectStatus::Archived => "archived",
-    }
 }
 
 fn fakeagent_bin() -> PathBuf {
@@ -196,14 +140,6 @@ fn fakeagent_bin() -> PathBuf {
             let sibling = parent.join("fakeagent");
             if sibling.is_file() {
                 return sibling;
-            }
-            if parent.ends_with("examples")
-                && let Some(profile_dir) = parent.parent()
-            {
-                let bin = profile_dir.join("fakeagent");
-                if bin.is_file() {
-                    return bin;
-                }
             }
         }
         // Check the workspace root target/debug/fakeagent beside tools/tear-hub-host.
@@ -383,14 +319,6 @@ fn scenario_rules() -> Value {
                 ]
             },
             {
-                "when": { "role": "thread", "contains": "job-commit-3" },
-                "script": [
-                    { "fs": { "write": "work-3.txt", "content": "three\n" } },
-                    { "git_commit": "add work-3.txt" },
-                    { "report": { "status": "done", "summary": "Committed work-3.txt" } }
-                ]
-            },
-            {
                 "when": { "role": "thread", "contains": "job-question" },
                 "script": [
                     { "report": { "status": "needs_input", "summary": "Need input", "question": "Proceed?" } }
@@ -419,13 +347,7 @@ fn scenario_rules() -> Value {
     })
 }
 
-fn spawn_hub(
-    home: &Path,
-    scenario: &Path,
-    log: &Path,
-    gh_bin: &Path,
-    clock: &Arc<ManualClock>,
-) -> (HubHandle, Receiver<UiEvent>) {
+fn fake_provider(scenario: &Path, log: &Path) -> Arc<dyn loom_engine::Provider> {
     let env = [
         ("FAKEAGENT_SCENARIO", scenario.to_string_lossy().into_owned()),
         ("FAKEAGENT_LOG", log.to_string_lossy().into_owned()),
@@ -433,12 +355,19 @@ fn spawn_hub(
         ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
     ];
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: Arc<dyn loom_engine::Provider> =
-        Arc::new(WithEnv::new(Arc::new(loom_engine::pi::Pi::at(fakeagent_bin())), &env_refs));
+    Arc::new(WithEnv::new(Arc::new(loom_engine::pi::Pi::at(fakeagent_bin())), &env_refs))
+}
 
+fn spawn_hub(
+    home: &Path,
+    scenario: &Path,
+    log: &Path,
+    gh_bin: &Path,
+    clock: &Arc<ManualClock>,
+) -> (HubHandle, Receiver<UiEvent>) {
     let (sink, rx) = hub::channel_sink();
     let mut opts = HubOptions::new(home, sink);
-    opts.providers = Some(vec![pi]);
+    opts.providers = Some(vec![fake_provider(scenario, log)]);
     opts.tick = Duration::from_millis(10);
     // Exercise direct thread commands, not coordinator report batching.
     opts.report_debounce = Duration::from_secs(60);
@@ -647,7 +576,7 @@ impl HubApp {
                     t.state.kind() == StateKind::Working
                         || is_answer_slot(status, t, &self.recovered_waiting_tids)
                 })
-                .map(|t| format!("{}({})", t.id, state_label(t.state.kind())))
+                .map(|t| format!("{}({:?})", t.id, t.state.kind()))
                 .collect();
             self.slot_ceiling_violation = Some(format!(
                 "slots taken ({slots}) exceeded cap ({PROJECT_CAP}); holders={holders:?}, activity={activity_tids:?}"
@@ -797,14 +726,7 @@ impl HubApp {
         self.merge_start_turns.clear();
         self.last_activity_tids.clear();
 
-        // Keep `slow_tids` only for threads that were still Queued (never started their slow turn).
-        let queued_unstarted: BTreeSet<String> = self
-            .threads()
-            .into_iter()
-            .filter(|t| t.state.kind() == StateKind::Queued && t.turns == 0)
-            .map(|t| t.id)
-            .collect();
-        self.slow_tids.retain(|tid| queued_unstarted.contains(tid));
+        self.forget_started_slow_threads();
 
         if let Some(tid) = mid_send_tid
             && let Ok(meta) = self.store.load_thread(SLUG, tid)
@@ -876,7 +798,7 @@ impl HubApp {
                 }
                 ThreadSnap {
                     id: t.id.clone(),
-                    state: state_label(t.state.kind()).to_owned(),
+                    state: format!("{:?}", t.state.kind()),
                     landed: t.git.landed,
                     turns: t.turns,
                     ahead: t.git.ahead,
@@ -888,7 +810,7 @@ impl HubApp {
             })
             .collect();
         HubSnap {
-            project_status: project_status_label(status).to_owned(),
+            project_status: status,
             threads: thread_snaps,
             active_merges: self.active_merges(),
             active_preps: self.active_preps(),
@@ -902,17 +824,60 @@ impl HubApp {
         }
     }
 
+    /// The title and prompt of the next thread of this kind.
+    fn start_prompt(&mut self, kind: StartKind) -> (String, String) {
+        match kind {
+            StartKind::Commit => {
+                let n = self.next_commit_file.min(MAX_THREADS);
+                self.next_commit_file += 1;
+                (format!("Work {n}"), format!("job-commit-{n}"))
+            }
+            StartKind::Question => ("Ask user".to_owned(), "job-question".to_owned()),
+            StartKind::Slow => ("Slow job".to_owned(), "job-slow".to_owned()),
+        }
+    }
+
+    /// Whether `tid` can start now, counting the slots every other thread holds.
+    fn has_free_slot_for(&self, tid: &str, threads: &[ThreadMeta]) -> bool {
+        let status = self.project_status();
+        let others = threads.iter().filter(|other| {
+            other.id != tid
+                && (other.state.kind() == StateKind::Working
+                    || is_answer_slot(status, other, &self.recovered_waiting_tids))
+        });
+        status == ProjectStatus::Active && others.count() < self.actual_cap
+    }
+
+    /// Keep `slow_tids` only for threads that are still Queued (never started their slow turn).
+    fn forget_started_slow_threads(&mut self) {
+        let queued_unstarted: BTreeSet<String> = self
+            .threads()
+            .into_iter()
+            .filter(|t| t.state.kind() == StateKind::Queued && t.turns == 0)
+            .map(|t| t.id)
+            .collect();
+        self.slow_tids.retain(|tid| queued_unstarted.contains(tid));
+    }
+
+    fn wait_paused(&mut self, label: &str) -> Result<(), Failure> {
+        self.wait_until(label, 10.0, |a| {
+            a.project_status() == ProjectStatus::Paused
+                && a.threads().iter().all(|t| t.state.kind() != StateKind::Working)
+        })?;
+        self.forget_started_slow_threads();
+        Ok(())
+    }
+
     fn reply_for(&self, target_tid: Option<&str>) -> HubReply {
         let threads = self.threads();
         let target_state = target_tid.and_then(|tid| {
             threads
                 .iter()
                 .find(|t| t.id == tid)
-                .map(|t| state_label(t.state.kind()).to_owned())
+                .map(|t| format!("{:?}", t.state.kind()))
         });
         HubReply {
-            ok: true,
-            project_status: project_status_label(self.project_status()).to_owned(),
+            project_status: self.project_status(),
             thread_count: threads.len(),
             target_state,
         }
@@ -940,7 +905,6 @@ impl Host for HubHost {
         std::fs::create_dir_all(&p)
             .map_err(|e| Failure::assert("io", format!("create trial dir: {e}")))?;
         let root = std::fs::canonicalize(&p).unwrap_or(p);
-        let owns_root = true;
 
         let home = root.join("home");
         let repo = root.join("demo");
@@ -1015,7 +979,6 @@ impl Host for HubHost {
             last_activity_tids: Vec::new(),
             slow_tids: BTreeSet::new(),
             recovered_waiting_tids: BTreeSet::new(),
-            owns_root,
         };
 
         app.hub.send(Command::CreateProject {
@@ -1055,15 +1018,7 @@ impl Host for HubHost {
                 let count_before = threads_before.len();
                 let status_before = app.project_status();
                 let slots_before = slot_count_of(status_before, &threads_before, &app.recovered_waiting_tids);
-                let (title, prompt) = match kind {
-                    StartKind::Commit => {
-                        let n = app.next_commit_file.min(MAX_THREADS);
-                        app.next_commit_file += 1;
-                        (format!("Work {n}"), format!("job-commit-{n}"))
-                    }
-                    StartKind::Question => ("Ask user".to_owned(), "job-question".to_owned()),
-                    StartKind::Slow => ("Slow job".to_owned(), "job-slow".to_owned()),
-                };
+                let (title, prompt) = app.start_prompt(kind);
                 app.hub.send(Command::StartThread {
                     slug: SLUG.into(),
                     title,
@@ -1156,16 +1111,7 @@ impl Host for HubHost {
                     let status_before = app.project_status();
                     let is_slow_running =
                         t.state.kind() == StateKind::Working && app.slow_tids.contains(&tid);
-                    let slots_other = threads
-                        .iter()
-                        .filter(|other| {
-                            other.id != tid
-                                && (other.state.kind() == StateKind::Working
-                                    || is_answer_slot(status_before, other, &app.recovered_waiting_tids))
-                        })
-                        .count();
-                    let has_slot =
-                        status_before == ProjectStatus::Active && slots_other < app.actual_cap;
+                    let has_slot = app.has_free_slot_for(&tid, &threads);
                     if status_before == ProjectStatus::Active
                         && t.state.kind() != StateKind::Queued
                         && !is_slow_running
@@ -1255,17 +1201,7 @@ impl Host for HubHost {
                     let tid = t.id.clone();
                     let state_before = t.state.kind();
                     let turns_before = t.turns;
-                    let status_before = app.project_status();
-                    let slots_other = threads
-                        .iter()
-                        .filter(|other| {
-                            other.id != tid
-                                && (other.state.kind() == StateKind::Working
-                                    || is_answer_slot(status_before, other, &app.recovered_waiting_tids))
-                        })
-                        .count();
-                    let has_slot =
-                        status_before == ProjectStatus::Active && slots_other < app.actual_cap;
+                    let has_slot = app.has_free_slot_for(&tid, &threads);
                     if matches!(state_before, StateKind::Stopped | StateKind::Failed) {
                         app.slow_tids.remove(&tid);
                     }
@@ -1292,17 +1228,7 @@ impl Host for HubHost {
             HubAction::Pause => {
                 app.hub.send(Command::Pause { slug: SLUG.into() });
                 app.sync_barrier("Pause")?;
-                app.wait_until("project paused", 10.0, |a| {
-                    a.project_status() == ProjectStatus::Paused
-                        && a.threads().iter().all(|t| t.state.kind() != StateKind::Working)
-                })?;
-                let queued_unstarted: BTreeSet<String> = app
-                    .threads()
-                    .into_iter()
-                    .filter(|t| t.state.kind() == StateKind::Queued && t.turns == 0)
-                    .map(|t| t.id)
-                    .collect();
-                app.slow_tids.retain(|tid| queued_unstarted.contains(tid));
+                app.wait_paused("project paused")?;
                 app.sync_barrier("Pause settled")?;
             }
             HubAction::Resume => {
@@ -1419,18 +1345,8 @@ impl Host for HubHost {
             app.step_seq += 1;
             match action {
                 HubAction::StartThread { kind } => {
-                    let (title, prompt) = match kind {
-                        StartKind::Commit => {
-                            let n = app.next_commit_file.min(MAX_THREADS);
-                            app.next_commit_file += 1;
-                            (format!("Work {n}"), format!("job-commit-{n}"))
-                        }
-                        StartKind::Question => ("Ask user".to_owned(), "job-question".to_owned()),
-                        StartKind::Slow => {
-                            started_slow = true;
-                            ("Slow job".to_owned(), "job-slow".to_owned())
-                        }
-                    };
+                    started_slow |= kind == StartKind::Slow;
+                    let (title, prompt) = app.start_prompt(kind);
                     app.hub.send(Command::StartThread {
                         slug: SLUG.into(),
                         title,
@@ -1540,17 +1456,7 @@ impl Host for HubHost {
             }
         }
         if paused {
-            app.wait_until("round paused", 10.0, |a| {
-                a.project_status() == ProjectStatus::Paused
-                    && a.threads().iter().all(|t| t.state.kind() != StateKind::Working)
-            })?;
-            let queued_unstarted: BTreeSet<String> = app
-                .threads()
-                .into_iter()
-                .filter(|t| t.state.kind() == StateKind::Queued && t.turns == 0)
-                .map(|t| t.id)
-                .collect();
-            app.slow_tids.retain(|tid| queued_unstarted.contains(tid));
+            app.wait_paused("round paused")?;
         }
 
         app.settle_workers("round settle")?;
@@ -1573,9 +1479,7 @@ impl Host for HubHost {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if app.owns_root {
-            let _ = std::fs::remove_dir_all(&app.root);
-        }
+        let _ = std::fs::remove_dir_all(&app.root);
     }
 }
 
@@ -1776,67 +1680,39 @@ fn check_invariants(w: &World<'_, ()>) -> Result<(), Failure> {
     Ok(())
 }
 
-struct HubProtocolTest;
+/// The same model run one action at a time, or in concurrent rounds of two.
+struct HubProtocolTest {
+    concurrent: bool,
+}
 
 impl Test for HubProtocolTest {
     type State = ();
     type Action = HubAction;
 
     fn info(&self) -> TestInfo {
+        let (id, description, max_steps, concurrency) = if self.concurrent {
+            (
+                "hub-protocol-concurrent",
+                "Pass-2 concurrent-round (concurrency=2) model test of real Hub + fakeagent against LoomHubProtocol.tla invariants",
+                10,
+                Some(2),
+            )
+        } else {
+            (
+                "hub-protocol",
+                "Pass-2 sequential model test of real Hub + fakeagent against all LoomHubProtocol.tla invariants",
+                12,
+                None,
+            )
+        };
         TestInfo {
-            id: "hub-protocol".to_owned(),
-            description: Some(
-                "Pass-2 sequential model test of real Hub + fakeagent against all LoomHubProtocol.tla invariants"
-                    .to_owned(),
-            ),
-            max_steps: Some(12),
+            id: id.to_owned(),
+            description: Some(description.to_owned()),
+            max_steps: Some(max_steps),
             bug: Some("slot-ceiling".to_owned()),
             services: None,
             hosts: vec!["hub".to_owned()],
-            concurrency: None,
-            allow_pending: None,
-            processes: None,
-        }
-    }
-
-    fn hosts(&self) -> Hosts {
-        Hosts::new().host("hub", HubHost)
-    }
-
-    fn state(&self) {}
-
-    fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<HubAction>> {
-        hub_choices(w)
-    }
-
-    fn act(&self, w: &mut World<'_, ()>, action: HubAction) -> Result<(), Failure> {
-        w.send("hub", action);
-        Ok(())
-    }
-
-    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
-        check_invariants(w)
-    }
-}
-
-struct HubProtocolConcurrentTest;
-
-impl Test for HubProtocolConcurrentTest {
-    type State = ();
-    type Action = HubAction;
-
-    fn info(&self) -> TestInfo {
-        TestInfo {
-            id: "hub-protocol-concurrent".to_owned(),
-            description: Some(
-                "Pass-2 concurrent-round (concurrency=2) model test of real Hub + fakeagent against LoomHubProtocol.tla invariants"
-                    .to_owned(),
-            ),
-            max_steps: Some(10),
-            bug: Some("slot-ceiling".to_owned()),
-            services: None,
-            hosts: vec!["hub".to_owned()],
-            concurrency: Some(2),
+            concurrency,
             allow_pending: None,
             processes: None,
         }
@@ -1967,19 +1843,9 @@ fn spawn_timer_fault_hub(
     fs: &Arc<FaultFs>,
     last_input: &Arc<AtomicI64>,
 ) -> (HubHandle, Receiver<UiEvent>) {
-    let env = [
-        ("FAKEAGENT_SCENARIO", scenario.to_string_lossy().into_owned()),
-        ("FAKEAGENT_LOG", log.to_string_lossy().into_owned()),
-        ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
-        ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
-    ];
-    let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: Arc<dyn loom_engine::Provider> =
-        Arc::new(WithEnv::new(Arc::new(loom_engine::pi::Pi::at(fakeagent_bin())), &env_refs));
-
     let (sink, rx) = hub::channel_sink();
     let mut opts = HubOptions::new(home, sink);
-    opts.providers = Some(vec![pi]);
+    opts.providers = Some(vec![fake_provider(scenario, log)]);
     // Disable background wall-clock ticker: every timer step is driven explicitly via ManualClock + HubHandle::tick.
     opts.tick = Duration::ZERO;
     opts.report_debounce = Duration::from_secs(2);
@@ -2113,7 +1979,7 @@ impl TimerFaultApp {
         let threads = self
             .threads()
             .into_iter()
-            .map(|t| format!("{}:{}", t.id, state_label(t.state.kind())))
+            .map(|t| format!("{}:{:?}", t.id, t.state.kind()))
             .collect();
         TimerFaultSnap {
             now_unix: self.clock.now_unix(),
@@ -2566,8 +2432,8 @@ impl Test for HubTimersFaultsTest {
 
 fn main() -> ExitCode {
     if let Err(err) = serve_tests(vec![
-        Box::new(HubProtocolTest),
-        Box::new(HubProtocolConcurrentTest),
+        Box::new(HubProtocolTest { concurrent: false }),
+        Box::new(HubProtocolTest { concurrent: true }),
         Box::new(HubTimersFaultsTest),
     ]) {
         eprintln!("tear_hub_host: {err}");
