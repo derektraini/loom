@@ -1,8 +1,8 @@
 //! pi flavour of fakeagent: `--mode rpc` (long-lived JSONL commands and events) and
 //! `--mode json` (one-shot). Record shapes follow pi-coding-agent 1.7.0's `docs/rpc.md` and
 //! `docs/json.md`, checked against a live capture (`fixtures/pi/`). The same scenario file
-//! drives it; pi has no permission prompts and no schema output, so `ask_permission` is ignored
-//! and an `envelope` outcome is written as a fenced JSON block.
+//! drives it. `ask_permission` goes through Loom's worker extension protocol, and an `envelope`
+//! outcome is a `loom_respond` call when the run has a schema, else a fenced JSON block.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
@@ -157,17 +157,8 @@ fn init_pi(args: &[String]) -> Result<(Pi, bool), i32> {
         state.existed = true;
         state.save();
     }
-    let store = std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    let record = match (&opened, &store) {
-        (Some(file), _) => Some(file.clone()),
-        (None, Some(root)) if rpc && arg_value(args, "--session-dir").is_none() && !args.iter().any(|a| a == "--no-session") => {
-            let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
-            Some(loom_fakeagent::native::new_pi_session(root, &cwd, &session_id))
-        }
-        _ => None,
-    };
     log_startup(&mut log, args, &role, &session_id, state.existed);
-    let pi = Pi { log, scenario, state, role, session_id, model, model_provider, thinking_level, rx: None, queue: VecDeque::new(), steers: VecDeque::new(), follow_ups: VecDeque::new(), eof: false, abort: false, exit_code: 0, record, current: String::new(), reply: String::new(), cost_before: 0.0, ui_responses: HashMap::new(), ui_seq: 0, extension: arg_value(args, "--extension").map(std::path::PathBuf::from) };
+    let pi = Pi { log, scenario, state, role, session_id, model, model_provider, thinking_level, rx: None, queue: VecDeque::new(), steers: VecDeque::new(), follow_ups: VecDeque::new(), eof: false, abort: false, exit_code: 0, record: opened, current: String::new(), reply: String::new(), cost_before: 0.0, ui_responses: HashMap::new(), ui_seq: 0, extension: arg_value(args, "--extension").map(std::path::PathBuf::from) };
     Ok((pi, rpc))
 }
 
@@ -409,8 +400,8 @@ impl Pi {
         self.say_end(text, stop, error);
     }
 
-    /// Like `say`, but streamed over time: a pause of `delay_ms` after each of the ~3 deltas (as
-    /// the claude fake does), staying responsive to stdin. An abort ends the message there.
+    /// Like `say`, but streamed over time: a pause of `delay_ms` after each of the ~3 deltas,
+    /// staying responsive to stdin. An abort ends the message there.
     fn say_streamed(&mut self, text: &str, delay_ms: u64) -> Flow {
         emit(json!({"type": "message_start", "message": {"role": "assistant", "content": [], "stopReason": "pending"}}));
         let mut acc = String::new();
@@ -439,21 +430,9 @@ impl Pi {
     }
 
     /// Emit one `loom_respond` structured tool call: `toolcall_start`, ~3 `toolcall_delta` chunks
-    /// (`say` first when present), `toolcall_end`, `message_end`, and the terminated `tool_execution_*`.
+    /// (keys in the scenario's order), `toolcall_end`, `message_end`, and the terminated `tool_execution_*`.
     fn emit_loom_respond(&mut self, env: &Value, id: &str, delta_ms: u64) {
-        let body = if env.get("say").is_some() {
-            let mut parts = vec![format!("\"say\":{}", serde_json::to_string(&env["say"]).unwrap_or_else(|_| "\"\"".into()))];
-            if let Some(obj) = env.as_object() {
-                for (k, v) in obj {
-                    if k != "say" {
-                        parts.push(format!("{}:{}", serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()), serde_json::to_string(v).unwrap_or_else(|_| "null".into())));
-                    }
-                }
-            }
-            format!("{{{}}}", parts.join(","))
-        } else {
-            serde_json::to_string(env).unwrap_or_else(|_| "{}".into())
-        };
+        let body = serde_json::to_string(env).unwrap_or_default();
         emit(json!({"type": "message_start", "message": {"role": "assistant", "content": [], "stopReason": "pending"}}));
         emit(json!({"type": "message_update", "usage": self.usage(), "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 0, "id": id, "toolName": "loom_respond"}}));
         let chars: Vec<char> = body.chars().collect();
@@ -505,8 +484,8 @@ impl Pi {
         self.log.push(if follow_up { "followed_up" } else { "steered" }, json!({"turn": self.state.turns, "text": text, "at": at}));
     }
 
-    /// A tool boundary: take every queued steer into the run. Each gets a short reply, like the
-    /// claude fake's `Noted: …`.
+    /// A tool boundary: take every queued steer into the run. Each gets a short
+    /// reply, `Noted: …`.
     fn take_steers(&mut self) -> Flow {
         if self.rx.is_none() {
             return Flow::Next;
@@ -754,11 +733,10 @@ impl Pi {
     }
 
     fn step_rate_limit(&mut self, rl: &Value) -> Flow {
-        // The claude fake's keys: `status` ("rejected" by default; anything else is only a
-        // meter warning, which pi never reports, so it does nothing here), `resets_in_secs`,
-        // and `no_reset`. pi learns a reset time only from a 429's retry-after, which Loom's
-        // worker extension reports as the `__loom_retry_after__` status. So unlike claude,
-        // a limit with no reset key at all carries no reset time.
+        // Keys: `status` ("rejected" by default; anything else is a warning, which pi never
+        // reports, so it does nothing here), `resets_in_secs`, `resets_at` and `no_reset`. pi
+        // learns a reset time only from a 429's retry-after, which Loom's worker extension
+        // reports as the `__loom_retry_after__` status. With no reset key there is no reset time.
         if rl["status"].as_str().is_some_and(|s| s != "rejected") {
             return Flow::Next;
         }
@@ -806,7 +784,7 @@ impl Pi {
         } else if let Some(ms) = step["sleep_ms"].as_u64() {
             return if self.pump(Duration::from_millis(ms), true) { Flow::Next } else { Flow::Abort };
         } else if let Some(msg) = step["result_error"].as_str() {
-            // An error stop ends the run, as it does on real pi (and in the claude fake).
+            // An error stop ends the run, as it does on real pi.
             self.say("", "error", Some(msg));
             return Flow::End;
         } else if let Some(path) = step["wait_for"].as_str() {

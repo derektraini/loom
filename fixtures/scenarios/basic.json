@@ -15,8 +15,7 @@
     },
     {
       "when": {"role": "coordinator", "event": "thread_reports"},
-      "envelope": {"say": "The thread reported back.", "actions": []},
-      "usage": {"input_tokens": 300, "output_tokens": 40, "total_cost_usd": 0.002}
+      "envelope": {"say": "The thread reported back.", "actions": []}
     },
     {
       "when": {"role": "coordinator", "contains": "plain text please"},
@@ -51,7 +50,6 @@
     {
       "when": {"role": "thread", "contains": "do the work"},
       "script": [
-        {"thinking": "I should touch the file, then commit."},
         {"text": "Working on it...", "delay_ms": 20},
         {"tool": "Bash", "input": {"command": "touch fix.txt", "description": "Create fix.txt"}, "ask_permission": true, "result": "ok"},
         {"fs": {"write": "fix.txt", "content": "ok\n"}},
@@ -107,8 +105,7 @@
     },
     {
       "when": {"role": "thread", "contains": "expensive"},
-      "script": [{"text": "that was a big one"}],
-      "usage": {"input_tokens": 5000, "output_tokens": 900, "context_window": 1000000}
+      "script": [{"text": "that was a big one"}]
     },
     {
       "when": {"role": "thread", "contains": "which turn", "turn": 1},
