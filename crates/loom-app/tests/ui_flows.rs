@@ -1323,7 +1323,8 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
     let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "start");
-    pump_until(&mut rt, 15.0, "thread exists", |rt| rt.state.thread("t-0001").is_some());
+    // The turn must end first: the header moves its buttons then, and a click could miss them.
+    pump_until(&mut rt, 15.0, "thread finished", |rt| rt.state.thread("t-0001").is_some_and(|t| !t.last_report.is_empty() && !matches!(t.state.kind(), StateKind::Queued | StateKind::Working)));
     click(&mut rt, "thread-card:t-0001");
     pump_until(&mut rt, 5.0, "thread details trigger", |rt| has(rt, "thread-details"));
     click(&mut rt, "thread-menu");
