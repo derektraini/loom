@@ -64,8 +64,8 @@ pub fn configured_identity_with_env(dir: &Path, extra_env: &[(String, String)]) 
     // A project `PATH` can choose another git, whose own config also counts.
     let bin = if extra_env.iter().any(|(k, _)| k == "PATH") { "git".into() } else { loom_engine::resolve::git_program() };
     let mut cmd = Command::new(bin);
-    cmd.arg("-C")
-        .arg(dir)
+    // Start in `dir`, so a relative entry in that `PATH` means what it means to the worker.
+    cmd.current_dir(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "config", "--get-regexp", "-z", r"^user\.(name|email)$"])
         .env("PATH", loom_engine::resolve::child_path_env())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -3194,6 +3194,8 @@ line5
         fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let from_path = configured_identity_with_env(&repo, &[("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]);
         assert_eq!(from_path.name.as_deref(), Some("From Project Git"));
+        let relative = configured_identity_with_env(&repo, &[("PATH".into(), "../bin:/usr/bin:/bin".into())]);
+        assert_eq!(relative.name.as_deref(), Some("From Project Git"));
     }
 
     #[test]
