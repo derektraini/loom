@@ -666,7 +666,7 @@ mod tests {
     use std::fs;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = loom_engine::proc::output_locked(std::process::Command::new("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")).unwrap();
+        let out = loom_engine::proc::output_locked(std::process::Command::new(loom_engine::resolve::git_program()).arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")).unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 

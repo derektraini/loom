@@ -998,7 +998,7 @@ pub struct SignPushSpec<'a> {
 /// Run git with the login-shell `PATH` so credential helpers (such as `gh`) are found even when
 /// Loom was launched from Finder. Always non-interactive so editors and SSH prompts never hang.
 fn git_remote(dir: &Path, args: &[&str]) -> Result<git::Out> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -1841,7 +1841,7 @@ fn run_git_host(dir: &Path, args: &[&str]) -> Result<git::Out> {
 }
 
 fn run_git_host_bytes(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, String)> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -1886,7 +1886,7 @@ fn run_commit_tree_signed(
     stdin_bytes: &[u8],
     timeout: Duration,
 ) -> Result<git::Out> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -3135,7 +3135,7 @@ subject line\n\n# kept comment\n";
     }
 
     fn tgit(dir: &Path, args: &[&str]) -> String {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
