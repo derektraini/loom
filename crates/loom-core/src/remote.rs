@@ -347,17 +347,10 @@ fn wait_bounded(child: &mut std::process::Child, args: &[&str], timeout: Duratio
 
 /// Run a non-interactive git command with a bounded timeout and process-group kill on timeout.
 pub fn run_git_bounded(dir: &Path, args: &[&str], timeout: Duration) -> Result<git::Out> {
-    let mut cmd = git::git_cmd(dir, args);
-    cmd.env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_EDITOR", "true")
-        .env("GIT_SEQUENCE_EDITOR", "true")
-        .env("GIT_MERGE_AUTOEDIT", "no")
-        .stdin(Stdio::null())
+    let mut cmd = git::git_remote_cmd(dir, args);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

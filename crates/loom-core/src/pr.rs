@@ -995,18 +995,8 @@ pub struct SignPushSpec<'a> {
     pub sign_timeout: Duration,
 }
 
-/// Run git with the login-shell `PATH` so credential helpers (such as `gh`) are found even when
-/// Loom was launched from Finder. Always non-interactive so editors and SSH prompts never hang.
 fn git_remote(dir: &Path, args: &[&str]) -> Result<git::Out> {
-    let mut cmd = git::git_cmd(dir, args);
-    cmd.env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_EDITOR", "true")
-        .env("GIT_SEQUENCE_EDITOR", "true")
-        .env("GIT_MERGE_AUTOEDIT", "no");
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
-    let out = loom_engine::proc::output_locked(&mut cmd).with_context(|| format!("run git {}", args.join(" ")))?;
+    let out = loom_engine::proc::output_locked(&mut git::git_remote_cmd(dir, args)).with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(git::Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
 

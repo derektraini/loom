@@ -37,6 +37,20 @@ pub(crate) fn git_cmd(dir: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Comma
     cmd
 }
 
+/// Like [`git_cmd`], with the login-shell `PATH` so credential helpers (such as `gh`) are found even when
+/// Loom was launched from Finder. Always non-interactive so editors and SSH prompts never hang.
+pub(crate) fn git_remote_cmd(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = git_cmd(dir, args);
+    cmd.env("PATH", loom_engine::resolve::child_path_env())
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("GIT_MERGE_AUTOEDIT", "no");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    cmd
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
     // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
     let out = loom_engine::proc::output_locked(&mut git_cmd(dir, args))
