@@ -8,22 +8,20 @@
 #   4. Validate or scaffold GitHub Release notes (`scripts/release-notes.sh`).
 #   5. Create and push tag `v<version>`.
 #   6. Publish the GitHub Release on `github.com/derektraini/loom` with DMG + `.sha256`.
-#   7. Update `Casks/loom-studio.rb` via `scripts/update-cask.sh` (and optionally sync a tap).
 #
 # Usage:
 #   scripts/release.sh [<version-or-tag>] [options]
 #
 # Options:
 #   --dry-run              Verify preflight, gate, and build/DMG/SHA-256, and preview tag,
-#                          GitHub Release, and Homebrew cask steps without mutating git tags,
-#                          GitHub Releases, or Casks/loom-studio.rb.
+#                          and GitHub Release steps without mutating git tags or GitHub
+#                          Releases.
 #   --skip-gate            Skip `./bin/agent-cli gate` (use only if already verified on HEAD).
 #   --skip-preflight       Skip `scripts/release_checks.py preflight` (docs, changelog, photos).
 #   --no-build             Reuse the existing `$LOOM_BUILD_ROOT/Loom.app` (passes `--no-build`
 #                          to `scripts/dist.sh`).
 #   --notes-file <path>    Use an existing Markdown file for GitHub Release notes.
 #   --prev <tag>           Previous release tag for compare links (passed to release-notes.sh).
-#   --tap <path>           Path to local `derektraini/homebrew-tap` clone (`--sync-tap`).
 #   --resume               Resume an interrupted release on HEAD (reuses existing tag/release on
 #                          HEAD and runs only the remaining steps).
 #   --unsigned-tag         Create an annotated tag (`git tag -a`) instead of signed (`git tag -s`).
@@ -39,14 +37,13 @@ One-command release script for Loom (signed via scripts/sign.sh, no Developer ID
 Defaults <version-or-tag> to the workspace version in Cargo.toml.
 
 Options:
-  --dry-run              Verify clean main, gate, and DMG/SHA-256; preview tag, GitHub Release,
-                         and Homebrew cask update without mutating them.
+  --dry-run              Verify clean main, gate, and DMG/SHA-256; preview tag and GitHub Release
+                         without mutating them.
   --skip-gate            Skip ./bin/agent-cli gate (when already verified on HEAD).
   --skip-preflight       Skip scripts/release_checks.py preflight (docs, changelog, photos).
   --no-build             Reuse existing \$LOOM_BUILD_ROOT/Loom.app when packaging the DMG.
   --notes-file <path>    Use an existing Markdown file for GitHub Release notes.
   --prev <tag>           Previous release tag for compare links (passed to release-notes.sh).
-  --tap <path>           Local derektraini/homebrew-tap clone to sync Casks/loom-studio.rb into.
   --resume               Continue an interrupted release on HEAD (skips already-completed tag,
                          push, or GitHub Release steps after verifying commit match).
   --unsigned-tag         Use \`git tag -a\` instead of \`git tag -s\`.
@@ -71,7 +68,6 @@ skip_preflight=0
 no_build=0
 notes_file=""
 prev_tag=""
-tap_path=""
 resume=0
 unsigned_tag=0
 allow_non_main=0
@@ -106,11 +102,6 @@ while [ "$#" -gt 0 ]; do
     --prev)
       prev_tag="${2:-}"
       [ -n "$prev_tag" ] || { echo "error: --prev requires a tag such as v0.12.0" >&2; exit 2; }
-      shift 2
-      ;;
-    --tap)
-      tap_path="${2:-}"
-      [ -n "$tap_path" ] || { echo "error: --tap requires a directory path" >&2; exit 2; }
       shift 2
       ;;
     --resume)
@@ -152,8 +143,8 @@ die() {
   exit 1
 }
 
-# ── [1/7] Preflight: version, git state, remote, and tools ────────────────────
-step "1/7" "Preflight checks"
+# ── [1/6] Preflight: version, git state, remote, and tools ────────────────────
+step "1/6" "Preflight checks"
 
 cargo_version="$(grep -m1 '^version' "$repo_root/Cargo.toml" | sed -E 's/.*"(.*)".*/\1/' || true)"
 [ -n "$cargo_version" ] || die "could not read workspace version from Cargo.toml"
@@ -223,10 +214,6 @@ if ! grep -Eq "^##[[:space:]]+${version//./\\.}[[:space:]]+\(" "$repo_root/CHANG
   fi
 fi
 
-if [ -n "$tap_path" ]; then
-  [ -d "$tap_path/Casks" ] || die "Homebrew tap Casks directory not found at $tap_path/Casks"
-fi
-
 if [ -n "$notes_file" ]; then
   [ -f "$notes_file" ] || die "release notes file not found: $notes_file"
   [ -s "$notes_file" ] || die "release notes file is empty: $notes_file"
@@ -277,7 +264,7 @@ if [ "$dry_run" = 0 ]; then
     if [ "$resume" = 1 ]; then
       release_exists=1
     else
-      die "GitHub Release $tag already exists on $gh_host/$gh_repo (pass --resume to finish updating the Homebrew cask)"
+      die "GitHub Release $tag already exists on $gh_host/$gh_repo (nothing left to publish; pass --resume to re-check it)"
     fi
   fi
 fi
@@ -310,24 +297,24 @@ else
   echo "mode:     publish"
 fi
 
-# ── [2/7] Gate verification ──────────────────────────────────────────────────
+# ── [2/6] Gate verification ──────────────────────────────────────────────────
 if [ "$skip_gate" = 1 ]; then
-  step "2/7" "Gate skipped (--skip-gate)"
+  step "2/6" "Gate skipped (--skip-gate)"
 else
-  step "2/7" "Running ./bin/agent-cli gate"
+  step "2/6" "Running ./bin/agent-cli gate"
   "$repo_root/bin/agent-cli" gate
 fi
 
-# ── [3/7] Build release Loom.app, DMG (no notarization), and SHA-256 ─────────
+# ── [3/6] Build release Loom.app, DMG (no notarization), and SHA-256 ─────────
 dmg_name="Loom-${version}.dmg"
 sha256=""
 dmg_path=""
 sha_path=""
 
 if [ "$release_exists" = 1 ]; then
-  step "3/7" "Skipping DMG build (--resume: GitHub Release $tag already exists)"
+  step "3/6" "Skipping DMG build (--resume: GitHub Release $tag already exists)"
 else
-  step "3/7" "Building release Loom.app and DMG (no Developer ID notarization)"
+  step "3/6" "Building release Loom.app and DMG (no Developer ID notarization)"
 
   dist_args=(--no-notarize)
   if [ "$no_build" = 1 ]; then
@@ -354,11 +341,11 @@ else
   echo "sha256:   $sha256"
 fi
 
-# ── [4/7] Prepare and validate GitHub Release notes ──────────────────────────
+# ── [4/6] Prepare and validate GitHub Release notes ──────────────────────────
 if [ "$release_exists" = 1 ]; then
-  step "4/7" "Skipping release notes (--resume: GitHub Release $tag already exists)"
+  step "4/6" "Skipping release notes (--resume: GitHub Release $tag already exists)"
 else
-  step "4/7" "Preparing GitHub Release notes"
+  step "4/6" "Preparing GitHub Release notes"
 
   if [ -z "$notes_file" ]; then
     notes_file="$repo_root/.scratch/release-notes-${tag}.md"
@@ -465,8 +452,8 @@ PY
   fi
 fi
 
-# ── [5/7] Tag the release ────────────────────────────────────────────────────
-step "5/7" "Tagging $tag on $head_short"
+# ── [5/6] Tag the release ────────────────────────────────────────────────────
+step "5/6" "Tagging $tag on $head_short"
 
 tag_flag="-s"
 if [ "$unsigned_tag" = 1 ]; then
@@ -497,8 +484,8 @@ else
   fi
 fi
 
-# ── [6/7] Publish GitHub Release ─────────────────────────────────────────────
-step "6/7" "Publishing GitHub Release $tag"
+# ── [6/6] Publish GitHub Release ─────────────────────────────────────────────
+step "6/6" "Publishing GitHub Release $tag"
 
 if [ "$release_exists" = 1 ]; then
   echo "GitHub Release $tag already exists on $gh_host/$gh_repo; skipping gh release create."
@@ -512,34 +499,12 @@ else
     --verify-tag
 fi
 
-# ── [7/7] Update Homebrew cask ───────────────────────────────────────────────
-step "7/7" "Updating Homebrew cask (Casks/loom-studio.rb)"
-
-cask_args=("$tag")
-if [ -n "$sha256" ]; then
-  cask_args+=(--sha256 "$sha256")
-fi
-if [ -n "$tap_path" ]; then
-  cask_args+=(--sync-tap "$tap_path")
-fi
-
 if [ "$dry_run" = 1 ]; then
-  echo "[dry-run] would run: scripts/update-cask.sh ${cask_args[*]}"
-  printf '\nDry run complete. No tags, GitHub Releases, or Homebrew cask files were modified.\n'
+  printf '\nDry run complete. No tags or GitHub Releases were modified.\n'
 else
-  "$repo_root/scripts/update-cask.sh" "${cask_args[@]}"
   printf '\nRelease %s published.\n' "$tag"
-  echo "Review Casks/loom-studio.rb, then commit and push the cask bump:"
-  echo "  git diff Casks/loom-studio.rb"
-  if [ -n "$tap_path" ]; then
-    echo "  git -C \"$tap_path\" diff Casks/loom-studio.rb"
-  fi
   echo ""
   echo "Next: update local /Applications/Loom.app and validate the update path for other users:"
   echo "  loomctl update"
-  if [ -n "$tap_path" ]; then
-    echo "  python3 scripts/release_checks.py postflight --version $version --tap \"$tap_path\""
-  else
-    echo "  python3 scripts/release_checks.py postflight --version $version"
-  fi
+  echo "  python3 scripts/release_checks.py postflight --version $version"
 fi

@@ -7,10 +7,10 @@ Stdlib-only, fast, and supports `--json` for machine-readable output.
 Subcommands:
   preflight     Run docs, changelog/version, stale-photos, and release-notes checks.
   notes         Validate a GitHub Release notes file against docs/release-notes-template.md.
-  publish-plan  Resolve the main host checkout, release notes path, Homebrew tap, and exact
+  publish-plan  Resolve the main host checkout, release notes path, and exact
                 host/Rex-pane commands for one-shot publishing.
   postflight    Validate local /Applications/Loom.app, GitHub Release assets + SHA-256,
-                Homebrew cask parity, and update path (loomctl update --check + install.sh).
+                and update path (loomctl update --check + install.sh).
 """
 import argparse
 import json
@@ -800,67 +800,7 @@ def check_github_release(version, release_json_path=None, skip_network=False):
     )
 
 
-# ── Postflight 3: Homebrew cask parity ───────────────────────────────────────
-def check_cask(root=ROOT, version=None, cask_path=None, tap_path=None, expected_sha256=None, expected_asset_id=None):
-    findings = []
-    cask = Path(cask_path) if cask_path else (root / "Casks/loom-studio.rb")
-    if not cask.is_file():
-        findings.append(_finding("error", "cask_missing", str(cask), "Casks/loom-studio.rb not found"))
-        return _summarize_check("cask", findings)
-
-    text = cask.read_text(encoding="utf-8", errors="ignore")
-    m_ver = re.search(r'^\s*version\s+"([^"]+)"', text, re.M)
-    m_sha = re.search(r'^\s*sha256\s+"([^"]+)"', text, re.M)
-    m_id = re.search(r"/releases/assets/(\d+)", text)
-
-    cask_ver = m_ver.group(1) if m_ver else None
-    cask_sha = m_sha.group(1).lower() if m_sha else None
-    cask_id = m_id.group(1) if m_id else None
-
-    if version and cask_ver != version:
-        findings.append(
-            _finding("error", "cask_version_mismatch", str(cask), f"cask version is `{cask_ver}`, expected `{version}`")
-        )
-    if not cask_sha or not SHA256_RE.match(cask_sha):
-        findings.append(_finding("error", "cask_sha_invalid", str(cask), f"invalid cask sha256 `{cask_sha}`"))
-    elif expected_sha256 and cask_sha != expected_sha256.lower():
-        findings.append(
-            _finding(
-                "error",
-                "cask_sha_mismatch",
-                str(cask),
-                f"cask sha256 ({cask_sha[:12]}...) does not match GitHub Release ({expected_sha256.lower()[:12]}...)",
-            )
-        )
-    if not cask_id:
-        findings.append(_finding("error", "cask_asset_id_missing", str(cask), "no /releases/assets/<id> URL found"))
-    elif expected_asset_id and cask_id != str(expected_asset_id):
-        findings.append(
-            _finding(
-                "error",
-                "cask_asset_id_mismatch",
-                str(cask),
-                f"cask asset id `{cask_id}` does not match GitHub Release DMG asset id `{expected_asset_id}`",
-            )
-        )
-
-    if tap_path:
-        tap_cask = Path(tap_path) / "Casks/loom-studio.rb"
-        if not tap_cask.is_file():
-            findings.append(_finding("error", "tap_cask_missing", str(tap_cask), "tap Casks/loom-studio.rb not found"))
-        elif tap_cask.read_text(encoding="utf-8", errors="ignore") != text:
-            findings.append(
-                _finding("error", "tap_cask_drift", str(tap_cask), "tap Casks/loom-studio.rb differs from repo Casks/loom-studio.rb")
-            )
-
-    return _summarize_check(
-        "cask",
-        findings,
-        {"version": cask_ver, "sha256": cask_sha, "asset_id": cask_id},
-    )
-
-
-# ── Postflight 4: Update path for other users (loomctl update + install.sh) ──
+# ── Postflight 3: Update path for other users (loomctl update + install.sh) ──
 def check_update_path(root=ROOT, version=None, app_path="/Applications/Loom.app", loomctl_bin=None, skip_network=False):
     findings = []
     install_sh = root / "scripts/install.sh"
@@ -928,8 +868,8 @@ def resolve_main_checkout(root=ROOT):
     return resolved_root
 
 
-def build_publish_plan(root=ROOT, version=None, notes_file=None, tap_path=None, strict=False):
-    """Resolve host checkout, notes file, tap path, and exact Rex-pane publish commands."""
+def build_publish_plan(root=ROOT, version=None, notes_file=None, strict=False):
+    """Resolve host checkout, notes file, and exact Rex-pane publish commands."""
     findings = []
     current_checkout = Path(root).resolve()
     main_checkout = resolve_main_checkout(current_checkout)
@@ -977,39 +917,8 @@ def build_publish_plan(root=ROOT, version=None, notes_file=None, tap_path=None, 
             )
         )
 
-    # Resolve Homebrew tap clone.
-    resolved_tap = None
-    if tap_path:
-        p = Path(tap_path).expanduser().resolve()
-        if (p / "Casks").is_dir():
-            resolved_tap = p
-        else:
-            findings.append(
-                _finding(
-                    "error",
-                    "publish_plan_tap_invalid",
-                    str(p),
-                    f"Homebrew tap Casks directory not found at {p / 'Casks'}",
-                )
-            )
-    else:
-        default_tap = (Path.home() / "Developer/homebrew-tap").resolve()
-        if (default_tap / "Casks").is_dir():
-            resolved_tap = default_tap
-        else:
-            findings.append(
-                _finding(
-                    "warn",
-                    "publish_plan_tap_not_found",
-                    str(default_tap),
-                    "default Homebrew tap clone not found; pass `--tap <path>` if syncing derektraini/homebrew-tap",
-                )
-            )
-
     q_notes = shlex.quote(str(resolved_notes))
-    tap_flag = f" --tap {shlex.quote(str(resolved_tap))}" if resolved_tap else ""
-    cask_msg = shlex.quote(f"chore(cask): update loom-studio cask to {tag}")
-    postflight_cmd = f"python3 scripts/release_checks.py postflight --version {shlex.quote(version)}{tap_flag}"
+    postflight_cmd = f"python3 scripts/release_checks.py postflight --version {shlex.quote(version)}"
     update_local_cmd = f"loomctl update {shlex.quote(tag)}"
     deferred_update_cmd = (
         "while loomctl status 2>/dev/null | grep -Eq '[[:space:]](Working|Queued|Merging)[[:space:]]'; "
@@ -1024,23 +933,12 @@ def build_publish_plan(root=ROOT, version=None, notes_file=None, tap_path=None, 
             "&& git merge --ff-only origin/main"
         ),
         "dry_run": f"scripts/release.sh --dry-run --skip-gate --notes-file {q_notes}",
-        "publish": f"scripts/release.sh --skip-gate --no-build --notes-file {q_notes}{tap_flag}",
-        "resume": f"scripts/release.sh --resume --skip-gate --no-build --notes-file {q_notes}{tap_flag}",
-        "commit_cask_loom": (
-            f"git add Casks/loom-studio.rb && git commit -m {cask_msg} && git push origin main"
-        ),
+        "publish": f"scripts/release.sh --skip-gate --no-build --notes-file {q_notes}",
+        "resume": f"scripts/release.sh --resume --skip-gate --no-build --notes-file {q_notes}",
         "update_local": update_local_cmd,
         "deferred_update_local": deferred_update_cmd,
         "postflight": postflight_cmd,
     }
-    if resolved_tap:
-        q_tap = shlex.quote(str(resolved_tap))
-        commands["commit_cask_tap"] = (
-            f"git -C {q_tap} add Casks/loom-studio.rb "
-            f"&& git -C {q_tap} commit -m {cask_msg} "
-            f"&& git -C {q_tap} push origin main"
-        )
-
     plan = {
         "version": version,
         "tag": tag,
@@ -1049,7 +947,6 @@ def build_publish_plan(root=ROOT, version=None, notes_file=None, tap_path=None, 
         "main_checkout": str(main_checkout),
         "notes_file": str(resolved_notes),
         "notes_file_exists": notes_exists,
-        "tap_path": str(resolved_tap) if resolved_tap else None,
         "commands": commands,
     }
     return _summarize_check("publish_plan", findings, plan)
@@ -1070,7 +967,6 @@ def _emit(payload, as_json):
     if plan:
         print(f"  main_checkout: {plan['main_checkout']} (worktree={plan['is_worktree']})")
         print(f"  notes_file:    {plan['notes_file']} (exists={plan['notes_file_exists']})")
-        print(f"  tap_path:      {plan['tap_path'] or '<none>'}")
         for key, cmd in plan["commands"].items():
             print(f"  cmd.{key}: {cmd}")
 
@@ -1099,15 +995,12 @@ def main(argv=None):
     p_plan = sub.add_parser("publish-plan", help="Resolve main checkout, paths, and exact host/Rex-pane publish commands")
     p_plan.add_argument("--version", help="Target semver (defaults to Cargo.toml workspace version)")
     p_plan.add_argument("--notes-file", help="Path to release notes markdown file")
-    p_plan.add_argument("--tap", help="Path to local derektraini/homebrew-tap clone")
     p_plan.add_argument("--strict", action="store_true", help="Fail if the release notes file does not exist yet")
     p_plan.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_post = sub.add_parser("postflight", help="Validate local app, GitHub Release, Homebrew cask, and update path")
+    p_post = sub.add_parser("postflight", help="Validate local app, GitHub Release, and update path")
     p_post.add_argument("--version", help="Target semver (defaults to Cargo.toml workspace version)")
     p_post.add_argument("--app", default="/Applications/Loom.app", help="Local Loom.app path")
-    p_post.add_argument("--cask", help="Path to Casks/loom-studio.rb")
-    p_post.add_argument("--tap", help="Path to local derektraini/homebrew-tap clone")
     p_post.add_argument("--release-json", help="Path to cached gh release view JSON (for offline verification/tests)")
     p_post.add_argument("--loomctl", help="Path to loomctl binary")
     p_post.add_argument("--skip-network", action="store_true", help="Skip gh release view and loomctl update --check")
@@ -1147,25 +1040,15 @@ def main(argv=None):
             ROOT,
             version=version,
             notes_file=args.notes_file,
-            tap_path=args.tap,
             strict=args.strict,
         )
         plan_meta = plan_chk.get("meta")
         checks = [plan_chk]
     else:
         rel_chk = check_github_release(version, release_json_path=args.release_json, skip_network=args.skip_network)
-        rel_meta = rel_chk.get("meta") or {}
         checks = [
             check_local_app(version, app_path=args.app, loomctl_bin=args.loomctl),
             rel_chk,
-            check_cask(
-                ROOT,
-                version=version,
-                cask_path=args.cask,
-                tap_path=args.tap,
-                expected_sha256=rel_meta.get("sha256"),
-                expected_asset_id=rel_meta.get("dmg_asset_id"),
-            ),
             check_update_path(
                 ROOT,
                 version=version,

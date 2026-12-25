@@ -46,22 +46,8 @@ To upgrade later in place:
 loomctl update
 ```
 
-### Homebrew cask
-
-```bash
-brew tap derektraini/tap
-brew trust --cask derektraini/tap/loom-studio
-brew install --cask loom-studio
-```
-
-To upgrade via Homebrew:
-
-```bash
-brew upgrade --cask loom-studio
-```
-
 > [!TIP]
-> Both the one-line installer and the Homebrew cask install `pi-coding-agent` if missing, clear macOS quarantine automatically, and place `loomctl` on your `PATH`.
+> The one-line installer installs `pi-coding-agent` if missing, clears macOS quarantine automatically, and places `loomctl` on your `PATH`.
 
 <details>
 <summary><strong>Install from a release DMG instead</strong></summary>
@@ -184,7 +170,7 @@ Press `⌘J` to open your own shell directly in the project's repository (with a
 
 ## Command line tools
 
-`loomctl` ships inside `Loom.app/Contents/MacOS/loomctl` (symlinked to `/opt/homebrew/bin/loomctl` by the installer and Homebrew cask):
+`loomctl` ships inside `Loom.app/Contents/MacOS/loomctl` (symlinked to `/opt/homebrew/bin/loomctl` by the installer):
 
 | Command | What it does |
 | --- | --- |

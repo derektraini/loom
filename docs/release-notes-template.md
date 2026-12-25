@@ -75,20 +75,8 @@ loomctl update
 bash <(gh api repos/derektraini/loom/contents/scripts/install.sh -H "Accept: application/vnd.github.raw") vX.Y.Z
 ```
 
-### Homebrew cask
-
-```bash
-# Upgrade:
-brew upgrade --cask loom-studio
-
-# First-time install:
-brew tap derektraini/tap
-brew trust --cask derektraini/tap/loom-studio
-brew install --cask loom-studio
-```
-
 > [!TIP]
-> Both `loomctl update` and the Homebrew cask verify the SHA-256 checksum, clear macOS quarantine automatically, and keep `loomctl` on your `PATH`.
+> `loomctl update` verifies the SHA-256 checksum, clears macOS quarantine automatically, and keeps `loomctl` on your `PATH`.
 
 <details>
 <summary><strong>Manual DMG download and Gatekeeper steps</strong></summary>
@@ -124,7 +112,7 @@ SHA256_PLACEHOLDER  Loom-X.Y.Z.dmg
 
 ## Known issues
 
-- **Not notarized yet.** Manual DMG installs require one-time Gatekeeper approval until we configure a Developer ID Application certificate. Both `loomctl update`, `install.sh`, and the Homebrew cask clear quarantine automatically.
+- **Not notarized yet.** Manual DMG installs require one-time Gatekeeper approval until we configure a Developer ID Application certificate. Both `loomctl update` and `install.sh` clear quarantine automatically.
 - **Short issue name.** One-line user impact and workaround, if any.
 
 Full technical changelog: [CHANGELOG.md](https://github.com/derektraini/loom/blob/vX.Y.Z/CHANGELOG.md#CHANGELOG_ANCHOR) · Full diff: [`vPREV...vX.Y.Z`](https://github.com/derektraini/loom/compare/vPREV...vX.Y.Z) · Known gaps: [STATUS.md](https://github.com/derektraini/loom/blob/vX.Y.Z/STATUS.md)

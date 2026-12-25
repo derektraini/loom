@@ -47,11 +47,11 @@ Because agent sandboxes can block commit signing, DMG packaging (`hdiutil`/`code
 - **Phase B (Host publish, auto-driven via Rex pane):** Once the prep PR is merged to `origin/main`
   (or when `/release` is invoked on an already-merged release), `/release` runs
   `python3 scripts/release_checks.py publish-plan --version X.Y.Z --json` to resolve the main host
-  checkout, absolute worktree release-notes path, Homebrew tap clone, and exact commands, then
+  checkout, absolute worktree release-notes path, and exact commands, then
   drives every host-only step automatically via a Rex pane (`pane_run` / `pane_wait` /
   `pane_close`, or directly when already in a host/Rex shell): syncing `main`, dry-run, explicit
   approval gate, signed tag (`needs_human` → `pane_wait` for Touch ID), `scripts/dist.sh --no-notarize`,
-  GitHub Release, Homebrew cask bump and push in both repos, local `/Applications/Loom.app` update
+  GitHub Release, local `/Applications/Loom.app` update
   (handed off to a persistent Rex pane when running inside a Loom worker thread so the swap runs
   the moment the turn ends), and `scripts/release_checks.py postflight`.
 
@@ -84,28 +84,27 @@ publish commands in Terminal.
 
    ```bash
    # Preview every step (verifies clean main, gate, release build/DMG/SHA-256, and scaffolds notes)
-   # without creating tags, publishing a GitHub Release, or modifying Casks/loom-studio.rb:
+   # without creating tags or publishing a GitHub Release:
    scripts/release.sh --dry-run
 
    # Edit .scratch/release-notes-vX.Y.Z.md (Highlights, What changed, Known issues), then publish:
-   scripts/release.sh --notes-file .scratch/release-notes-vX.Y.Z.md --tap ~/Developer/homebrew-tap
+   scripts/release.sh --notes-file .scratch/release-notes-vX.Y.Z.md
    ```
 
    `scripts/release.sh` runs without Developer ID notarization (`scripts/dist.sh --no-notarize`).
    It checks clean `main` and `./bin/agent-cli gate` (pass `--skip-gate` if already verified on
    `HEAD`, `--no-build` to reuse `target/Loom.app`, or `--unsigned-tag` for `git tag -a`). It
    builds the release `Loom.app` and DMG, checks the SHA-256 checksum, and refreshes the digest
-   in the release notes file. Next, it creates and pushes `vX.Y.Z`, publishes the GitHub Release
-   with the DMG and `.sha256`, and runs `scripts/update-cask.sh` to bump `Casks/loom-studio.rb`.
-   Commit and push `Casks/loom-studio.rb` in both repos afterward, then update local Loom
+   in the release notes file. Next, it creates and pushes `vX.Y.Z` and publishes the GitHub Release
+   with the DMG and `.sha256`. Afterward, update local Loom
    (`loomctl update`) and validate the update path for other users with
-   `python3 scripts/release_checks.py postflight --version X.Y.Z --tap ~/Developer/homebrew-tap`.
+   `python3 scripts/release_checks.py postflight --version X.Y.Z`.
 
    If a run fails partway through (for example, a transient `gh` or network error after the tag
    was pushed), re-run with `--resume` on the same `HEAD`:
 
    ```bash
-   scripts/release.sh --resume --skip-gate --notes-file .scratch/release-notes-vX.Y.Z.md --tap ~/Developer/homebrew-tap
+   scripts/release.sh --resume --skip-gate --notes-file .scratch/release-notes-vX.Y.Z.md
    ```
 
    `--resume` checks that any existing local or remote `vX.Y.Z` tag points to `HEAD`. It skips
@@ -129,11 +128,6 @@ publish commands in Terminal.
       **Highlights**, **What changed**, and **Known issues**. Do not paste `CHANGELOG.md` verbatim
       (see [Release notes](#release-notes)). Publish with
       `gh release create vX.Y.Z <dmg> <dmg>.sha256 --title "Loom X.Y.Z" --notes-file .scratch/release-notes-vX.Y.Z.md --verify-tag`.
-   4. **Update the Homebrew cask.** Run
-      `scripts/update-cask.sh vX.Y.Z --sync-tap <path-to-homebrew-tap>`. This rewrites `version`,
-      `sha256`, and the asset id in `Casks/loom-studio.rb` and copies it into your local clone
-      of `derektraini/homebrew-tap`. Commit and push `Casks/loom-studio.rb` in both repos.
-
    </details>
 
 ## Release notes
@@ -164,23 +158,4 @@ The script fills in the version, release date, `Built after #NNN`, previous tag 
    infrastructure) and manual DMG install steps inside `<details>` blocks. Link to the full
    `CHANGELOG.md` entry and GitHub compare diff.
 4. **Keep the `shasum` line intact.** Leave `<sha256>  Loom-X.Y.Z.dmg` in **Assets and checksums**
-   so `scripts/update-cask.sh` can fall back to the release body alongside the `.sha256` asset.
-
-## Homebrew cask
-
-`Casks/loom-studio.rb` is the source of truth for the `derektraini/tap/loom-studio` cask in
-`derektraini/homebrew-tap`. Never hand-edit `version`, `sha256`, or the numeric asset id in `url`.
-Always update them with `scripts/update-cask.sh` after publishing the GitHub Release:
-
-```bash
-scripts/update-cask.sh vX.Y.Z --sync-tap ~/Developer/homebrew-tap
-```
-
-`scripts/update-cask.sh` queries `github.com/derektraini/loom` for the `Loom-X.Y.Z.dmg`
-asset id and downloads `Loom-X.Y.Z.dmg.sha256` to check the checksum. You can also override either
-value with `--sha256 <hex>` or `--asset-id <id>`.
-
-The cask uses the asset API endpoint (`api.github.com/repos/derektraini/loom/releases/assets/<id>`).
-It declares `depends_on formula: "pi-coding-agent"`, installs `loomctl` on `PATH`, and clears
-`com.apple.quarantine` in
-`postflight_steps` because the app is not notarized.
+   so readers and `scripts/release_checks.py` can compare it with the `.sha256` asset.

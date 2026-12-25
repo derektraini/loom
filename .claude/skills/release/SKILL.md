@@ -1,6 +1,6 @@
 ---
 name: release
-description: "Cut, publish, and validate a Loom release end to end in one shot: docs, stale screenshots, CHANGELOG, release notes, and Rex-pane auto-driven host publish (signed tag, DMG, GitHub Release, Homebrew cask, local /Applications/Loom.app update, and update-path validation)."
+description: "Cut, publish, and validate a Loom release end to end in one shot: docs, stale screenshots, CHANGELOG, release notes, and Rex-pane auto-driven host publish (signed tag, DMG, GitHub Release, local /Applications/Loom.app update, and update-path validation)."
 ---
 
 # Release Loom
@@ -23,7 +23,7 @@ If the version-bump PR (`chore(release): prepare Loom X.Y.Z`) is already merged 
 | Phase | Where it runs | Steps |
 | --- | --- | --- |
 | **Phase A — Prep** | Current worktree / branch (`chore/release-X.Y.Z`) | Steps 1–4 + Step 5a (docs, screenshots, `CHANGELOG.md`, version bump, release notes draft, `./bin/agent-cli gate`, prep PR). |
-| **Phase B — Host publish** | Main host checkout (`main_checkout`) via **Rex pane** (`pane_run` / `mcp__rex_mcp__run`), or directly when already in a host/Rex shell | Steps 5b–7 (sync `main`, dry-run, approval gate, signed tag, `scripts/dist.sh --no-notarize`, GitHub Release, Homebrew cask bump + commit/push in both repos, local `/Applications/Loom.app` update, `postflight`). |
+| **Phase B — Host publish** | Main host checkout (`main_checkout`) via **Rex pane** (`pane_run` / `mcp__rex_mcp__run`), or directly when already in a host/Rex shell | Steps 5b–7 (sync `main`, dry-run, approval gate, signed tag, `scripts/dist.sh --no-notarize`, GitHub Release, local `/Applications/Loom.app` update, `postflight`). |
 
 ---
 
@@ -127,7 +127,7 @@ python3 scripts/release_checks.py notes --version X.Y.Z --notes-file .scratch/re
 
 ### Phase B (One-shot host publish — auto-driven via Rex pane)
 
-1. Resolve the main host checkout, absolute release-notes path (`.scratch/` is gitignored, so a worktree's `.scratch/release-notes-vX.Y.Z.md` must be passed by absolute path), Homebrew tap clone, and exact zero-placeholder host commands:
+1. Resolve the main host checkout, absolute release-notes path (`.scratch/` is gitignored, so a worktree's `.scratch/release-notes-vX.Y.Z.md` must be passed by absolute path), and exact zero-placeholder host commands:
 
 ```sh
 python3 scripts/release_checks.py publish-plan --version X.Y.Z --json
@@ -158,10 +158,6 @@ python3 scripts/release_checks.py publish-plan --version X.Y.Z --json
    - **Touch ID / signing / Keychain prompts:** If `pane_run` or `pane_wait` returns `result: "needs_human"`, tell the user what the Rex pane is waiting for (for example, Touch ID for `git tag -s`) and call `pane_wait(block=..., since="last", timeout_s=180)` until `done`.
    - **Transient failure recovery:** If a transient network or `gh` error interrupts publishing after the tag is pushed, re-run `plan.commands.resume` in a Rex pane on the same `HEAD`.
 
-5. **Review, commit, and push the Homebrew cask bump in both repos via Rex pane:**
-   - Inspect `git diff Casks/loom-studio.rb` in `plan.main_checkout` (and in `plan.tap_path` if set) via `pane_run`.
-   - Commit and push `Casks/loom-studio.rb` in `plan.main_checkout` with `plan.commands.commit_cask_loom`, and in `plan.tap_path` with `plan.commands.commit_cask_tap` (handling `needs_human` for signing Touch ID with `pane_wait`).
-
 ---
 
 ## Step 6 — Update local `/Applications/Loom.app` via Rex pane
@@ -176,7 +172,7 @@ loomctl status
    - **Running outside Loom (host/Rex terminal, 0 `Working`/`Queued`/`Merging` threads):** Run `plan.commands.update_local` (`loomctl update vX.Y.Z`) directly in the Rex pane and wait for `done`.
    - **Running inside a Loom worker thread (this thread itself is `Working`):**
      1. Confirm no *other* thread is `Working`, `Queued`, or `Merging`.
-     2. Run `plan.commands.postflight` in a Rex pane immediately to verify `github_release`, `cask`, and `update_path` right now (`local_app` will still report the previous version until Loom finishes this turn).
+     2. Run `plan.commands.postflight` in a Rex pane immediately to verify `github_release` and `update_path` right now (`local_app` will still report the previous version until Loom finishes this turn).
      3. Launch a persistent Rex pane (`pane_run` with `cwd: plan.main_checkout`, `label: "swap Loom vX.Y.Z + postflight"`, `keep: true`, `timeout_s: 5`, `command: plan.commands.deferred_update_local`). As soon as this worker turn ends and Loom reports 0 active threads, the Rex pane automatically runs `loomctl update vX.Y.Z` (quitting and relaunching Loom) followed by `scripts/release_checks.py postflight`.
    - (Fallback if installing from the local DMG instead of GitHub Release: `LOOM_INSTALL_DMG="$LOOM_BUILD_ROOT/dist/Loom-X.Y.Z.dmg" scripts/install.sh --no-pi`.)
 
@@ -187,13 +183,12 @@ loomctl status
 Run `plan.commands.postflight` in the Rex pane (`cwd: plan.main_checkout`) so `gh release view` and `loomctl update --check` have full host network and auth access:
 
 ```sh
-python3 scripts/release_checks.py postflight --version X.Y.Z --tap ~/Developer/homebrew-tap
+python3 scripts/release_checks.py postflight --version X.Y.Z
 ```
 
-Verify all four checks report `OK`:
+Verify all three checks report `OK`:
 - `local_app`: `/Applications/Loom.app` (`dev.loom.app`) and `loomctl --version` report `X.Y.Z`.
 - `github_release`: `vX.Y.Z` is published (not draft), has `Loom-X.Y.Z.dmg` + `Loom-X.Y.Z.dmg.sha256`, and checksums match the release body.
-- `cask`: `Casks/loom-studio.rb` (and the tap clone) matches the release `version`, `sha256`, and DMG asset ID.
 - `update_path`: `loomctl update --check --json` resolves `X.Y.Z` cleanly and `scripts/install.sh` passes syntax and repo checks.
 
 Close any finished temporary Rex panes (`pane_close`) once postflight is green (leave the deferred self-swap pane open if it is waiting for this turn to end).

@@ -9,8 +9,7 @@ To build Loom from source, see [CONTRIBUTING.md](../CONTRIBUTING.md#set-up).
 - A Mac with Apple silicon running macOS 13 (Ventura) or later. Loom has no Intel build.
 - The `pi` CLI, installed and signed in (see [Install pi](#install-pi)).
   Loom uses your own pi sign-in and holds no credentials.
-- `gh` signed in to `github.com` (needed by the one-line installer, the Homebrew cask,
-  and in-app Open PR).
+- `gh` signed in to `github.com` (needed by the one-line installer and in-app Open PR).
 
 ## One-line install (recommended)
 
@@ -46,32 +45,6 @@ tag (for example `loomctl update v0.14.0`) to install a specific release. `loomc
 downloads the release DMG with a live progress bar and checks its SHA-256 checksum before touching
 `/Applications/Loom.app`. It then swaps the app bundle and relaunches Loom if it was running.
 
-## Install with Homebrew (personal tap)
-
-Loom is also packaged as a Homebrew cask (`loom-studio`) in
-[`derektraini/homebrew-tap`](https://github.com/derektraini/homebrew-tap) (source of
-truth: `Casks/loom-studio.rb` in this repo). It installs `pi-coding-agent`, `/Applications/Loom.app`,
-and `loomctl` on your `PATH`.
-
-1. Tap and trust the cask once:
-
-   ```bash
-   brew tap derektraini/tap
-   brew trust --cask derektraini/tap/loom-studio
-   ```
-
-2. Install the cask:
-
-   ```bash
-   brew install --cask loom-studio
-   ```
-
-To upgrade later:
-
-```bash
-brew upgrade --cask loom-studio
-```
-
 ## Install pi
 
 Loom runs every coordinator and thread on the [`pi`](https://pi.dev) CLI.
@@ -104,7 +77,7 @@ pick models from your pi's list in Loom Settings > Agents before you open a proj
 
 ## Install from the DMG (manual)
 
-If you prefer not to use the one-line installer or Homebrew, get `Loom-<version>.dmg` and its
+If you prefer not to use the one-line installer, get `Loom-<version>.dmg` and its
 `.dmg.sha256` from the repo's
 [GitHub Releases](https://github.com/derektraini/loom/releases) page. Each release's
 notes list its known issues.
@@ -161,8 +134,5 @@ Expect these. Each one shows only once.
 Your data goes in `~/Library/Application Support/Loom`. To remove Loom:
 
 1. Quit Loom.
-2. If you installed via Homebrew, run `brew uninstall --cask loom-studio` (or
-   `brew uninstall --zap --cask loom-studio` to also remove
-   `~/Library/Application Support/Loom`).
-3. Otherwise, remove `/Applications/Loom.app`, remove the `/opt/homebrew/bin/loomctl` symlink if
+2. Remove `/Applications/Loom.app`, remove the `/opt/homebrew/bin/loomctl` symlink if
    the installer created it, and remove `~/Library/Application Support/Loom`.

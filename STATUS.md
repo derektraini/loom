@@ -132,8 +132,6 @@ Brief: t-0069 (terminal pane).
 
 ## Known gaps
 
-- The Homebrew cask holds a placeholder asset id and checksum. Run `scripts/update-cask.sh` after the first public release.
-
 **Product**
 
 - Shell scope guard (Wave 1, track 3A): a word the guard cannot resolve statically (`rm -rf $UNSET/x`, `cat "$(echo /etc/passwd)"`, `> "$OUT"`) is still skipped, so it reads as inside. Failing closed on every dynamic word would prompt on routine commands, so only unreadable commands fail closed.
@@ -184,8 +182,8 @@ Brief: t-0069 (terminal pane).
   so permissions survive rebuilds. Without one, builds are ad-hoc signed, and macOS treats each
   rebuild as a new app for permissions.
 - `scripts/release.sh` automates releases without notarization (`--no-notarize`). It checks
-  clean `main` and `gate`, builds the signed DMG, checks SHA-256, tags `vX.Y.Z`, publishes the
-  GitHub Release, and updates `Casks/loom-studio.rb`. Pass `--dry-run` to preview ([docs/releasing.md](docs/releasing.md)).
+  clean `main` and `gate`, builds the signed DMG, checks SHA-256, tags `vX.Y.Z`, and publishes the
+  GitHub Release. Pass `--dry-run` to preview ([docs/releasing.md](docs/releasing.md)).
 - Plain `cargo test --workspace` also runs on Linux, where the macOS-only keep-awake and
   process-signal tests fail.
 - Running every test binary at once (16 jobs) still shows about 4 scattered failures. Wait

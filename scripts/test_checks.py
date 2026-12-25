@@ -2269,25 +2269,11 @@ class ReleaseChecksTests(unittest.TestCase):
                 self.assertFalse(post_bad["ok"], (tok, post_bad))
                 self.assertTrue(any(f["kind"] == "notes_placeholder_leftover" for f in post_bad["findings"]))
 
-    def test_postflight_validates_app_release_cask_tap_and_install_script(self):
+    def test_postflight_validates_app_release_and_install_script(self):
         import plistlib
         sha = "c" * 64
         td, root = self._make_tree({
             "scripts/install.sh": '#!/usr/bin/env bash\nGH_HOST_NAME="github.com"\nGH_REPO="derektraini/loom"\n',
-            "Casks/loom-studio.rb": (
-                'cask "loom-studio" do\n'
-                '  version "0.13.0"\n'
-                f'  sha256 "{sha}"\n'
-                '  url "https://api.github.com/repos/derektraini/loom/releases/assets/999001"\n'
-                'end\n'
-            ),
-            "tap/Casks/loom-studio.rb": (
-                'cask "loom-studio" do\n'
-                '  version "0.13.0"\n'
-                f'  sha256 "{sha}"\n'
-                '  url "https://api.github.com/repos/derektraini/loom/releases/assets/999001"\n'
-                'end\n'
-            ),
             "release.json": json.dumps({
                 "tagName": "v0.13.0",
                 "isDraft": False,
@@ -2312,24 +2298,10 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertEqual(rel_ok["meta"]["dmg_asset_id"], "999001")
             self.assertEqual(rel_ok["meta"]["sha256"], sha)
 
-            cask_ok = release_checks.check_cask(
-                root,
-                version="0.13.0",
-                tap_path=root / "tap",
-                expected_sha256=sha,
-                expected_asset_id="999001",
-            )
-            self.assertEqual(cask_ok["status"], "ok", cask_ok)
-
             upd_ok = release_checks.check_update_path(root, version="0.13.0", app_path=app, skip_network=True)
             self.assertEqual(upd_ok["status"], "ok", upd_ok)
 
-            # Mutate tap cask and app version -> fail.
-            (root / "tap/Casks/loom-studio.rb").write_text('cask "loom-studio" do\n  version "0.12.0"\nend\n', encoding="utf-8")
-            cask_bad = release_checks.check_cask(root, version="0.13.0", tap_path=root / "tap", expected_sha256=sha, expected_asset_id="999001")
-            self.assertFalse(cask_bad["ok"], cask_bad)
-            self.assertTrue(any(f["kind"] == "tap_cask_drift" for f in cask_bad["findings"]))
-
+            # Wrong app version -> fail.
             local_bad = release_checks.check_local_app("0.14.0", app_path=app)
             self.assertFalse(local_bad["ok"], local_bad)
             self.assertTrue(any(f["kind"] == "local_app_version_mismatch" for f in local_bad["findings"]))
@@ -2340,27 +2312,20 @@ class ReleaseChecksTests(unittest.TestCase):
         })
         with td:
             repo = root / "repo"
-            tap = root / "homebrew-tap"
-            (tap / "Casks").mkdir(parents=True)
             self._git(repo, "init", "-b", "main")
             self._git(repo, "add", ".")
             self._git(repo, "commit", "-m", "chore: initial")
 
             # Main checkout without notes yet -> warns in default mode, fails in --strict.
-            main_plan = release_checks.build_publish_plan(repo, version="0.14.0", tap_path=tap)
+            main_plan = release_checks.build_publish_plan(repo, version="0.14.0")
             self.assertTrue(main_plan["ok"], main_plan)
             self.assertEqual(main_plan["status"], "warn", main_plan)
             self.assertFalse(main_plan["meta"]["is_worktree"])
             self.assertEqual(Path(main_plan["meta"]["main_checkout"]), repo.resolve())
-            self.assertEqual(Path(main_plan["meta"]["tap_path"]), tap.resolve())
 
-            strict_missing = release_checks.build_publish_plan(repo, version="0.14.0", tap_path=tap, strict=True)
+            strict_missing = release_checks.build_publish_plan(repo, version="0.14.0", strict=True)
             self.assertFalse(strict_missing["ok"], strict_missing)
             self.assertTrue(any(f["kind"] == "publish_plan_notes_missing" for f in strict_missing["findings"]))
-
-            bad_tap = release_checks.build_publish_plan(repo, version="0.14.0", tap_path=root / "no-such-tap")
-            self.assertFalse(bad_tap["ok"], bad_tap)
-            self.assertTrue(any(f["kind"] == "publish_plan_tap_invalid" for f in bad_tap["findings"]))
 
             # Linked worktree with drafted release notes -> resolves main_checkout + worktree notes_file.
             wt = root / "wt-release"
@@ -2369,7 +2334,7 @@ class ReleaseChecksTests(unittest.TestCase):
             notes.parent.mkdir(parents=True, exist_ok=True)
             notes.write_text("# Loom 0.14.0\n", encoding="utf-8")
 
-            wt_plan = release_checks.build_publish_plan(wt, version="0.14.0", tap_path=tap, strict=True)
+            wt_plan = release_checks.build_publish_plan(wt, version="0.14.0", strict=True)
             self.assertEqual(wt_plan["status"], "ok", wt_plan)
             meta = wt_plan["meta"]
             self.assertTrue(meta["is_worktree"])
@@ -2380,11 +2345,8 @@ class ReleaseChecksTests(unittest.TestCase):
             cmds = meta["commands"]
             self.assertIn(str(notes.resolve()), cmds["dry_run"])
             self.assertIn(str(notes.resolve()), cmds["publish"])
-            self.assertIn(str(tap.resolve()), cmds["publish"])
             self.assertIn("loomctl update v0.14.0", cmds["update_local"])
             self.assertIn("loomctl update v0.14.0", cmds["deferred_update_local"])
-            self.assertIn("commit_cask_loom", cmds)
-            self.assertIn("commit_cask_tap", cmds)
             for cmd in cmds.values():
                 self.assertNotIn("<", cmd)
                 self.assertNotIn("X.Y.Z", cmd)
@@ -2419,7 +2381,6 @@ class ReleaseChecksTests(unittest.TestCase):
             "needs_human",
             "deferred_update_local",
             "loomctl update",
-            "Casks/loom-studio.rb",
         ):
             self.assertIn(needle, skill_text)
 
