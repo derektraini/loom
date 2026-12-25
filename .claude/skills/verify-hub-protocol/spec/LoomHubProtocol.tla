@@ -3,8 +3,8 @@
  * Formal model of Loom's hub thread lifecycle, worker-slot accounting,
  * worktree preparation, guarded merge, and crash recovery.
  *
- * Sync commit: 47548e85
- * Sync digest: cc9c1617fe4dca6c33f938b301cecd112ea451d42510b7ce2a61c5526e563c00
+ * Sync commit: 8f756e51
+ * Sync digest: 3a3e1a3c7eb783e1804ebad6cdf56b1cb10a62985a2747723e3c1e217d0fbe76
  *
  * Covered source files (crates/loom-core/src/):
  *   - hub/threads.rs: has_slot_for, may_start, set_state, create_thread, start_queued,

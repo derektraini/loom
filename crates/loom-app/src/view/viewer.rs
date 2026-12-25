@@ -550,8 +550,8 @@ fn drawer_messages(s: &UiState, k: &Kit, target: &ChatTarget, thread_opt: Option
     for (idx, (is_user, pending, sender, body)) in entries.into_iter().enumerate() {
         if is_user {
             let mut bubble = col().key(format!("viewer-msg:{idx}")).max_w(DRAWER_W - 44.0).min_w(0.0).px(11.0).py(7.0).radius(k.radius.lg).clip_rounded(k.radius.lg).fill(k.c.layer_02)
-                .child(text(body).font(k.ty.ui).color(if pending { k.c.text_muted } else { k.c.text_base }).wrap().min_w(0.0));
-            if pending { bubble = bubble.child(text("Sending…").font(k.ty.text_xsmall).color(k.c.text_faint)); }
+                .child(text(body).font(k.ty.ui).color(if pending.is_some() { k.c.text_muted } else { k.c.text_base }).wrap().min_w(0.0));
+            if let Some(state) = pending { bubble = bubble.child(text(state).font(k.ty.text_xsmall).color(k.c.text_faint)); }
             list = list.child(row().w_full().min_w(0.0).justify_end().child(bubble));
         } else {
             list = list.child(col().key(format!("viewer-msg:{idx}")).w_full().min_w(0.0).gap(2.0).child(row().gap(5.0).center_y().child(theme::dot(k.c.text_accent)).child(text(sender).font(k.ty.text_xsmall).color(k.c.text_faint))).child(text(body).font(k.ty.ui).color(k.c.text_base).wrap().min_w(0.0)));
@@ -560,36 +560,40 @@ fn drawer_messages(s: &UiState, k: &Kit, target: &ChatTarget, thread_opt: Option
     list
 }
 
-fn collect_drawer_messages(s: &UiState, target: &ChatTarget, thread_opt: Option<&(String, String)>) -> Vec<(bool, bool, String, String)> {
+/// The messages in the drawer, oldest first: whether the user wrote it, its label while the agent
+/// has not read it yet, the sender and the text.
+fn collect_drawer_messages(s: &UiState, target: &ChatTarget, thread_opt: Option<&(String, String)>) -> Vec<(bool, Option<&'static str>, String, String)> {
     let Some(view) = s.view() else { return Vec::new() };
-    let mut out: Vec<(bool, bool, String, String)> = Vec::new();
+    let mut out: Vec<(bool, Option<&'static str>, String, String)> = Vec::new();
     match target {
         ChatTarget::Coordinator => {
             for e in &view.conv {
                 if let ConvBody::User { text, .. } = &e.body && !text.trim().is_empty() {
-                    out.push((true, false, "You".to_owned(), text.trim().to_owned()));
+                    out.push((true, None, "You".to_owned(), text.trim().to_owned()));
                 } else if let ConvBody::Local { text } = &e.body && !text.trim().is_empty() {
-                    out.push((true, true, "You".to_owned(), text.trim().to_owned()));
+                    out.push((true, Some("Sending…"), "You".to_owned(), text.trim().to_owned()));
                 } else if let ConvBody::Coordinator { text, .. } = &e.body && !text.trim().is_empty() {
-                    out.push((false, false, "Coordinator".to_owned(), text.trim().to_owned()));
+                    out.push((false, None, "Coordinator".to_owned(), text.trim().to_owned()));
                 }
             }
-            if !view.stream.trim().is_empty() { out.push((false, false, "Coordinator".to_owned(), view.stream.trim().to_owned())); }
+            if !view.stream.trim().is_empty() { out.push((false, None, "Coordinator".to_owned(), view.stream.trim().to_owned())); }
+            // Sent while the Coordinator was busy: the hub holds these until its turn ends.
+            out.extend(view.held.iter().map(|h| (true, Some("Queued"), "You".to_owned(), h.text.trim().to_owned())));
         }
         ChatTarget::Thread(tid) => {
             let sender = thread_opt.map_or_else(|| "Thread".to_owned(), |(_, title)| title.clone());
             if let Some(items) = view.transcripts.get(tid) {
                 for it in items {
                     if let Item::User { text, status, .. } = &it.body && !matches!(status, Delivery::Removed) && !text.trim().is_empty() {
-                        out.push((true, false, "You".to_owned(), text.trim().to_owned()));
+                        out.push((true, None, "You".to_owned(), text.trim().to_owned()));
                     } else if let Item::Local { text } = &it.body && !text.trim().is_empty() {
-                        out.push((true, true, "You".to_owned(), text.trim().to_owned()));
+                        out.push((true, Some("Sending…"), "You".to_owned(), text.trim().to_owned()));
                     } else if let Item::Assistant { text } = &it.body && !text.trim().is_empty() {
-                        out.push((false, false, sender.clone(), text.trim().to_owned()));
+                        out.push((false, None, sender.clone(), text.trim().to_owned()));
                     }
                 }
             }
-            if let Some(st) = view.streams.get(tid) && !st.trim().is_empty() { out.push((false, false, sender, st.trim().to_owned())); }
+            if let Some(st) = view.streams.get(tid) && !st.trim().is_empty() { out.push((false, None, sender, st.trim().to_owned())); }
         }
     }
     if out.len() > 24 { out.drain(0..out.len() - 24); }
@@ -817,9 +821,9 @@ mod tests {
         v.conv.push(loom_core::model::ConvEntry { n: 1, ts: 0, body: ConvBody::Local { text: "Pending coord msg".into() } });
         v.transcripts.entry("t-0001".into()).or_default().push(loom_core::model::TranscriptItem { n: 1, ts: 0, body: Item::Local { text: "Pending thread msg".into() } });
         let coord_msgs = collect_drawer_messages(&s, &ChatTarget::Coordinator, None);
-        assert_eq!(coord_msgs, vec![(true, true, "You".into(), "Pending coord msg".into())]);
+        assert_eq!(coord_msgs, vec![(true, Some("Sending…"), "You".into(), "Pending coord msg".into())]);
         let thread_msgs = collect_drawer_messages(&s, &ChatTarget::Thread("t-0001".into()), None);
-        assert_eq!(thread_msgs, vec![(true, true, "You".into(), "Pending thread msg".into())]);
+        assert_eq!(thread_msgs, vec![(true, Some("Sending…"), "You".into(), "Pending thread msg".into())]);
 
         assert_eq!(html_review::bar_url_for_version("http://127.0.0.1:41234/r/tok/view/3", Some(1)), "http://127.0.0.1:41234/r/tok/view/1");
         assert_eq!(html_review::bar_url_for_version("http://127.0.0.1:41234/r/tok/view/3", None), "http://127.0.0.1:41234/r/tok/view/3");

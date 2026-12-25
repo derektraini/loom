@@ -352,10 +352,11 @@ impl Hub {
                 | Item::Unknown(_) => {}
             }
         }
-        let _ = self.store.write_rows(&path, &items);
+        let unsaved = self.store.write_rows(&path, &items).is_err();
         if let Some(p) = self.projects.get_mut(slug)
             && let Some(rt) = p.rt.get_mut(tid) {
                 rt.items = items.clone();
+                rt.file.unsaved = unsaved;
                 rt.load_state = TranscriptLoad::Loaded;
                 rt.outbox.clear();
             }

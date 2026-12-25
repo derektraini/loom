@@ -102,9 +102,13 @@ pub fn image_viewer(s: &mut UiState) {
     s.viewer = Some(Viewer::new(path));
 }
 
-/// Artifact viewer on an image with the side-by-side Coordinator/Thread chat drawer toggled open.
+/// Artifact viewer on an image with the side-by-side Coordinator/Thread chat drawer toggled open
+/// and one message queued for the busy Coordinator.
 pub fn image_viewer_chat(s: &mut UiState) {
     image_viewer(s);
+    if let Some(v) = s.view_mut() {
+        v.held = vec![loom_core::model::HeldMessage { id: 1, text: "Make the header one line.".into(), ts: 0, attachments: Vec::new() }];
+    }
     if let Some(v) = &mut s.viewer {
         v.chat_open = true;
     }
