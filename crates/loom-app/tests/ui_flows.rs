@@ -317,12 +317,15 @@ fn viewer_drawer_loads_unopened_thread_transcript_and_routes_better_to_target() 
 
 #[test]
 fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw() {
+    let go = std::env::temp_dir().join(format!("loom-drawer-go-{}", std::process::id()));
+    let _ = std::fs::remove_file(&go);
     let rules = json!([
         coord("build two", "Started both.", json!([
             {"type": "start_thread", "title": "Design prototype", "prompt": "make proto", "kind": "research"},
             {"type": "start_thread", "title": "Other thread", "prompt": "other work", "kind": "research"}
         ])),
         quiet_reports(),
+        {"when": {"role": "coordinator", "event_contains": "Tighten card border"}, "wait_for": go, "envelope": {"say": "Tightened.", "actions": []}},
         {"when": {"role": "thread", "contains": "make proto"}, "script": [
             {"outbox": {"name": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
             {"report": {"status": "done", "summary": "Wrote prototype.html", "files": ["prototype.html"]}}
@@ -364,20 +367,24 @@ fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw()
     assert!(rt.state.view().unwrap().btw.is_none() && rt.state.draft.text == "/btw what changed?");
 
     // Safeguard #15: sending from the drawer renders an optimistic pending (Local) bubble on the next frame.
-    // A busy coordinator queues the message instead, so wait until it has read both threads' reports.
-    pump_until(&mut rt, 20.0, "the coordinator is idle", |rt| {
-        !rt.state.view().unwrap().busy && ["t-0001", "t-0002"].iter().all(|t| rt.state.thread(t).is_some_and(|t| !t.last_report.is_empty()))
-    });
     rt.update(|s, _| s.draft = rune::TextEdit::new("Tighten card border"));
     click(&mut rt, "viewer-chat-send");
     rt.frame(1.0 / 60.0);
     assert!(screen_text(&rt).contains("Tighten card border"), "just-sent Local message must render immediately in drawer");
+    // The Coordinator now works on it. One more message waits in its queue, and the drawer still shows it.
+    pump_until(&mut rt, 20.0, "the coordinator's turn", |rt| rt.state.view().is_some_and(|v| v.busy && v.held.is_empty() && v.conv.iter().any(|e| matches!(&e.body, loom_core::model::ConvBody::User { text, .. } if text == "Tighten card border"))));
+    rt.update(|s, _| s.draft = rune::TextEdit::new("Round the corners"));
+    click(&mut rt, "viewer-chat-send");
+    pump_until(&mut rt, 10.0, "the queued message", |rt| rt.state.view().unwrap().held.iter().any(|h| h.text == "Round the corners"));
+    pump_until(&mut rt, 1.0, "the queued message in the drawer", |rt| ["Round the corners", "Queued"].iter().all(|t| text_under(rt, "viewer-chat-messages").contains(t)));
+    std::fs::write(&go, "").unwrap();
 
     // Safeguard #13: switching to another project closes the viewer so it never retargets the new project.
     rt.update(|s, _| s.select_project("other"));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.viewer.is_none() && rt.state.current.as_deref() == Some("other"));
     loom_app::bridge::shutdown(&mut rt.state);
+    let _ = std::fs::remove_file(&go);
 }
 
 /// The real `pi` CLI as the coordinator: it opens the pasted image with read and describes

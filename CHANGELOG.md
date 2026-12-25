@@ -5,6 +5,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Queued messages stay in the file viewer's chat:** a message you sent there while the Coordinator was busy disappeared until the Coordinator read it. It now stays, marked "Queued".
 - **Projects with hundreds of threads stay smooth:** drawing a frame no longer slows with the square of the number of threads in the project, resolved ones included.
 - **Typing in the file viewer's chat works:** The message box next to an open file kept only the first letter when a thread was open behind it. It now keeps the focus while you type.
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
