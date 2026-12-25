@@ -414,10 +414,11 @@ pub fn run_spec_capture(spec: &SpawnSpec, input: &[u8], timeout: Duration) -> an
         let _ = stdout.read_to_end(&mut s);
         s
     });
-    let err = std::thread::spawn(move || {
+    let (err_tx, err_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = Vec::new();
         let _ = stderr.read_to_end(&mut s);
-        s
+        let _ = err_tx.send(s);
     });
     let code = match proc.wait_timeout(timeout) {
         Some(exit) => exit.code(),
@@ -428,7 +429,8 @@ pub fn run_spec_capture(spec: &SpawnSpec, input: &[u8], timeout: Duration) -> an
     };
     proc.clear_group();
     let stdout_bytes = out.join().unwrap_or_default();
-    let stderr_bytes = err.join().unwrap_or_default();
+    // A helper the command left running in its own group can hold stderr open: never wait on it forever.
+    let stderr_bytes = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     Ok((
         code,
         String::from_utf8_lossy(&stdout_bytes).into_owned(),
@@ -577,6 +579,16 @@ mod tests {
         let t0 = Instant::now();
         run_capture(std::path::Path::new("/bin/sleep"), &["30"], Duration::from_millis(200)).unwrap_err();
         assert!(t0.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_detached_helper_holding_stderr_does_not_hold_up_the_capture() {
+        // `set -m` gives the job its own process group, so clearing the command's group misses it.
+        let spec = SpawnSpec { bin: "/bin/bash".into(), args: vec!["-c".into(), "set -m; sleep 20 >/dev/null & echo found".into()], ..Default::default() };
+        let t0 = Instant::now();
+        let (code, out, _) = run_spec_capture(&spec, b"", Duration::from_secs(5)).unwrap();
+        assert_eq!((code, out.trim()), (Some(0), "found"));
+        assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?} for the helper", t0.elapsed());
     }
 
     #[test]
