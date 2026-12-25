@@ -553,7 +553,7 @@ mod tests {
         git(&repo, &["add", "-A"]).unwrap();
         test_commit(&repo, "ignore");
         let base = crate::git::resolve_oid(&repo, "HEAD").unwrap();
-        crate::git::worktree_add(&repo, "loom/p/t-0001-x", &wt, &base).unwrap();
+        crate::git::tests::worktree_add(&repo, "loom/p/t-0001-x", &wt, &base).unwrap();
         (repo, wt)
     }
 
