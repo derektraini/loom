@@ -201,8 +201,9 @@ impl Hub {
     }
 
     /// Append the rows `changed` in the running turn as replacements instead of writing the whole
-    /// file. False when the file has to be written whole.
-    fn append_changed(&mut self, slug: &str, tid: &str, changed: &[TranscriptItem], sync: bool) -> bool {
+    /// file. The sync covers every row appended before them too, as a whole write would. False when
+    /// the file has to be written whole.
+    fn append_changed(&mut self, slug: &str, tid: &str, changed: &[TranscriptItem]) -> bool {
         if !self.projects.get(slug).and_then(|p| p.live.get(tid)).is_some_and(|l| l.in_turn) {
             return false;
         }
@@ -220,7 +221,7 @@ impl Hub {
             let Ok(len) = store.append_superseding(&path, item) else { return false };
             rt.file.superseding += len;
         }
-        !sync || store.sync_appended(&path).is_ok()
+        store.sync_appended(&path).is_ok()
     }
 
     /// Edit the transcript with `edit`, which returns the items it changed: save them as `persist`
@@ -234,8 +235,7 @@ impl Hub {
         let saved = match persist {
             Persist::No => true,
             Persist::Whole => false,
-            Persist::Append => self.append_changed(slug, tid, &changed, false),
-            Persist::AppendSynced => self.append_changed(slug, tid, &changed, true),
+            Persist::Append => self.append_changed(slug, tid, &changed),
         };
         if !saved {
             self.save_transcript(slug, tid);
@@ -1412,7 +1412,7 @@ impl Hub {
         let waiting_on_prompt = !live.rules.is_empty();
         // `Sending` was written whole before the send, so even a Loom that cannot read a
         // replacement never sees this message as unsent.
-        self.tr_edit(slug, tid, Persist::AppendSynced, |items| newest(items, |i| i.n == n, |b| {
+        self.tr_edit(slug, tid, Persist::Append, |items| newest(items, |i| i.n == n, |b| {
             if let Item::User { status, steer, .. } = b {
                 *status = Delivery::Sent;
                 if mid_turn {
@@ -2750,7 +2750,7 @@ impl Hub {
                     live.turn_started = now;
                     live.turn_started_mono = Some(mono_now);
                 }
-                self.tr_edit(slug, tid, Persist::AppendSynced, |items| newest(items, |i| i.n == n, |b| {
+                self.tr_edit(slug, tid, Persist::Append, |items| newest(items, |i| i.n == n, |b| {
                     if let Item::User { steer, .. } = b { *steer = mid_turn.then_some(Steer::Steered); }
                 }));
             }
@@ -3587,11 +3587,8 @@ fn parse_exit_code_from_output(output: &str, is_error: bool) -> Option<i32> {
 enum Persist {
     /// Rewrite the file, synced. For what decides whether something is sent or done again.
     Whole,
-    /// While a turn runs, append the changed rows (`Whole` outside one). Not synced: a power loss
-    /// can take the last tool results, as it can the last replies.
+    /// While a turn runs, append the changed rows, synced (`Whole` outside one).
     Append,
-    /// `Append`, synced.
-    AppendSynced,
     No,
 }
 

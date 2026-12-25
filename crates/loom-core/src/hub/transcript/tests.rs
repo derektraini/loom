@@ -434,10 +434,11 @@ fn a_message_is_synced_as_sending_before_the_send_and_as_sent_after() {
         back.extend((i.line().unwrap() + "\n").into_bytes());
     }
     assert_eq!(back, raw(&hub));
-    // A tool result is one append, not synced; the turn's end writes and syncs the whole file.
+    // A tool result is one append, synced with every row before it: a power loss takes no more than
+    // it did when each result wrote the whole file. The turn's end writes and syncs it whole.
     fs.clear_trace();
     finish(&mut hub, "a", "ok");
-    assert_eq!(ops(&fs), [FsOp::Append]);
+    assert_eq!(ops(&fs), [FsOp::Append, FsOp::SyncAppend]);
     fs.clear_trace();
     turn_end(&mut hub);
     assert_eq!(ops(&fs)[..4], [FsOp::CreateTmp, FsOp::WriteTmp, FsOp::SyncTmp, FsOp::Rename]);
