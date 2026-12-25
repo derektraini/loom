@@ -25,7 +25,8 @@ pub struct Out {
     pub stderr: String,
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
+/// A git command in `dir`, without hooks, prompts or optional locks.
+pub(crate) fn git_cmd(dir: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
     let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
@@ -33,8 +34,26 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+/// Like [`git_cmd`], with the login-shell `PATH` so credential helpers (such as `gh`) are found even when
+/// Loom was launched from Finder. Always non-interactive so editors and SSH prompts never hang.
+pub(crate) fn git_remote_cmd(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = git_cmd(dir, args);
+    cmd.env("PATH", loom_engine::resolve::child_path_env())
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("GIT_MERGE_AUTOEDIT", "no");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    cmd
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
     // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
-    let out = loom_engine::proc::output_locked(&mut cmd)
+    let out = loom_engine::proc::output_locked(&mut git_cmd(dir, args))
         .with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
@@ -61,16 +80,18 @@ pub fn configured_identity(dir: &Path) -> GitIdentity {
 
 /// Like [`configured_identity`], applying `extra_env` (ignoring `GIT_CONFIG_GLOBAL=/dev/null`).
 pub fn configured_identity_with_env(dir: &Path, extra_env: &[(String, String)]) -> GitIdentity {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.arg("-C")
-        .arg(dir)
+    // A project `PATH` can choose another git, but never one inside the checkout: a pull request's author may have put it there.
+    let outside = |p: &PathBuf| p.is_absolute() && !p.starts_with(dir);
+    let path = extra_env.iter().rfind(|(k, _)| k == "PATH").map(|(_, v)| std::env::join_paths(std::env::split_paths(v).filter(outside).chain(["/usr/bin".into()])).unwrap_or_default());
+    let mut cmd = Command::new(if path.is_some() { "git".into() } else { loom_engine::resolve::git_program() });
+    cmd.current_dir(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "config", "--get-regexp", "-z", r"^user\.(name|email)$"])
-        .env("PATH", loom_engine::resolve::child_path_env())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
     for (k, v) in extra_env.iter().filter(|(k, v)| !(k == "GIT_CONFIG_GLOBAL" && v.trim() == "/dev/null")) {
         cmd.env(k, v);
     }
+    cmd.env("PATH", path.unwrap_or_else(|| loom_engine::resolve::child_path_env().into()));
     let Ok(out) = loom_engine::proc::output_locked(&mut cmd) else {
         return GitIdentity::default();
     };
@@ -3570,6 +3591,22 @@ line5
         );
         assert_eq!(with_dev_null.name.as_deref(), Some("Alex Rivera"));
         assert_eq!(with_dev_null.email.as_deref(), Some("repo-local@example.com"));
+
+        // A project PATH chooses the git that answers.
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("git"), "#!/bin/sh\nprintf 'user.name\\nFrom Project Git\\0'\n").unwrap();
+        fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let from_path = configured_identity_with_env(&repo, &[("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]);
+        assert_eq!(from_path.name.as_deref(), Some("From Project Git"));
+
+        // A git inside the checkout never runs, by a relative or an absolute entry.
+        fs::create_dir_all(repo.join("bin")).unwrap();
+        fs::copy(bin.join("git"), repo.join("bin/git")).unwrap();
+        for entry in ["bin".to_owned(), String::new(), repo.join("bin").display().to_string()] {
+            let own = configured_identity_with_env(&repo, &[("PATH".into(), entry.clone())]);
+            assert_eq!(own.email.as_deref(), Some("repo-local@example.com"), "PATH entry {entry:?}");
+        }
     }
 
     #[test]

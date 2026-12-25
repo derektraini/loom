@@ -995,24 +995,8 @@ pub struct SignPushSpec<'a> {
     pub sign_timeout: Duration,
 }
 
-/// Run git with the login-shell `PATH` so credential helpers (such as `gh`) are found even when
-/// Loom was launched from Finder. Always non-interactive so editors and SSH prompts never hang.
 fn git_remote(dir: &Path, args: &[&str]) -> Result<git::Out> {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
-        .args(args)
-        .env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_SEQUENCE_EDITOR", "true")
-        .env("GIT_MERGE_AUTOEDIT", "no");
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
-    let out = loom_engine::proc::output_locked(&mut cmd).with_context(|| format!("run git {}", args.join(" ")))?;
+    let out = loom_engine::proc::output_locked(&mut git::git_remote_cmd(dir, args)).with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(git::Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
 
@@ -1841,14 +1825,8 @@ fn run_git_host(dir: &Path, args: &[&str]) -> Result<git::Out> {
 }
 
 fn run_git_host_bytes(dir: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, String)> {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
-        .args(args)
-        .env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0");
+    let mut cmd = git::git_cmd(dir, args);
+    cmd.env("PATH", loom_engine::resolve::child_path_env());
     let out = loom_engine::proc::output_locked(&mut cmd).with_context(|| format!("run git {}", args.join(" ")))?;
     Ok((out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned()))
 }
@@ -1886,15 +1864,9 @@ fn run_commit_tree_signed(
     stdin_bytes: &[u8],
     timeout: Duration,
 ) -> Result<git::Out> {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
-        .args(args)
-        .env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut cmd = git::git_cmd(dir, args);
+    cmd.env("PATH", loom_engine::resolve::child_path_env())
         .env("GIT_EDITOR", "true")
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .envs(env_pairs.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
