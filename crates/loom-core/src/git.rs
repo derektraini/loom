@@ -1180,10 +1180,10 @@ pub fn silenced_tests(worktree: &Path, base_oid: &str) -> Vec<String> {
 }
 
 /// [`silenced_tests`] from one diff, read by line so a huge one is never held; `None` if git fails.
-/// The pathspecs cover every `is_test_path` name, so git does not look at the rest of the tree.
+/// The pathspecs cover every `is_test_path` name, so git skips the rest of the tree; settings that change their meaning are dropped.
 fn silenced_in_one_diff(worktree: &Path, base_oid: &str) -> Option<Vec<String>> {
     let args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=M", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "-U0", base_oid, "--", ":(icase)*test*", ":(icase)*spec*"];
-    let mut child = loom_engine::proc::spawn_locked(git_cmd(worktree, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+    let mut child = loom_engine::proc::spawn_locked(git_cmd(worktree, &args).env_remove("GIT_LITERAL_PATHSPECS").env_remove("GIT_NOGLOB_PATHSPECS").env_remove("GIT_GLOB_PATHSPECS").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     let mut lines = std::io::BufReader::new(child.stdout.take()?).split(b'\n');
     // `left` is how many more lines this file may report, or `None` inside its header.
     let (mut out, mut file, mut left) = (Vec::new(), String::new(), None);
