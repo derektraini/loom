@@ -37,13 +37,13 @@ fn assert_goal_change_unfolds_and_refolds(rt: &mut rune::Runtime<loom_app::state
 #[test]
 fn the_plan_tab_shows_the_coordinators_plan_and_what_changed_since_you_looked() {
     let rules = json!([
+        quiet_reports(), // first: the thread's report also says "flaky login", and must not start the first rule again
         coord("flaky login", "Started it.", json!([
             {"type": "start_thread", "title": "Fix flaky login", "prompt": "do the work", "repo": "demo", "kind": "code"},
             {"type": "update_plan", "markdown": plan_v1()}
         ])),
         coord("release notes", "Added it to the plan.", json!([{"type": "update_plan", "markdown": plan_v2()}])),
         coord("rewrite goal", "Updated the goal.", json!([{"type": "update_plan", "markdown": plan_v3_new_goal()}])),
-        quiet_reports(),
         {"when": {"role": "thread", "contains": "do the work"}, "script": [{"report": {"status": "done", "summary": "Fixed the flaky login test"}}]},
     ]);
     let f = Fake::new("plan-tab", rules);

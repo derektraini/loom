@@ -2242,7 +2242,8 @@ fn route_choice(s: &UiState, k: &Kit, slug: &str, key: String, n: u64, said: &st
 fn composer_input_area(s: &UiState, k: &Kit, p: &Project, mode: loom_core::hub::SendMode, paused: bool) -> El {
     let a11y = super::slash::combobox(s, crate::compose::Target::Coordinator).or_else(|| super::mention::combobox(s, crate::compose::Target::Coordinator));
     let placeholder = if paused { "Resume the project to send messages" } else if p.goal.trim().is_empty() { "What should this project get done? Your first message becomes its goal." } else { "Ask, or describe work to hand off…" };
-    crate::listbox::plain_composer_area(k, &s.draft, "Message", placeholder, paused, 1, 8, super::mention::draft_spans(s, k, &s.draft), a11y.as_ref(), |f| {
+    let draft = super::viewer::covered_draft(s, &s.draft);
+    crate::listbox::plain_composer_area(k, &draft, "Message", placeholder, paused, 1, 8, super::mention::draft_spans(s, k, &s.draft), a11y.as_ref(), |f| {
         f.on_edit(|s: &mut UiState| &mut s.draft)
             .pill_style(super::mention::chip_style(s, k))
             .pill_copy_text(super::mention::chip_copy)
