@@ -4,6 +4,7 @@ scripts/ingest_rune.py, and the target-seed helper in scripts/env.sh."""
 import argparse
 import datetime
 import fcntl
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -961,6 +962,11 @@ class CheckBoundariesTests(unittest.TestCase):
         }
         files.update(extra)
         return self._make_tree(files)
+
+    def test_the_quick_word_filter_covers_every_test_import_rule(self):
+        # The filter skips a file with none of these words, so each rule must need one of them.
+        for rx, _ in check_boundaries.PROD_TEST_IMPORT_RES:
+            self.assertTrue(any(rf"\b{w}\b" in rx.pattern or rf"::{w}\b" in rx.pattern for w in check_boundaries.PROD_TEST_IMPORT_WORDS), rx.pattern)
 
     def test_prod_code_may_not_name_test_only_modules_but_test_code_may(self):
         # Known good: test code and the harness crate itself may name them.
@@ -2389,16 +2395,136 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertIn(needle, releasing_doc)
 
 
+class SummaryShardTests(unittest.TestCase):
+    """`--summary` runs the tests in several processes. No test may be lost or hidden by that."""
+
+    def test_every_test_lands_in_one_shard_and_class_setup_stays_whole(self):
+        tests = list(_all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+        shards = _shard_tests(tests, 4)
+        self.assertEqual(sorted(t.id() for s in shards for t in s), sorted(t.id() for t in tests))
+        self.assertTrue(all(shards))
+
+        class Shared(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                pass
+
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+        homes = [s for s in _shard_tests([Shared("test_a"), Shared("test_b")], 4) if s]
+        self.assertEqual([len(s) for s in homes], [2])
+
+    def test_a_failed_crashed_or_short_shard_fails_the_summary(self):
+        def shard(ran=2, failures=(), errors=(), ok=True, log=""):
+            return 0, "noise\n" + json.dumps({"ran": ran, "failures": list(failures), "errors": list(errors), "ok": ok, "log": log}), ""
+
+        self.assertEqual(_merge_shards([shard(), shard()], 4), (0, "script_tests: ok (4 test(s) passed)", ""))
+        for outputs, why in (
+            ([shard(), shard(failures=["test_x"], ok=False, log="trace")], "test_x"),
+            ([shard(), (1, "Traceback", "boom")], "shard 1 crashed"),
+            ([shard(), (-9, "", "")], "shard 1 crashed"),
+            ([shard(), shard(ran=1)], "3 of 4 tests ran"),
+            ([shard(), shard(ok=False)], "shard 1 did not succeed"),
+        ):
+            code, line, _ = _merge_shards(outputs, 4)
+            self.assertEqual(code, 1, why)
+            self.assertIn(why, line)
+
+
+# `--summary` splits the tests over this many processes. Many tests wait on locks or on git, so
+# they gain from it. Separate processes keep `mock.patch` and `os.environ` edits apart.
+SUMMARY_SHARDS = 6
+
+
+def _all_tests(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from _all_tests(t)
+        else:
+            yield t
+
+
+def _shard_tests(tests, shards):
+    """Deal tests out in turn. A class with its own `setUpClass` stays whole, so it is set up once."""
+    out = [[] for _ in range(shards)]
+    turn = 0
+    home = {}
+    for t in tests:
+        cls = type(t)
+        if cls.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__:
+            if cls not in home:
+                home[cls] = turn % shards
+                turn += 1
+            out[home[cls]].append(t)
+        else:
+            out[turn % shards].append(t)
+            turn += 1
+    return out
+
+
+def _run_shard(index, shards):
+    """Child process: run one shard and print its result as one JSON line."""
+    tests = _shard_tests(_all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])), shards)[index]
+    buf = io.StringIO()
+    res = unittest.TextTestRunner(stream=buf, verbosity=0).run(unittest.TestSuite(tests))
+    print("\n" + json.dumps({
+        "ran": res.testsRun,
+        "failures": [str(t).split(" ")[0] for t, _ in res.failures],
+        "errors": [str(t).split(" ")[0] for t, _ in res.errors],
+        "ok": res.wasSuccessful(),
+        "log": buf.getvalue(),
+    }))
+
+
+def _merge_shards(outputs, expected):
+    """Join `(exit code, stdout, stderr)` of each shard into `(exit code, summary line, log)`.
+    A shard that crashed, or a test that did not run, is a failure."""
+    ran, failures, errors, logs = 0, [], [], []
+    for i, (code, out, err) in enumerate(outputs):
+        try:
+            r = json.loads(out.splitlines()[-1])
+            count = r["ran"]
+        except (IndexError, KeyError, TypeError, ValueError):
+            errors.append(f"shard {i} crashed (exit {code})")
+            logs.append(out + err)
+            continue
+        ran += count
+        failures += r["failures"]
+        errors += r["errors"]
+        if not r["ok"]:
+            logs.append(r["log"])
+            if not (r["failures"] or r["errors"]):
+                errors.append(f"shard {i} did not succeed")
+    if ran != expected and not errors:
+        errors.append(f"{ran} of {expected} tests ran")
+    if not failures and not errors:
+        return 0, f"script_tests: ok ({ran} test(s) passed)", ""
+    line = f"script_tests: failed ({len(failures)} failure(s), {len(errors)} error(s) of {ran}): {', '.join(failures + errors)}"
+    return 1, line, "\n".join(logs)
+
+
+def _summary(shards=SUMMARY_SHARDS):
+    """Run every test, split over processes."""
+    expected = sum(1 for _ in _all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    procs = [
+        subprocess.Popen([sys.executable, __file__, "--shard", str(i), str(shards)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for i in range(shards)
+    ]
+    outputs = [(p.returncode, out, err) for p, (out, err) in [(p, p.communicate()) for p in procs]]
+    code, line, log = _merge_shards(outputs, expected)
+    print(line)
+    sys.stderr.write(log)
+    return code
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--shard"]:
+        _run_shard(int(sys.argv[2]), int(sys.argv[3]))
+        sys.exit(0)
     if "--summary" in sys.argv[1:]:
-        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-        buf = __import__("io").StringIO()
-        res = unittest.TextTestRunner(stream=buf, verbosity=0).run(suite)
-        if res.wasSuccessful():
-            print(f"script_tests: ok ({res.testsRun} test(s) passed)")
-            sys.exit(0)
-        names = ", ".join(str(t).split(" ")[0] for t, _ in res.failures + res.errors)
-        print(f"script_tests: failed ({len(res.failures)} failure(s), {len(res.errors)} error(s) of {res.testsRun}): {names}")
-        sys.stderr.write(buf.getvalue())
-        sys.exit(1)
+        sys.exit(_summary())
     unittest.main()
