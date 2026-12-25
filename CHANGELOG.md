@@ -13,6 +13,8 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 - **Undo stays after a quick plan edit:** If you edited the Plan right after you pressed Undo, the new edit lost its own Undo button. It keeps it now.
 - **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
+- **Existing threads get new rules too:** After an update, a thread that you reopen reads the current instructions. Before, it kept the ones it started with.
+- **The coordinator knows when it already sent a thread back:** A thread's report now quotes the message it answers, so a thread that stops the same way twice reaches you instead of being sent back again.
 - **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
 - **Tooling notes stay smooth:** the open Tooling notes list no longer reads the project's repositories from disk for each note on every frame.
 - **Commands inside another shell are checked:** `bash -c '…'`, `eval`, `env -S`, `$(…)`, backticks, `find -exec` and wrappers such as `timeout` and `xcrun` no longer hide a push, a merge or a delete outside the worktree from the permission guard.

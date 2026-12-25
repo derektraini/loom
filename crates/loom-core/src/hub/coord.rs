@@ -1814,6 +1814,9 @@ impl Hub {
             return format!("answered question in {thread}");
         }
         self.send_to_thread(slug, thread, message);
+        if let Some(rt) = self.rt(slug, thread) {
+            rt.coord_message = Some(clip(message, 200));
+        }
         self.emit(UiEvent::CoordOutcome { slug: slug.to_owned(), text: format!("Coordinator sent a follow-up to '{}'", clip(&title, 48)) });
         format!("sent to {thread}")
     }
