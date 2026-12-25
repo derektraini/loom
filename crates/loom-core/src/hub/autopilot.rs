@@ -25,6 +25,7 @@ use crate::autopilot::{
 };
 use crate::checkin::{PendingReport, ReportKind};
 use crate::pr::Mergeable;
+type BaseMoved<'a> = &'a dyn Fn(&std::path::Path, &str, &str) -> bool; // `git::base_moved_ahead`, or its shared form
 
 /// Outcome of one [`Hub::autopilot_evaluate`] call relevant to PR attention reporting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,10 +403,10 @@ impl Hub {
 
     pub(crate) fn on_base_moved_for_siblings(&mut self, slug: &str, repo_name: &str, base_branch: &str, exclude_tid: Option<&str>) {
         self.refresh_land_queue(slug);
-        let Some(candidates) = self.projects.get(slug).filter(|p| p.meta.status == ProjectStatus::Active).map(|p| {
+        let Some((repo, (candidates, refs))) = self.projects.get(slug).filter(|p| p.meta.status == ProjectStatus::Active).map(|p| {
             let eff = self.eff(&p.meta);
             let policy = eff.autopilot_rebase_policy;
-            p.threads
+            let siblings = p.threads
                 .values()
                 .filter(|t| {
                     exclude_tid.is_none_or(|ex| t.id != ex)
@@ -422,13 +423,14 @@ impl Hub {
                             autopilot::RebasePolicy::OnConflict => t.state.kind() == StateKind::ReadyForReview,
                         }
                 })
-                .map(|t| t.id.clone())
-                .collect::<Vec<String>>()
+                .map(|t| (t.id.clone(), format!("refs/heads/{}", t.branch().unwrap_or(base_branch))));
+            (p.meta.repo(repo_name).map(|r| r.path.clone()).unwrap_or_default(), siblings.unzip::<String, String, Vec<_>, Vec<_>>())
         }) else {
             return;
         };
+        let moved = crate::git::base_moved_ahead_many(std::path::Path::new(&repo), base_branch, &refs);
         for tid in candidates {
-            self.autopilot_evaluate(slug, &tid, None);
+            self.autopilot_evaluate_step(slug, &tid, None, false, &moved);
         }
     }
 
@@ -465,7 +467,7 @@ impl Hub {
         if !should_eval || !self.autopilot_active_for_thread(slug, tid) {
             return AutopilotPrStep::Other;
         }
-        self.autopilot_evaluate_step(slug, tid, None, delta.terminal.is_some())
+        self.autopilot_evaluate_step(slug, tid, None, delta.terminal.is_some(), &crate::git::base_moved_ahead)
     }
 
     /// Hook called from `Hub::on_pr_done` when a push-and-open fails.
@@ -484,10 +486,10 @@ impl Hub {
     /// Core deterministic evaluation and dispatch step. Always persists `ThreadMeta.autopilot_state`
     /// before dispatching any worker turn, Advisor review, rebase fetch, or PR push.
     pub(crate) fn autopilot_evaluate(&mut self, slug: &str, tid: &str, ctx: Option<AutopilotTurnCtx>) {
-        let _ = self.autopilot_evaluate_step(slug, tid, ctx, false);
+        let _ = self.autopilot_evaluate_step(slug, tid, ctx, false, &crate::git::base_moved_ahead);
     }
 
-    fn autopilot_decide_for(&mut self, slug: &str, tid: &str) -> Option<(ThreadMeta, crate::model::Settings, Decision)> {
+    fn autopilot_decide_for(&mut self, slug: &str, tid: &str, moved: BaseMoved<'_>) -> Option<(ThreadMeta, crate::model::Settings, Decision)> {
         let (project_active, eff, t, thread_busy, advisor_in_flight) = {
             let p = self.projects.get(slug)?;
             let t = p.threads.get(tid).cloned()?;
@@ -503,7 +505,7 @@ impl Hub {
         let active_check = enabled && project_active && eligible_thread && !thread_busy && !t.autopilot_state.paused_by_user;
         let advisor_done = advisor.as_ref().filter(|r| head.as_deref() == Some(r.head.as_str())).is_some_and(|r| r.status == ReviewStatus::Done);
         let check_base = active_check && advisor_done;
-        let base_status = if check_base { autopilot_base_status(&t, head.as_deref(), eff.autopilot_rebase_policy) } else { BaseStatus::Current };
+        let base_status = if check_base { autopilot_base_status(&t, head.as_deref(), eff.autopilot_rebase_policy, moved) } else { BaseStatus::Current };
         let eligibility = if !enabled { Eligibility::Disabled } else if !project_active { Eligibility::ProjectInactive } else if !eligible_thread { Eligibility::IneligibleThread } else { Eligibility::Eligible };
         let activity = if thread_busy { EvalActivity::ThreadBusy } else if self.rebase_fetching.contains(&key) { EvalActivity::RebaseInFlight } else if advisor_in_flight { EvalActivity::AdvisorInFlight } else if self.pr_in_flight.contains(&key) { EvalActivity::PrInFlight } else { EvalActivity::Idle };
         let pr = if eff.pull_requests { PrPolicy::Enabled { pr: t.pr.as_ref(), needs_push: pr_needs_push } } else { PrPolicy::Disabled };
@@ -602,13 +604,13 @@ impl Hub {
         AutopilotPrStep::Other
     }
 
-    fn autopilot_evaluate_step(&mut self, slug: &str, tid: &str, mut ctx: Option<AutopilotTurnCtx>, from_terminal_delta: bool) -> AutopilotPrStep {
+    fn autopilot_evaluate_step(&mut self, slug: &str, tid: &str, mut ctx: Option<AutopilotTurnCtx>, from_terminal_delta: bool, moved: BaseMoved<'_>) -> AutopilotPrStep {
         if let Some(head) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).and_then(|t| t.git.head.as_deref())
             && self.store.advisor(slug, tid).is_some_and(|r| r.status == ReviewStatus::Done && r.head != head)
         {
             self.carry_forward_on_clean_rebase(slug, tid);
         }
-        let Some((t, eff, decision)) = self.autopilot_decide_for(slug, tid) else { return AutopilotPrStep::Other };
+        let Some((t, eff, decision)) = self.autopilot_decide_for(slug, tid, moved) else { return AutopilotPrStep::Other };
         let cap = clamp_max_loops(eff.autopilot_max_loops);
         let deferred = ctx.as_mut().and_then(|c| c.deferred_report.take());
 
@@ -821,24 +823,24 @@ fn pr_needs_push_for(t: &ThreadMeta, head: Option<&str>) -> bool {
     }
 }
 
-fn autopilot_base_status(t: &ThreadMeta, head: Option<&str>, policy: autopilot::RebasePolicy) -> BaseStatus {
+fn autopilot_base_status(t: &ThreadMeta, head: Option<&str>, policy: autopilot::RebasePolicy, moved: BaseMoved<'_>) -> BaseStatus {
     match policy {
         autopilot::RebasePolicy::OnConflict => detect_conflict_sig(t, head).map_or_else(
-            || if detect_base_moved(t, head) { BaseStatus::Moved } else { BaseStatus::Current },
+            || if detect_base_moved(t, head, moved) { BaseStatus::Moved } else { BaseStatus::Current },
             BaseStatus::Conflicting,
         ),
         autopilot::RebasePolicy::AtLand => {
             let pr_conflict = t.pr.as_ref().filter(|p| p.is_live()).is_some_and(|pr| pr.mergeable == Some(Mergeable::Conflicting) && pr.head.as_deref().is_none_or(|ph| head == Some(ph)));
-            if matches!(t.state, ThreadState::WaitingOnYou(Wait::MergeConflict { .. })) || pr_conflict || detect_base_moved(t, head) { BaseStatus::Moved } else { BaseStatus::Current }
+            if matches!(t.state, ThreadState::WaitingOnYou(Wait::MergeConflict { .. })) || pr_conflict || detect_base_moved(t, head, moved) { BaseStatus::Moved } else { BaseStatus::Current }
         }
     }
 }
 
-fn detect_base_moved(t: &ThreadMeta, head: Option<&str>) -> bool {
+fn detect_base_moved(t: &ThreadMeta, head: Option<&str>, moved: BaseMoved<'_>) -> bool {
     let Some(head) = head.filter(|h| !h.is_empty()) else { return false };
     let Some(base) = t.base() else { return false };
     let worktree = std::path::Path::new(&t.cwd);
-    worktree.is_dir() && crate::git::base_moved_ahead(worktree, base, head)
+    worktree.is_dir() && moved(worktree, base, head)
 }
 
 fn detect_conflict_sig(t: &ThreadMeta, head: Option<&str>) -> Option<String> {
@@ -986,5 +988,85 @@ mod tests {
         assert!(plan.order.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn base_check_hub(dir: &std::path::Path, policy: autopilot::RebasePolicy) -> (Hub, Project) {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut opts = HubOptions::new(dir.join("home"), Box::new(|_| {}));
+        opts.providers = Some(Vec::new());
+        opts.tick = std::time::Duration::ZERO;
+        opts.exclusive = false;
+        let hub = Hub::new(opts, tx);
+        let mut meta = Project { id: "p-1".into(), slug: "demo".into(), name: "Demo".into(), status: ProjectStatus::Active, autopilot: Some(true), autopilot_rebase_policy: Some(policy), ..Project::default() };
+        meta.repos.push(Repo { name: "loom".into(), path: dir.join("repo").to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() });
+        (hub, meta)
+    }
+
+    /// Eight ready siblings in one project, a few of them odd. For each rebase policy, every decision made with the
+    /// shared base check equals the one made with a check per thread, and the real pass stores that decision.
+    #[test]
+    fn siblings_get_the_same_decision_from_the_shared_base_check() {
+        use crate::git::{self, tests::init_repo};
+        let run = |d: &std::path::Path, args: &[&str]| {
+            let o = git::git(d, args).unwrap();
+            assert!(o.ok, "git {args:?}: {}", o.stderr);
+            o.stdout.trim().to_owned()
+        };
+        for policy in autopilot::RebasePolicy::ALL {
+            let dir = crate::store::temp_home("ap-shared-base");
+            let repo = dir.join("repo");
+            init_repo(&repo);
+            let (mut hub, meta) = base_check_hub(&dir, policy);
+            let slug = "demo";
+            let commit = |d: &std::path::Path, file: &str, body: &str| {
+                std::fs::write(d.join(file), body).unwrap();
+                run(d, &["add", "-A"]);
+                run(d, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", file]);
+                run(d, &["rev-parse", "HEAD"])
+            };
+            let (mut threads, mut heads) = (BTreeMap::new(), Vec::new());
+            for i in 0..8 {
+                let id = format!("t-000{i}");
+                let wt = dir.join(&id);
+                run(&repo, &["worktree", "add", "-q", "-b", &format!("loom/{id}"), wt.to_str().unwrap(), "main"]);
+                // Sibling 1 conflicts with what lands below; the others add their own file.
+                let head = if i == 1 { commit(&wt, "README.md", "mine\n") } else { commit(&wt, &format!("f{i}.txt"), "x\n") };
+                heads.push((wt, head));
+                threads.insert(id.clone(), test_wt_thread(&id, "Sibling", ThreadState::from(StateKind::ReadyForReview), &heads[i].0, 1));
+            }
+            commit(&repo, "README.md", "landed\n");
+            run(&heads[2].0, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-edit", "main"]);
+            heads[2].1 = run(&heads[2].0, &["rev-parse", "HEAD"]);
+            run(&heads[3].0, &["checkout", "-q", "--detach"]);
+            run(&repo, &["update-ref", "-d", "refs/heads/loom/t-0003"]);
+            std::fs::write(heads[4].0.join(".git"), "gitdir: /nonexistent/loom\n").unwrap();
+            std::fs::remove_dir_all(&heads[5].0).unwrap();
+            for (i, t) in threads.values_mut().enumerate() {
+                t.pr = None;
+                t.git.head = Some(heads[i].1.clone());
+                t.autopilot_state.mark_ready(heads[i].1.clone());
+                let rec: AdvisorRecord = serde_json::from_value(serde_json::json!({"head": heads[i].1, "status": "done", "verdict": "clean", "provider": "pi", "model": "haiku", "effort": "low", "started": 1, "finished": 2})).unwrap();
+                hub.store.save_advisor(slug, &t.id, &rec).unwrap();
+            }
+            hub.projects.insert(slug.into(), test_proj(meta, threads, crate::land_queue::LandQueuePlan::default()));
+
+            let refs: Vec<String> = (0..8).map(|i| format!("refs/heads/loom/t-000{i}")).collect();
+            let many = git::base_moved_ahead_many(&repo, "main", &refs);
+            let mut stale = Vec::new();
+            for i in 0..8 {
+                let tid = format!("t-000{i}");
+                let one = hub.autopilot_decide_for(slug, &tid, &git::base_moved_ahead).unwrap().2;
+                assert_eq!(hub.autopilot_decide_for(slug, &tid, &many).unwrap().2, one, "{policy:?} {tid}");
+                stale.push(matches!(one, Decision::ReadyToSign { base_stale: true, .. }));
+            }
+            if policy == autopilot::RebasePolicy::AtLand {
+                // 2 has the base; git cannot read 4; 5 has no folder.
+                assert_eq!(stale, [true, true, false, true, false, false, true, true]);
+                hub.on_base_moved_for_siblings(slug, "loom", "main", Some("t-0007"));
+                let got: Vec<bool> = hub.projects[slug].threads.values().map(|t| t.autopilot_state.base_stale).collect();
+                assert_eq!(got, [true, true, false, true, false, false, true, false], "the landed thread itself is left out");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

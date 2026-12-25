@@ -415,6 +415,12 @@ mod head_fast {
         Some(WorktreeMeta { gitdir, commondir, head })
     }
 
+    /// The real common git folder of `dir`, when git itself would accept its `.git` and no per-worktree config applies.
+    pub(super) fn common_dir(dir: &Path) -> Option<PathBuf> {
+        let m = read_worktree_meta(dir).filter(|m| (m.head.starts_with("ref: refs/") || parse_hex_oid(&m.head).is_some()) && !m.gitdir.join("config.worktree").exists())?;
+        fs::canonicalize(m.commondir).ok()
+    }
+
     fn is_per_worktree_ref(refname: &str) -> bool {
         !refname.starts_with("refs/")
             || refname.starts_with("refs/bisect/")
@@ -1413,6 +1419,19 @@ pub fn base_moved_ahead(worktree: &Path, base_branch: &str, head: &str) -> bool 
         return false;
     };
     target_oid != head && !is_ancestor(worktree, &target_oid, head)
+}
+
+/// [`base_moved_ahead`] for many threads of `repo` on `base`. On first use, one walk lists which tips of `refs` lack the
+/// base. Every other head, and any error, gets the single check, so only that check can ever answer "not moved". The local
+/// base must exist: any other name (`HEAD`) can mean a different commit in each worktree.
+pub fn base_moved_ahead_many<'a>(repo: &'a Path, base: &'a str, refs: &'a [String]) -> impl Fn(&Path, &str, &str) -> bool + 'a {
+    let behind = std::cell::LazyCell::new(move || {
+        let common = head_fast::common_dir(repo).filter(|_| refs.len() > 1 && branch_exists(repo, base))?;
+        let target = pick_rebase_target(repo, base).ok()?.1;
+        let args: Vec<&str> = ["for-each-ref", "--format=%(objectname)", "--no-contains", &target].into_iter().chain(refs.iter().map(String::as_str)).collect();
+        Some((common, git_ok(repo, &args).ok()?.lines().map(str::to_owned).collect::<std::collections::HashSet<_>>()))
+    });
+    move |wt, b, head| behind.as_ref().is_some_and(|(common, tips)| b == base && tips.contains(head) && head_fast::common_dir(wt).as_ref() == Some(common)) || base_moved_ahead(wt, b, head)
 }
 
 /// Outcome of a host-side clean `git rebase` attempt before Land (or on explicit `AskRebase`).
@@ -3956,5 +3975,234 @@ line5
             try_clean_rebase(&wt_cp, "main", Some(&base0), Duration::from_secs(5)),
             HostRebaseOutcome::Failed { .. }
         ));
+    }
+
+    /// A sibling as Auto-pilot sees it: worktree, base branch name, recorded head.
+    type Sibling = (PathBuf, String, String);
+
+    fn out(dir: &Path, args: &[&str]) -> String {
+        let o = test_git(dir, args);
+        assert!(o.ok, "git {args:?}: {}", o.stderr);
+        o.stdout.trim().to_owned()
+    }
+
+    /// A commit with the root's tree and these parents, on no branch.
+    fn bare_commit(repo: &Path, parents: &[&str], msg: &str) -> String {
+        let mut args = vec!["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", "HEAD^{tree}", "-m", msg];
+        for p in parents {
+            args.extend(["-p", p]);
+        }
+        out(repo, &args)
+    }
+
+    fn sibling(repo: &Path, wt: PathBuf, branch: &str, at: &str) -> Sibling {
+        out(repo, &["worktree", "add", "-q", "--no-checkout", "-b", branch, wt.to_str().unwrap(), at]);
+        (wt, "main".to_owned(), at.to_owned())
+    }
+
+    fn head_refs(branches: &[&str]) -> Vec<String> {
+        branches.iter().map(|b| format!("refs/heads/{b}")).collect()
+    }
+
+    /// The shared check must agree with the check it replaces, asked once per sibling.
+    fn assert_same_as_single(repo: &Path, base: &str, refs: &[String], siblings: &[Sibling], what: &str) -> Vec<bool> {
+        let many = base_moved_ahead_many(repo, base, refs);
+        siblings
+            .iter()
+            .map(|(wt, b, head)| {
+                let old = base_moved_ahead(wt, b, head);
+                assert_eq!(many(wt, b, head), old, "{what}: {} on {b} at {head}", wt.display());
+                old
+            })
+            .collect()
+    }
+
+    /// Which siblings the walk itself answers: after it ran, the base goes back to the root commit, so
+    /// the single check would say "not moved" for every one of them.
+    fn answered_by_walk(repo: &Path, refs: &[String], siblings: &[Sibling], root: &str) -> Vec<bool> {
+        let many = base_moved_ahead_many(repo, "main", refs);
+        many(&siblings[0].0, "main", &siblings[0].2);
+        let main = out(repo, &["rev-parse", "main"]);
+        out(repo, &["update-ref", "refs/heads/main", root]);
+        let got = siblings.iter().map(|(wt, b, head)| many(wt, b, head)).collect();
+        out(repo, &["update-ref", "refs/heads/main", &main]);
+        got
+    }
+
+    /// A worktree of another clone: it has the same commit, but its own `main` did not move.
+    fn same_commit_in_another_clone(home: &Path, repo: &Path, branch: &str) -> PathBuf {
+        let clone = home.join("clone");
+        out(home, &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
+        out(&clone, &["remote", "remove", "origin"]);
+        out(&clone, &["fetch", "-q", repo.to_str().unwrap(), &format!("refs/heads/{branch}")]);
+        sibling(&clone, home.join("foreign-wt"), branch, "FETCH_HEAD").0
+    }
+
+    fn odd_names_and_repositories_agree(home: &Path, repo: &Path, refs: &[String], sib: &[Sibling]) {
+        let new_main = &out(repo, &["rev-parse", "main"]);
+        // Base names that are not a local branch, or mean another commit in each worktree.
+        out(repo, &["update-ref", "refs/tags/v1", new_main]);
+        out(repo, &["update-ref", "refs/remotes/origin/remote-only", new_main]);
+        for base in ["HEAD", "v1", "remote-only", "no-such-branch", "", "main~0", new_main] {
+            let on: Vec<Sibling> = sib.iter().map(|(w, _, h)| (w.clone(), base.to_owned(), h.clone())).collect();
+            assert_same_as_single(repo, base, refs, &on, base);
+        }
+        // The project's own checkout is missing or is not a repository.
+        assert_same_as_single(&home.join("nowhere"), "main", refs, sib, "no repo");
+        assert_same_as_single(home, "main", refs, sib, "not a repo");
+        let before = assert_same_as_single(repo, "main", refs, sib, "before");
+        // One branch that points at a commit git cannot read must not change the answer for the others.
+        fs::write(repo.join(".git/refs/heads/loom/dangling"), "1234567890123456789012345678901234567890\n").unwrap();
+        let mut refs = refs.to_vec();
+        refs.push("refs/heads/loom/dangling".into());
+        assert_eq!(assert_same_as_single(repo, "main", &refs, sib, "dangling ref"), before);
+    }
+
+    #[test]
+    fn shared_base_check_agrees_with_the_single_check_in_every_odd_case() {
+        let home = temp_home("base-many");
+        let repo = home.join("repo");
+        init_repo(&repo);
+        let root = out(&repo, &["rev-parse", "main"]);
+        let new_main = bare_commit(&repo, &[&root], "landed");
+        let work = |n: &str| bare_commit(&repo, &[&root], n);
+        let fresh = bare_commit(&repo, &[&new_main], "fresh");
+        let mut sib = Vec::new();
+        let mut names = Vec::new();
+        let mut add = |name: &str, branch: &str, at: &str| {
+            sib.push(sibling(&repo, home.join(name), branch, at));
+            names.push(branch.to_owned());
+            sib.len() - 1
+        };
+        let plain = add("plain", "loom/plain", &work("plain"));
+        let odd = add("odd", "loom/{a}+$(b)'!%", &work("odd"));
+        let has_base = add("fresh", "loom/fresh", &fresh);
+        let detached = add("detached", "loom/detached", &work("detached"));
+        let deleted = add("deleted", "loom/deleted", &work("deleted"));
+        let head_differs = add("differs", "loom/differs", &work("differs"));
+        let gone_dir = add("gone", "loom/gone", &work("gone"));
+        let no_gitdir = add("nogitdir", "loom/nogitdir", &work("nogitdir"));
+        let bad_head = add("badhead", "loom/badhead", &work("badhead"));
+        let bad_config = add("badconfig", "loom/badconfig", &work("badconfig"));
+        let other_base = add("dev", "loom/dev", &work("dev"));
+        let foreign = add("foreign", "loom/foreign", &work("foreign"));
+        let empty = add("empty", "loom/empty", &work("empty"));
+        let unknown = add("unknown", "loom/unknown", &work("unknown"));
+
+        sib[foreign].0 = same_commit_in_another_clone(&home, &repo, "loom/foreign");
+
+        out(&repo, &["update-ref", "refs/heads/main", &new_main]);
+        out(&repo, &["update-ref", "refs/heads/dev", &root]);
+        sib[other_base].1 = "dev".into();
+        let loose = work("loose");
+        out(&sib[detached].0, &["update-ref", "--no-deref", "HEAD", &loose]);
+        out(&sib[detached].0, &["checkout", "-q", "--detach", &loose]);
+        sib[detached].2 = loose;
+        out(&repo, &["update-ref", "-d", "refs/heads/loom/deleted"]);
+        sib[head_differs].2 = fresh; // the branch ref lacks the base, the recorded head has it
+        fs::remove_dir_all(&sib[gone_dir].0).unwrap();
+        let admin = |wt: &Path| fs::read_to_string(wt.join(".git")).unwrap().trim().strip_prefix("gitdir: ").map(PathBuf::from).unwrap();
+        fs::remove_dir_all(admin(&sib[no_gitdir].0)).unwrap();
+        fs::write(admin(&sib[bad_head].0).join("HEAD"), "garbage\n").unwrap();
+        out(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        fs::write(admin(&sib[bad_config].0).join("config.worktree"), "[broken\n").unwrap();
+        sib[empty].2 = String::new();
+        sib[unknown].2 = "1234567890123456789012345678901234567890".into();
+
+        // Names that read as patterns or options cannot be branches, but a damaged record can hold them.
+        let mut refs = head_refs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        refs.extend(head_refs(&["*", "loom/[a-z]*", "loom/pl?in", "", "--contains", "loom/never", "\\"]));
+
+        let old = assert_same_as_single(&repo, "main", &refs, &sib, "odd cases");
+        let expect_moved = [plain, odd, detached, deleted, unknown];
+        for (i, moved) in old.iter().enumerate() {
+            assert_eq!(*moved, expect_moved.contains(&i), "sibling {i} ({:?})", sib[i]);
+        }
+        let walked = answered_by_walk(&repo, &refs, &sib, &root);
+        for (i, w) in walked.iter().enumerate() {
+            // An unknown head is "moved" at any base: git cannot find it. The rest must come from the walk.
+            assert_eq!(*w, [plain, odd, unknown].contains(&i), "walk answer for sibling {i} ({:?})", sib[i]);
+        }
+        assert!(!old[has_base] && !old[foreign] && !old[other_base] && !old[bad_head] && !old[bad_config]);
+
+        odd_names_and_repositories_agree(&home, &repo, &refs, &sib);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn shared_base_check_survives_refs_that_move_while_it_is_used() {
+        let home = temp_home("base-many-race");
+        let repo = home.join("repo");
+        init_repo(&repo);
+        let root = out(&repo, &["rev-parse", "main"]);
+        let main1 = bare_commit(&repo, &[&root], "landed 1");
+        let main2 = bare_commit(&repo, &[&main1], "landed 2");
+        let mut sib: Vec<Sibling> = (0..3).map(|i| sibling(&repo, home.join(format!("w{i}")), &format!("loom/w{i}"), &bare_commit(&repo, &[&root], &format!("w{i}")))).collect();
+        sib.push(sibling(&repo, home.join("w3"), "loom/w3", &bare_commit(&repo, &[&main1], "w3")));
+        out(&repo, &["update-ref", "refs/heads/main", &main1]);
+        let refs = head_refs(&["loom/w0", "loom/w1", "loom/w2", "loom/w3"]);
+        let many = base_moved_ahead_many(&repo, "main", &refs);
+        assert!(many(&sib[0].0, "main", &sib[0].2));
+        // The base moves on after the walk: nothing it said becomes wrong, and w3 is asked again.
+        out(&repo, &["update-ref", "refs/heads/main", &main2]);
+        for (wt, b, head) in &sib {
+            assert!(base_moved_ahead(wt, b, head) && many(wt, b, head));
+        }
+        // A branch gets the base after the walk: its new head is asked again, its old head still lacks it.
+        let rebased = bare_commit(&repo, &[&main2], "w1 rebased");
+        out(&repo, &["update-ref", "refs/heads/loom/w1", &rebased]);
+        assert!(!many(&sib[1].0, "main", &rebased));
+        assert!(many(&sib[1].0, "main", &sib[1].2));
+        // A branch and its worktree go away after the walk: same answer as asking git now.
+        out(&repo, &["update-ref", "-d", "refs/heads/loom/w2"]);
+        fs::remove_dir_all(repo.join(".git/worktrees/w2")).unwrap();
+        assert_eq!(many(&sib[2].0, "main", &sib[2].2), base_moved_ahead(&sib[2].0, "main", &sib[2].2));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn shared_base_check_agrees_with_the_single_check_on_random_repositories() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut rnd = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let home = temp_home("base-many-random");
+        let repo = home.join("repo");
+        init_repo(&repo);
+        // Two unrelated histories, with branches and merges. Dates tie, as they do in quick real work.
+        let mut commits = vec![out(&repo, &["rev-parse", "main"]), bare_commit(&repo, &[], "other root")];
+        for i in 0..30 {
+            let a = commits[rnd(commits.len())].clone();
+            let b = commits[rnd(commits.len())].clone();
+            let parents: Vec<&str> = if a != b && rnd(3) == 0 { vec![&a, &b] } else { vec![&a] };
+            commits.push(bare_commit(&repo, &parents, &format!("c{i}")));
+        }
+        out(&repo, &["checkout", "-q", "--detach"]);
+        let names = ["loom/a", "loom/b", "loom/b2", "x", "loom/a-b"];
+        let wts: Vec<PathBuf> = names.iter().enumerate().map(|(i, n)| sibling(&repo, home.join(format!("w{i}")), n, &commits[0]).0).collect();
+        let refs = head_refs(&names);
+        let (mut moved, mut current) = (0, 0);
+        for round in 0..40 {
+            for r in ["refs/heads/main", "refs/remotes/origin/main"] {
+                if rnd(5) == 0 { test_git(&repo, &["update-ref", "-d", r]); } else { out(&repo, &["update-ref", r, &commits[rnd(commits.len())]]); }
+            }
+            let sib: Vec<Sibling> = names.iter().zip(&wts).map(|(n, wt)| {
+                let (tip, other) = (commits[rnd(commits.len())].clone(), commits[rnd(commits.len())].clone());
+                let r = format!("refs/heads/{n}");
+                match rnd(6) {
+                    0 => { test_git(&repo, &["update-ref", "-d", &r]); (wt.clone(), "main".into(), tip) }
+                    1 => { out(&repo, &["update-ref", &r, &tip]); (wt.clone(), "main".into(), other) }
+                    _ => { out(&repo, &["update-ref", &r, &tip]); (wt.clone(), "main".into(), tip) }
+                }
+            }).collect();
+            for m in assert_same_as_single(&repo, "main", &refs, &sib, &format!("round {round}")) {
+                if m { moved += 1 } else { current += 1 }
+            }
+        }
+        assert!(moved > 40 && current > 20, "both answers must be exercised: moved {moved}, not moved {current}");
+        let _ = fs::remove_dir_all(&home);
     }
 }

@@ -1156,3 +1156,106 @@ fn dismissed_or_confirmed_advisor_finding_sticks_across_autopilot_and_pass2() {
     assert_eq!((final_checks[0].origin, final_checks[0].status, final_checks[0].text.as_str()), (Origin::Advisor, Status::Confirmed, "Guard B confirmed"));
     assert_eq!(h.thread("t-0001").unwrap().turns, 2, "Auto-pilot must not dispatch worker after Pass 2 re-flags dismissed/confirmed findings");
 }
+
+/// Bench: how long the hub cannot answer while a landing re-checks N ready Auto-pilot siblings.
+/// `LOOM_BENCH_REPO` (optional) is a repository whose `main` is used as the history.
+/// `LOOM_BENCH_SIBLINGS=1,3,5 cargo test -p loom-core --profile bench-ui --test hub_autopilot bench_landing -- --ignored --nocapture`
+#[test]
+#[ignore = "bench"]
+fn bench_landing_with_ready_siblings() {
+    let sizes = std::env::var("LOOM_BENCH_SIBLINGS").unwrap_or_else(|_| "1,3,5,20".into());
+    for n in sizes.split(',').map(|s| s.trim().parse::<usize>().unwrap()) {
+        let total = n + 1;
+        let starts: Vec<_> = (0..total).map(|i| start(&format!("T{i}"), &format!("job{i:03} edit"))).collect();
+        let mut rules: Vec<_> = starts.chunks(4).enumerate().map(|(j, c)| coord(&format!("go{j:03}"), "Started.", json!(c))).collect();
+        rules.push(quiet_reports());
+        rules.extend((0..total).map(|i| thread_rule(&format!("job{i:03}"), work_script(&format!("a{i}.txt"), "did"))));
+        let mut h = H::with_config("bench-siblings", json!(rules), |c| c.default_max_parallel = 8);
+        if let Ok(src) = std::env::var("LOOM_BENCH_REPO") {
+            git(&h.repo, &["fetch", "-q", &src, "main"]);
+            git(&h.repo, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        }
+        for j in 0..total.div_ceil(4) {
+            h.send(&format!("go{j:03}"));
+            h.wait("started", 60.0, |h| h.threads().len() >= ((j + 1) * 4).min(total));
+        }
+        h.wait("all ready", 90.0, |h| h.threads().iter().all(|t| t.state.kind() == ReadyForReview));
+        h.settle();
+        h.hub.shutdown();
+        for mut t in h.threads() {
+            let head = t.git.head.clone().unwrap();
+            let rec = serde_json::from_value(json!({"head": head, "status": "done", "verdict": "clean", "provider": "pi", "model": "haiku", "effort": "low", "started": 1, "finished": 2})).unwrap();
+            h.store.save_advisor("demo", &t.id, &rec).unwrap();
+            t.autopilot = Some(true);
+            t.autopilot_state.stage = AutopilotStage::ReadyToSign;
+            t.autopilot_state.ready_head = Some(head);
+            h.store.save_thread("demo", &t).unwrap();
+        }
+        h.restart();
+        h.wait("loaded", 60.0, |h| !h.events.is_empty());
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        h.drain();
+        h.cmd(Command::Merge { slug: "demo".into(), tid: "t-0001".into(), target: MergeTarget::LocalOnly });
+        // A refused command is answered at once by an idle hub, so its delay is the time the hub was busy.
+        let (t0, mut worst) = (std::time::Instant::now(), 0.0_f64);
+        while t0.elapsed().as_secs_f64() < 3.0 {
+            let asked = std::time::Instant::now();
+            h.cmd(Command::Pr { slug: "demo".into(), op: loom_core::hub::PrOp::MarkReady { tid: "zz".into() } });
+            while !format!("{:?}", h.rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()).contains("Pull requests are off") {}
+            worst = worst.max(asked.elapsed().as_secs_f64() * 1e3);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let stale = h.store.list_threads("demo").iter().filter(|t| t.autopilot_state.base_stale).count();
+        println!("siblings={n} marked_stale={stale} worst_hub_stall_ms={worst:.1}");
+        assert_eq!(stale, n, "every sibling must learn that its base moved");
+    }
+}
+
+/// Bench: the git part alone, a check per sibling against the shared check.
+#[test]
+#[ignore = "bench"]
+fn bench_shared_base_check() {
+    let root = temp_dir("bench-shared-base");
+    let repo = root.join("repo");
+    init_repo(&repo);
+    if let Ok(src) = std::env::var("LOOM_BENCH_REPO") {
+        git(&repo, &["fetch", "-q", &src, "main"]);
+        git(&repo, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    }
+    let sib: Vec<(PathBuf, String)> = (0..60).map(|i| {
+        let wt = root.join(format!("w{i}"));
+        git(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", &format!("loom/w{i}"), wt.to_str().unwrap(), "main"]);
+        let c = git(&wt, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", &format!("w{i}")]).trim().to_owned();
+        git(&wt, &["update-ref", &format!("refs/heads/loom/w{i}"), &c]);
+        (wt, c)
+    }).collect();
+    let old_main = git(&repo, &["rev-parse", "main"]).trim().to_owned();
+    git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "landed"]);
+    let landed = git(&repo, &["rev-parse", "main"]).trim().to_owned();
+    let refs: Vec<String> = (0..60).map(|i| format!("refs/heads/loom/w{i}")).collect();
+    let time = |f: &dyn Fn() -> usize| {
+        let s = std::time::Instant::now();
+        (f(), s.elapsed().as_secs_f64() * 1e3)
+    };
+    // `lack`: the ordinary landing. `have`: the worst case for the shared check, where it can answer for nobody.
+    for (case, main) in [("lack", &landed), ("have", &old_main)] {
+        git(&repo, &["update-ref", "refs/heads/main", main]);
+        for n in [1, 3, 5, 20, 60] {
+            let (mut one, mut many) = (Vec::new(), Vec::new());
+            for _ in 0..9 {
+                let a = time(&|| sib[..n].iter().filter(|(w, h)| loom_core::git::base_moved_ahead(w, "main", h)).count());
+                let b = time(&|| {
+                    let moved = loom_core::git::base_moved_ahead_many(&repo, "main", &refs[..n]);
+                    sib[..n].iter().filter(|(w, h)| moved(w, "main", h)).count()
+                });
+                assert_eq!(a.0, b.0);
+                one.push(a.1);
+                many.push(b.1);
+            }
+            one.sort_by(f64::total_cmp);
+            many.sort_by(f64::total_cmp);
+            println!("{case} siblings={n:2} each med={:6.1} min={:6.1}  shared med={:6.1} min={:6.1} ms", one[4], one[0], many[4], many[0]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
