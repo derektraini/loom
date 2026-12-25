@@ -442,11 +442,8 @@ pub fn holds(t: &ThreadMeta, all: &[ThreadMeta]) -> Vec<Hold> {
             WaitState::NoReply | WaitState::Deleted => {}
         }
     }
-    // A loop starts with a link out of `t`. Skip the search without one: the board, the queue and
-    // the app's poll call this for every thread.
-    if !t.after.is_empty()
-        && let Some(cycle) = path(all, &t.id, &t.id)
-    {
+    // A loop needs a link out of `t`. Without one, skip the search: this runs for every thread.
+    if let Some(cycle) = (!t.after.is_empty()).then(|| path(all, &t.id, &t.id)).flatten() {
         out.push(Hold::Loop { with: cycle[1..].to_vec() });
         return out;
     }
