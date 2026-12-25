@@ -751,6 +751,42 @@ class GateSlotTests(unittest.TestCase):
         self.assertEqual(solo_path, gate_dir / "loom-gate-solo.lock")
 
 
+class EnvGitShimTests(unittest.TestCase):
+    """scripts/env.sh skips the slow macOS /usr/bin/git shim, and leaves any other git alone."""
+
+    def git_after_env(self, path, **extra):
+        env = {k: v for k, v in os.environ.items() if k != "LOOM_GIT_SHIM"}
+        env.update(PATH=path, LOOM_SEED_TARGET="0", **extra)
+        p = subprocess.run(
+            ["/bin/sh", "-c", ". scripts/env.sh 2>/dev/null; command -v git; echo \"$PATH\""],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        git, new_path = p.stdout.splitlines()
+        return git, new_path
+
+    @unittest.skipUnless(sys.platform == "darwin", "the shim is macOS only")
+    def test_shim_is_replaced_by_the_git_it_would_start(self):
+        base = "/usr/bin:/bin"
+        git, path = self.git_after_env(base)
+        self.assertNotEqual(git, "/usr/bin/git")
+        self.assertTrue(path.endswith(":" + base), path)
+        version = lambda g: subprocess.run([g, "--version"], capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(version(git), version("/usr/bin/git"))
+        # Only git programs come first, so no compiler or python is hidden.
+        added = Path(path.split(":")[0])
+        others = [f.name for f in added.iterdir() if f.name.split("-")[0] != "git" and f.name not in ("mergetools", "scalar")]
+        self.assertEqual([n for n in others if (Path("/usr/bin") / n).exists()], [])
+        self.assertEqual(self.git_after_env(base, LOOM_GIT_SHIM="1"), ("/usr/bin/git", base))
+
+    def test_another_git_on_path_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "git"
+            fake.write_text('#!/bin/sh\nexec /usr/bin/git "$@"\n')
+            fake.chmod(0o755)
+            base = f"{d}:/usr/bin:/bin"
+            self.assertEqual(self.git_after_env(base), (str(fake), base))
+
+
 class WorkerEnvIsolationTests(unittest.TestCase):
     def test_clean_test_git_env_strips_worker_git_config_count(self):
         env = {
