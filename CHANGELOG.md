@@ -5,6 +5,8 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Turns that change many tests finish without a pause:** the check for newly skipped tests runs one `git diff` over the test files, where it ran one more for each changed test file.
+
 ## 0.14.1 (2026-12-25)
 
 Closes two gaps in the permission guard, fixes lost work, and speeds up large projects. Loom asks for permission more often than 0.14.0. Built from `main` after #32.

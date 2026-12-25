@@ -8,6 +8,7 @@
 use crate::model::GitFacts;
 use anyhow::{Context, Result, bail};
 use std::fmt;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -859,24 +860,6 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
     git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).map(|o| o.ok).unwrap_or(false)
 }
 
-/// `git worktree add -b <branch> <path> <base_oid>`: hooks off, serialized, never forced.
-#[cfg(test)]
-pub fn worktree_add(repo: &Path, branch: &str, path: &Path, base_oid: &str) -> Result<()> {
-    let _guard = WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if path.exists() {
-        bail!("worktree path already exists: {}", path.display());
-    }
-    if branch_exists(repo, branch) {
-        bail!("branch {branch} already exists");
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let p = path.to_string_lossy();
-    git_ok(repo, &["worktree", "add", "-b", branch, &p, base_oid]).with_context(|| format!("create worktree {p}"))?;
-    Ok(())
-}
-
 /// What [`ensure_worktree`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorktreeReady {
@@ -1177,14 +1160,8 @@ pub fn patch_id_of_diff(diff: &str) -> Option<String> {
     if diff.trim().is_empty() {
         return None;
     }
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.args(["patch-id", "--verbatim"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = loom_engine::proc::spawn_locked(&mut cmd).ok()?;
+    let mut cmd = git_cmd(Path::new("."), &["patch-id", "--verbatim"]);
+    let mut child = loom_engine::proc::spawn_locked(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     {
         use std::io::Write;
         let mut stdin = child.stdin.take()?;
@@ -1326,26 +1303,55 @@ pub fn modified_files_against_base(worktree: &Path, base_branch: &str, fallback_
 /// test file may skip a case on purpose, but a newly skipped old test usually hides a failure.
 /// Pattern from zaidmukaddam/egin (`silenced_tests` in `src/agent/run.rs`).
 pub fn silenced_tests(worktree: &Path, base_oid: &str) -> Vec<String> {
-    let names = git_ok(worktree, &["diff", "--diff-filter=M", "--name-only", "--no-renames", base_oid]).unwrap_or_default();
-    let mut out = Vec::new();
-    for f in names.lines().filter(|f| crate::advisor::is_test_path(f)) {
-        let patch = git_ok(worktree, &["diff", "--no-color", "--no-ext-diff", "-U0", base_oid, "--", f]).unwrap_or_default();
-        out.extend(silencing_lines(&patch).into_iter().take(5).map(|l| format!("{f}: {l}")));
-        if out.len() >= 20 {
-            out.truncate(20);
-            break;
-        }
-    }
-    out
+    silenced_in_one_diff(worktree, base_oid).unwrap_or_else(|| {
+        let names = git_ok(worktree, &["diff", "--diff-filter=M", "--name-only", "--no-renames", base_oid]).unwrap_or_default();
+        names.lines().filter(|f| crate::advisor::is_test_path(f)).flat_map(|f| silenced_in(worktree, base_oid, f)).take(20).collect()
+    })
 }
 
-/// Added lines in a unified diff that skip a test or expect it to fail, trimmed and clipped.
-fn silencing_lines(patch: &str) -> Vec<String> {
+/// [`silenced_tests`] from one diff, read by line so a huge one is never held; `None` if git fails.
+/// The pathspecs cover every `is_test_path` name, so git skips the rest of the tree; settings that change their meaning are dropped.
+fn silenced_in_one_diff(worktree: &Path, base_oid: &str) -> Option<Vec<String>> {
+    let args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=M", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "-U0", base_oid, "--", ":(icase)*test*", ":(icase)*spec*"];
+    let mut child = loom_engine::proc::spawn_locked(git_cmd(worktree, &args).env_remove("GIT_LITERAL_PATHSPECS").env_remove("GIT_NOGLOB_PATHSPECS").env_remove("GIT_GLOB_PATHSPECS").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+    let mut lines = std::io::BufReader::new(child.stdout.take()?).split(b'\n');
+    // `left` is how many more lines this file may report, or `None` inside its header.
+    let (mut out, mut file, mut left) = (Vec::new(), String::new(), None);
+    while out.len() < 20 && let Some(Ok(line)) = lines.next() {
+        let line = String::from_utf8_lossy(&line);
+        if line.starts_with("diff --git ") {
+            left = None;
+        } else if left.is_none() && let Some(f) = line.strip_prefix("+++ ") {
+            file = f.strip_prefix("b/").map_or("", |f| f.strip_suffix('\t').unwrap_or(f)).to_owned();
+            left = Some(if crate::advisor::is_test_path(&file) { 5 } else { 0 });
+        } else if left == Some(5) && (line.starts_with("+Subproject commit ") || file.starts_with(':') || file.contains(['*', '?', '['])) {
+            // `diff.submodule` picks what a submodule shows, and a glob name can match more files.
+            out.extend(silenced_in(worktree, base_oid, &file));
+            left = Some(0);
+        } else if let Some(n @ 1..) = left && let Some(l) = silencing_line(&line) {
+            out.push(format!("{file}: {l}"));
+            left = Some(n - 1);
+        }
+    }
+    drop(lines);
+    let full = out.len() >= 20 && { _ = child.kill(); true };
+    out.truncate(20);
+    (child.wait().ok()?.success() || full).then_some(out)
+}
+
+/// The first five silencing lines of one file, from a diff of its own.
+fn silenced_in(worktree: &Path, base_oid: &str, f: &str) -> Vec<String> {
+    let patch = git_ok(worktree, &["diff", "--no-color", "--no-ext-diff", "-U0", base_oid, "--", f]).unwrap_or_default();
+    patch.lines().filter_map(silencing_line).take(5).map(|l| format!("{f}: {l}")).collect()
+}
+
+/// An added line of a unified diff that skips a test or expects it to fail, trimmed and clipped.
+fn silencing_line(line: &str) -> Option<String> {
     static RE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"pytest\.mark\.(xfail|skip)|pytest\.(xfail|skip)\(|unittest\.(skip|expectedFailure)|@skip\b|\.skip\(|\bx(it|describe|test)\(|@Ignore\b|@Disabled\b|t\.Skip(Now|f)?\(|#\[ignore\b|\bxfail\b").ok()
     });
-    let Some(re) = RE.as_ref() else { return Vec::new() };
-    patch.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| l[1..].trim()).filter(|l| re.is_match(l)).map(|l| l.chars().take(160).collect()).collect()
+    let l = line.strip_prefix('+').filter(|l| !l.starts_with("++"))?.trim();
+    RE.as_ref()?.is_match(l).then(|| l.chars().take(160).collect())
 }
 
 pub enum MergeOutcome {
@@ -2434,6 +2440,23 @@ pub(crate) mod tests {
         assert!(test_git(dir, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]).ok);
     }
 
+    /// `git worktree add -b <branch> <path> <base_oid>`: hooks off, serialized, never forced.
+    pub(crate) fn worktree_add(repo: &Path, branch: &str, path: &Path, base_oid: &str) -> Result<()> {
+        let _guard = WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if path.exists() {
+            bail!("worktree path already exists: {}", path.display());
+        }
+        if branch_exists(repo, branch) {
+            bail!("branch {branch} already exists");
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let p = path.to_string_lossy();
+        git_ok(repo, &["worktree", "add", "-b", branch, &p, base_oid]).with_context(|| format!("create worktree {p}"))?;
+        Ok(())
+    }
+
     #[test]
     fn newly_skipped_old_tests_are_found_and_new_test_files_are_not() {
         let home = temp_home("git-silenced");
@@ -2457,6 +2480,195 @@ pub(crate) mod tests {
         assert_eq!(found, vec!["test_calc.py: @pytest.mark.xfail".to_owned(), "tests/api.rs: #[ignore]".to_owned()], "{found:?}");
     }
 
+    /// [`silenced_tests`] as it was with one `git diff` per file: the reference for the tests below.
+    fn silenced_by_file(worktree: &Path, base_oid: &str) -> Vec<String> {
+        let names = git_ok(worktree, &["diff", "--diff-filter=M", "--name-only", "--no-renames", base_oid]).unwrap_or_default();
+        let mut out = Vec::new();
+        for f in names.lines().filter(|f| crate::advisor::is_test_path(f)) {
+            let patch = git_ok(worktree, &["diff", "--no-color", "--no-ext-diff", "-U0", base_oid, "--", f]).unwrap_or_default();
+            let hits = patch.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).filter_map(silencing_line);
+            out.extend(hits.take(5).map(|l| format!("{f}: {l}")));
+            if out.len() >= 20 {
+                out.truncate(20);
+                break;
+            }
+        }
+        out
+    }
+
+    fn put(path: &Path, content: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn commit_all(dir: &Path) {
+        assert!(test_git(dir, &["add", "-A"]).ok);
+        assert!(test_git(dir, &["commit", "-q", "--allow-empty", "-m", "c"]).ok);
+    }
+
+    /// The same result, and from the one diff alone when `alone`.
+    fn assert_same_silenced(dir: &Path, base: &str, alone: bool, what: &str) -> Vec<String> {
+        let want = silenced_by_file(dir, base);
+        assert_eq!(silenced_tests(dir, base), want, "{what}");
+        assert_eq!(silenced_in_one_diff(dir, base), alone.then(|| want.clone()), "one diff, {what}");
+        want
+    }
+
+    #[test]
+    fn one_diff_finds_the_same_skips_as_one_diff_per_file() {
+        use std::os::unix::fs::PermissionsExt;
+        const PATHS: [&str; 24] = [
+            "tests/a.rs", "tests/b c.rs", "tests/ d_test.py", "tests/\u{e9}t\u{e9}.rs", "src/tests/\u{fc}.rs", "tests/q\"uote.rs", "src/tests/tab\tx.rs", "tests/back\\slash.rs",
+            "tests/[id].test.ts", "tests/i.test.ts", "tests/*.rs", ":x_test.py", "a b/tests/x.rs", "b/tests/x.rs", "SPEC/Up.rb", "app/FooTest.java",
+            "app/BarSpecs.swift", "x/foo-spec.js", "conftest.py", "src/lib.rs", "src/latest.ts", "docs/test_plan.md", "aspect/x.rs", "zz_test.go",
+        ];
+        const LINES: [&str; 16] = [
+            "#[ignore]", "  it.skip('a')", "@pytest.mark.xfail", "++ b/tests/fake.rs xit(", "+xit('plus')", "-- a/tests/fake.rs", "diff --git a/tests/x.rs b/tests/x.rs", "@@ -1 +1 @@ .skip(",
+            "Subproject commit 0 @skip", "plain", "other", "", "\tt.Skip(\"\u{e9}\")\r", "a\rb.skip(", "xdescribe(", "end",
+        ];
+        const CONFIG: [(&str, &str); 16] = [
+            ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false"), ("color.ui", "always"), ("color.diff", "always"), ("diff.renames", "copies"),
+            ("core.quotePath", "false"), ("diff.submodule", "log"), ("diff.submodule", "diff"), ("diff.interHunkContext", "9"), ("diff.context", "7"), ("core.autocrlf", "true"),
+            ("diff.srcPrefix", "x/"), ("diff.dstPrefix", "y/"), ("diff.algorithm", "histogram"), ("diff.orderFile", ".order"),
+        ];
+        let home = temp_home("git-silenced-random");
+        let mut found = 0;
+        for seed in 1..=24u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let repo = home.join(format!("r{seed}"));
+            init_repo(&repo);
+            fs::write(repo.join(".order"), "z*\n*c.rs\n").unwrap();
+            let mut live: Vec<String> = PATHS.iter().filter(|_| roll(4) > 0).map(|p| (*p).to_owned()).collect();
+            for p in &live {
+                let body: Vec<&str> = (0..roll(12)).map(|_| LINES[roll(LINES.len())]).collect();
+                put(&repo.join(p), body.join("\n").as_bytes());
+            }
+            commit_all(&repo);
+            let base = resolve_oid(&repo, "main").unwrap();
+            for _ in 0..roll(4) {
+                let (k, v) = CONFIG[roll(CONFIG.len())];
+                assert!(test_git(&repo, &["config", k, v]).ok);
+            }
+            for step in 0..3 {
+                for (i, name) in live.iter_mut().enumerate() {
+                    let p = repo.join(&*name);
+                    let mut body = fs::read(&p).unwrap_or_default();
+                    // A glob name whose own diff has no text (mode, binary) still reported the lines of
+                    // files the glob matches. That is not kept.
+                    let glob = name.contains(['*', '[']);
+                    match roll(12) {
+                        2 | 3 if glob => {}
+                        0 => drop(fs::remove_file(&p)),
+                        1 => {
+                            let to = format!("tests/moved{step}_{i}.rs");
+                            if fs::rename(&p, repo.join(&to)).is_ok() { *name = to; }
+                        }
+                        2 if p.is_file() => fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(),
+                        3 => put(&p, b"\0binary .skip("),
+                        4 => {
+                            let _ = fs::remove_file(&p);
+                            std::os::unix::fs::symlink("it.skip(", &p).unwrap();
+                        }
+                        5 => put(&p, b""),
+                        6 => put(&p, String::from_utf8_lossy(&body).replace('\n', "\r\n").as_bytes()),
+                        7 => {
+                            body.extend_from_slice(b"\xff\xfe xit(\n");
+                            put(&p, &body);
+                        }
+                        8 | 9 => {}
+                        _ if p.is_symlink() => {}
+                        _ => {
+                            let mut lines: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
+                            for _ in 0..=roll(9) { lines.insert(roll(lines.len() + 1), LINES[roll(LINES.len())].as_bytes()); }
+                            put(&p, &lines.join(&b'\n'));
+                        }
+                    }
+                }
+                put(&repo.join(format!("tests/new{step}.rs")), b"#[ignore]\n");
+                match roll(3) {
+                    0 => commit_all(&repo),
+                    1 => assert!(test_git(&repo, &["add", "-A"]).ok),
+                    _ => {}
+                }
+                found += assert_same_silenced(&repo, &base, true, &format!("seed {seed} step {step}")).len();
+            }
+        }
+        assert!(found > 150, "the random repositories must hold skips: {found}");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn skips_are_the_same_for_submodules_conflicts_failures_and_huge_diffs() {
+        let home = temp_home("git-silenced-odd");
+        let repo = home.join("repo");
+        init_repo(&repo);
+        // Submodules, one with a test name, under each `diff.submodule` format.
+        for sub in ["test_sub", "vendor"] {
+            init_repo(&repo.join(sub));
+            commit(&repo.join(sub), "a_test.py", "a\n", "a");
+        }
+        commit(&repo, "test_z.rs", "a\n", "base");
+        let base = resolve_oid(&repo, "main").unwrap();
+        for sub in ["test_sub", "vendor"] { commit(&repo.join(sub), "a_test.py", "a\n@skip in\n", "@skip message"); }
+        commit(&repo, "test_z.rs", "a\n#[ignore]\n", "skip");
+        for (format, n) in [("short", 1), ("log", 1), ("diff", 2)] {
+            assert!(test_git(&repo, &["config", "diff.submodule", format]).ok);
+            assert_eq!(assert_same_silenced(&repo, &base, true, format).len(), n, "{format}");
+            put(&repo.join("test_sub/a_test.py"), b"dirty .skip(\n");
+            assert_same_silenced(&repo, &base, true, &format!("dirty, {format}"));
+            put(&repo.join("test_sub/a_test.py"), b"a\n@skip in\n");
+        }
+        // A conflict in the index and in the file.
+        assert!(test_git(&repo, &["checkout", "-q", "-b", "side", &base]).ok);
+        commit(&repo, "test_z.rs", "b xit(\n", "side");
+        assert!(!test_git(&repo, &["merge", "-q", "main"]).ok, "the merge must conflict");
+        assert_same_silenced(&repo, &base, true, "conflict");
+        assert!(test_git(&repo, &["reset", "-q", "--hard"]).ok);
+        // A file git cannot show ends the one diff: the others are still found.
+        put(&repo.join(".gitattributes"), b"*.bin diff=bad\n");
+        for f in ["tests/a.rs", "tests/b.bin", "tests/c.rs"] { put(&repo.join(f), b"a\n"); }
+        commit_all(&repo);
+        let base = resolve_oid(&repo, "HEAD").unwrap();
+        for f in ["tests/a.rs", "tests/b.bin", "tests/c.rs"] { put(&repo.join(f), b"a\nxit(\n"); }
+        assert!(test_git(&repo, &["config", "diff.bad.textconv", "false"]).ok);
+        assert_eq!(assert_same_silenced(&repo, &base, false, "failing textconv").len(), 2);
+        assert!(assert_same_silenced(&repo, "no-such-commit", false, "bad base").is_empty());
+        // Past both caps, with far more diff left than a pipe holds.
+        for i in 0..12 { put(&repo.join(format!("tests/big{i:02}.rs")), b"a\n"); }
+        commit_all(&repo);
+        let base = resolve_oid(&repo, "HEAD").unwrap();
+        for i in 0..12 { put(&repo.join(format!("tests/big{i:02}.rs")), "    #[ignore] // one more line\n".repeat(20_000).as_bytes()); }
+        assert_eq!(assert_same_silenced(&repo, &base, true, "huge").len(), 20);
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// `LOOM_BENCH_WT` is a worktree with changed tests on top of `main`. Runs are interleaved.
+    #[test]
+    #[ignore = "bench: set LOOM_BENCH_WT"]
+    fn bench_silenced_tests() {
+        let wt = PathBuf::from(std::env::var_os("LOOM_BENCH_WT").unwrap());
+        let base = resolve_oid(&wt, "main").unwrap();
+        assert_eq!(silenced_tests(&wt, &base), silenced_by_file(&wt, &base));
+        let mut ms = [Vec::new(), Vec::new()];
+        for _ in 0..9 {
+            for (f, ms) in [silenced_by_file, silenced_tests].into_iter().zip(&mut ms) {
+                let t = Instant::now();
+                std::hint::black_box(f(&wt, &base));
+                ms.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        for (name, ms) in ["per file", "one diff"].iter().zip(&mut ms) {
+            ms.sort_by(f64::total_cmp);
+            println!("{name}: median {:.1} ms, min {:.1} ms", ms[4], ms[0]);
+        }
+    }
+
     #[test]
     fn test_paths_and_markers_are_recognised() {
         for p in [
@@ -2475,12 +2687,14 @@ pub(crate) mod tests {
             r"tests\win_case.rs",
         ] {
             assert!(crate::advisor::is_test_path(p), "{p}");
+            let lower = p.to_ascii_lowercase();
+            assert!(lower.contains("test") || lower.contains("spec"), "{p}: the pathspecs of `silenced_in_one_diff` miss it");
         }
         for p in ["src/lib.rs", "README.md", "src/testing.rs", "tests", "docs/test_plan.md"] {
             assert!(!crate::advisor::is_test_path(p), "{p}");
         }
         let patch = "+++ b/x\n+  it.skip('a', () => {})\n+xit('b')\n+    t.Skip(\"flaky\")\n+  @Disabled\n+    self.skipTest = 1\n- @pytest.mark.skip\n+describe('ok')\n";
-        assert_eq!(silencing_lines(patch), vec!["it.skip('a', () => {})", "xit('b')", "t.Skip(\"flaky\")", "@Disabled"]);
+        assert_eq!(patch.lines().filter_map(silencing_line).collect::<Vec<_>>(), vec!["it.skip('a', () => {})", "xit('b')", "t.Skip(\"flaky\")", "@Disabled"]);
     }
 
     #[test]
