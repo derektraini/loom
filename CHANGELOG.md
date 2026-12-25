@@ -5,13 +5,18 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Faster checkpoints in large repositories (`crates/loom-core/src/checkpoint.rs`):** A checkpoint reads only the files that may have changed, not the whole repository. Repositories under 2,000 files, and repositories that convert files (LFS, `text=auto`, `core.autocrlf`), work as before.
+- **Queued messages stay in the file viewer's chat:** a message you sent there while the Coordinator was busy disappeared until the Coordinator read it. It now stays, marked "Queued".
 - **Projects with hundreds of threads stay smooth:** drawing a frame no longer slows with the square of the number of threads in the project, resolved ones included.
 - **Typing in the file viewer's chat works:** The message box next to an open file kept only the first letter when a thread was open behind it. It now keeps the focus while you type.
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **Less idle work with many threads:** ten times a second, Loom checked every thread of every project for a free slot, even with no scheduled job due. It now checks only when a job is due.
-- **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did.
+- **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did. Set `LOOM_GIT_SHIM=1` to keep the stub. A project whose environment sets its own `PATH` still gets its commit name from the git on that path.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 - **The feature tour stays open:** If you picked a project and started the tour right away, the project could load late and close the tour.
+- **Faster message search in `⌘K` (`crates/loom-core/src/search.rs`):** Searching a project's messages is about 10 times faster (about 10 to 30 ms at 200 threads) and uses much less memory. The results are the same.
+- **Review opens faster with many new files:** Loom reads all untracked files with one `git diff`, not one for each file. Review no longer stops at 200 new files, and it shows new files with accents or quotes in their names. It loads up to 2,000 new files and 64 MB. If there are more, a last entry says how many are not shown and names the first 5.
+- **Long threads write far less to disk:** Loom no longer writes a thread's whole transcript again each time a tool finishes. It adds the result to the file and writes the file whole when the turn ends. Each result is still saved to disk before Loom goes on, so a power loss costs no more than before.
 - **Undo stays after a quick plan edit:** If you edited the Plan right after you pressed Undo, the new edit lost its own Undo button. It keeps it now.
 - **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
 - **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
