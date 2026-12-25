@@ -5,6 +5,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Faster checkpoints in large repositories (`crates/loom-core/src/checkpoint.rs`):** A checkpoint reads only the files that may have changed, not the whole repository. Repositories under 2,000 files, and repositories that convert files (LFS, `text=auto`, `core.autocrlf`), work as before.
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 
