@@ -1813,8 +1813,13 @@ impl Hub {
             self.emit(UiEvent::CoordOutcome { slug: slug.to_owned(), text: format!("Coordinator answered question in '{}'", clip(&title, 48)) });
             return format!("answered question in {thread}");
         }
+        // `send_to_thread` tells the user why it refuses. The coordinator needs to know as well.
+        let refused = self.resolve_peer(slug, "", thread).err();
         self.send_to_thread(slug, thread, message);
-        if let Some(rt) = self.rt(slug, thread) {
+        if let Some(why) = refused {
+            return format!("not sent to {thread}: {why}");
+        }
+        if let Some(rt) = self.rt(slug, thread) && !message.trim().is_empty() {
             rt.coord_message = Some(clip(message, 200));
         }
         self.emit(UiEvent::CoordOutcome { slug: slug.to_owned(), text: format!("Coordinator sent a follow-up to '{}'", clip(&title, 48)) });
@@ -2178,6 +2183,7 @@ fn is_notable_action_failure(result: &str) -> bool {
     result.starts_with("downgraded to suggestion:")
         || result.starts_with("error:")
         || result.starts_with("ignored:")
+        || result.starts_with("not sent to ")
         || result.starts_with("skipped: digest limit")
         || result.starts_with("unsupported setting")
         || result.starts_with("unknown remote op")
@@ -2848,6 +2854,20 @@ mod goal_tests {
         assert_eq!(f.store.project_queries("website-launch").last().unwrap().status, ProjectQueryStatus::Blocked);
         assert_eq!(f.hub.projects["newsletter"].threads.len(), 2);
         assert!(f.hub.propose_project_action("website-launch", &act_cancel).contains("turned off"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_message_that_a_merging_thread_refuses_is_not_quoted_in_its_report() {
+        let mut f = setup_cross_project_fixture("refused-message");
+        let tid = f.hub.create_thread("newsletter", crate::hub::threads::NewThread::new("Draft", "draft", crate::model::ThreadOrigin::User)).expect("thread");
+        f.hub.begin_merge_flight("newsletter", &tid, "/repo");
+        let receipt = f.hub.execute_send_to_thread("newsletter", &tid, "finish the gate");
+        assert!(receipt.contains("being merged") && super::is_notable_action_failure(&receipt), "{receipt}");
+        assert_eq!(f.hub.rt("newsletter", &tid).unwrap().coord_message, None);
+        f.hub.end_merge_flight("newsletter", &tid);
+        assert_eq!(f.hub.execute_send_to_thread("newsletter", &tid, "finish the gate"), format!("sent to {tid}"));
+        assert_eq!(f.hub.rt("newsletter", &tid).unwrap().coord_message.as_deref(), Some("finish the gate"));
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
