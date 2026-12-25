@@ -364,6 +364,10 @@ fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw()
     assert!(rt.state.view().unwrap().btw.is_none() && rt.state.draft.text == "/btw what changed?");
 
     // Safeguard #15: sending from the drawer renders an optimistic pending (Local) bubble on the next frame.
+    // A busy coordinator queues the message instead, so wait until it has read both threads' reports.
+    pump_until(&mut rt, 20.0, "the coordinator is idle", |rt| {
+        !rt.state.view().unwrap().busy && ["t-0001", "t-0002"].iter().all(|t| rt.state.thread(t).is_some_and(|t| !t.last_report.is_empty()))
+    });
     rt.update(|s, _| s.draft = rune::TextEdit::new("Tighten card border"));
     click(&mut rt, "viewer-chat-send");
     rt.frame(1.0 / 60.0);
