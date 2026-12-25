@@ -57,10 +57,17 @@ pub fn has(rt: &Runtime<UiState>, key: &str) -> bool {
 }
 
 pub fn click(rt: &mut Runtime<UiState>, key: &str) {
-    // Let layout motion finish first: a click aimed at a moving element lands where it was.
+    // Commit what changed since the last frame, or the click aims at the layout from before it.
+    rt.frame(1.0 / 60.0);
+    // Let layout motion finish first: a click aimed at a moving element lands where it was. An
+    // element in a scrolled box never reads as at its target, so ten frames in one place count too.
+    let (mut last, mut still) = (None, 0);
     for _ in 0..180 {
-        let settled = rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).is_none_or(|e| !e.moving && (e.rect[0] - e.target[0]).abs() < 0.5 && (e.rect[1] - e.target[1]).abs() < 0.5);
-        if settled {
+        let Some(e) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)) else { break };
+        still = if last == Some(e.rect) { still + 1 } else { 0 };
+        last = Some(e.rect);
+        let at_target = !e.moving && (e.rect[0] - e.target[0]).abs() < 0.5 && (e.rect[1] - e.target[1]).abs() < 0.5;
+        if at_target || still >= 10 {
             break;
         }
         rt.frame(1.0 / 60.0);

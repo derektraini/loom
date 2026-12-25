@@ -106,20 +106,31 @@ fn every_control_on_the_live_main_screen_has_a_name_no_other_control_holds() {
 
 // ---- every scene ----------------------------------------------------------------------------------
 
+/// Every scene in `SCENES` order: its name, how many elements it draws, and its accessibility tree.
+/// Building all of them is the slowest thing the UI tests do, so the tests that sweep them share
+/// one pass.
+static EVERY_SCENE: std::sync::LazyLock<Vec<(&'static str, usize, serde_json::Value)>> = std::sync::LazyLock::new(|| {
+    let names: Vec<&'static str> = loom_app::scenes::SCENES.iter().map(|(n, _)| *n).collect();
+    par_map(&names, |name| {
+        let rt = scene(name);
+        (*name, rt.elements().len(), rt.accessibility_json())
+    })
+});
+
 /// Every Loom-owned and rune-kit control carries a unique file- or row-scoped accessible name;
 /// any duplicate fails.
 const KNOWN_DUPLICATES: &[&str] = &[];
 
 #[test]
 fn every_scene_names_every_control_and_keeps_the_apg_structure_rules() {
-    let names: Vec<&'static str> = loom_app::scenes::SCENES.iter().map(|(n, _)| *n).collect();
-    let per_scene = par_map(&names, |name| {
-        let mut problems = Vec::new();
-        let mut seen = Vec::new();
-        let rt = scene(name);
-        let tree = rt.accessibility_json();
-        let controls = snapshot_of(&tree);
-        problems.extend(structure(&tree).into_iter().map(|p| format!("{name}: {p}")));
+    let mut problems = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, elements, tree) in EVERY_SCENE.iter() {
+        if *elements <= 10 {
+            problems.push(format!("{name}: rendered almost nothing ({elements} elements)"));
+        }
+        let controls = snapshot_of(tree);
+        problems.extend(structure(tree).into_iter().map(|p| format!("{name}: {p}")));
         problems.extend(unnamed(&controls).into_iter().map(|p| format!("{name}: unnamed or unkeyed {p}")));
         for (n, keys) in duplicates(&controls) {
             // Long names are a file's or an image's own name: two views of one thing.
@@ -127,16 +138,9 @@ fn every_scene_names_every_control_and_keeps_the_apg_structure_rules() {
                 if !KNOWN_DUPLICATES.contains(&n.as_str()) {
                     problems.push(format!("{name}: {} controls named {n:?}: {}", keys.len(), keys.join(" ")));
                 }
-                seen.push(n);
+                seen.insert(n);
             }
         }
-        (problems, seen)
-    });
-    let mut problems = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for (p, s) in per_scene {
-        problems.extend(p);
-        seen.extend(s);
     }
     assert_eq!(problems, Vec::<String>::new());
     let fixed: Vec<&&str> = KNOWN_DUPLICATES.iter().filter(|n| !seen.contains(**n)).collect();
@@ -194,13 +198,8 @@ fn the_palette_against_the_apg_combobox_pattern() {
 #[cfg(test)]
 /// The first scene whose tree has a node keyed `key`.
 fn scene_with(key: &str) -> (&'static str, Runtime<UiState>) {
-    for (name, _) in loom_app::scenes::SCENES {
-        let rt = scene(name);
-        if node(&rt.accessibility_json(), key).is_some() {
-            return (name, rt);
-        }
-    }
-    panic!("no scene has {key}");
+    let (name, ..) = EVERY_SCENE.iter().find(|(_, _, tree)| node(tree, key).is_some()).unwrap_or_else(|| panic!("no scene has {key}"));
+    (name, scene(name))
 }
 
 /// Like [`scene_with`], but tries the scenes `hints` name first and scans every scene only when
@@ -242,16 +241,12 @@ fn disclosures_against_the_apg_disclosure_pattern() {
             disclosures(c, out);
         }
     }
-    let names: Vec<&'static str> = loom_app::scenes::SCENES.iter().map(|(n, _)| *n).collect();
-    let found = par_map(&names, |name| {
-        let mut keys = Vec::new();
-        disclosures(&scene(name).accessibility_json(), &mut keys);
-        keys
-    });
     // The first scene (in SCENES order) with each kind of disclosure is the one pressed.
     let mut kinds = std::collections::BTreeSet::new();
     let mut picks: Vec<(&'static str, String)> = Vec::new();
-    for (name, keys) in names.iter().zip(found) {
+    for (name, _, tree) in EVERY_SCENE.iter() {
+        let mut keys = Vec::new();
+        disclosures(tree, &mut keys);
         for k in keys {
             if kinds.insert(k.split(':').next().unwrap().to_owned()) {
                 picks.push((*name, k));
