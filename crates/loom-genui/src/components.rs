@@ -326,6 +326,14 @@ fn checklist(v: Option<Val>, line: usize) -> Result<Vec<(String, bool)>, ParseEr
         .collect()
 }
 
+/// The text of a field that must be there; `message` is the error when it is not.
+fn req_text(fields: &[(String, Val)], names: &[&str], line: usize, message: impl Into<String>) -> Result<String, ParseError> {
+    match field(fields, names) {
+        Some(v) => as_text(v, line),
+        None => err(line, message),
+    }
+}
+
 fn metrics_list(v: Option<Val>, line: usize) -> Result<Vec<MetricItem>, ParseError> {
     let Some(Val::List(items)) = v else {
         return err(line, format!("Metrics' items must be a list, not {}", kind(&v)));
@@ -340,14 +348,8 @@ fn metrics_list(v: Option<Val>, line: usize) -> Result<Vec<MetricItem>, ParseErr
                     err(line, "a Metrics item must be {label, value} or Metric(...), not node")
                 }
             } else if let Val::Obj(f) = it {
-                let label = field(&f, &["label", "title", "name"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Metrics item needs `label`".into(),
-                })?;
-                let value = field(&f, &["value"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Metrics item needs `value`".into(),
-                })?;
+                let label = req_text(&f, &["label", "title", "name"], line, "a Metrics item needs `label`")?;
+                let value = req_text(&f, &["value"], line, "a Metrics item needs `value`")?;
                 let delta = field(&f, &["delta", "change"]).map(|v| as_text(v, line)).transpose()?;
                 let tone = parse_tone(field(&f, &["tone"]).and_then(|v| if let Val::Str(s) = v { Some(s.as_str()) } else { None }), Tone::Neutral);
                 let sparkline = match field(&f, &["sparkline"]).cloned() {
@@ -385,10 +387,7 @@ fn chart_points(v: Option<Val>, owner: &str, line: usize) -> Result<Vec<ChartPoi
                     err(line, format!("{owner} pair value must be a number, not {}", pair[1].kind()))
                 }
             } else if let Val::Obj(f) = it {
-                let label = field(f, &["label", "name", "x"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: format!("{owner} point needs `label`"),
-                })?;
+                let label = req_text(f, &["label", "name", "x"], line, format!("{owner} point needs `label`"))?;
                 let Some(Val::Num(n)) = field(f, &["value", "y"]) else {
                     return err(line, format!("{owner} point needs numeric `value`"));
                 };
@@ -457,10 +456,7 @@ fn pie_segments(v: Option<Val>, owner: &str, line: usize) -> Result<Vec<PieSegme
                     err(line, format!("{owner} segment value must be a number, not {}", pair[1].kind()))
                 }
             } else if let Val::Obj(f) = it {
-                let label = field(f, &["label", "name"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: format!("{owner} segment needs `label`"),
-                })?;
+                let label = req_text(f, &["label", "name"], line, format!("{owner} segment needs `label`"))?;
                 let Some(Val::Num(n)) = field(f, &["value"]) else {
                     return err(line, format!("{owner} segment needs numeric `value`"));
                 };
@@ -555,10 +551,7 @@ fn tabs(v: Option<Val>, line: usize) -> Result<Vec<TabPane>, ParseError> {
                     (_, other) => err(line, format!("Tabs pair content must be a component, not {}", kind(&other))),
                 }
             } else if let Val::Obj(mut f) = it {
-                let label = field(&f, &["label", "title"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Tabs item needs `label`".into(),
-                })?;
+                let label = req_text(&f, &["label", "title"], line, "a Tabs item needs `label`")?;
                 let pos = f.iter().position(|(k, _)| k.eq_ignore_ascii_case("content") || k.eq_ignore_ascii_case("body"));
                 match pos.map(|i| f.swap_remove(i).1) {
                     Some(Val::Node(content)) => Ok(TabPane { label, content: *content }),
@@ -581,10 +574,7 @@ fn steps(v: Option<Val>, line: usize) -> Result<Vec<StepItem>, ParseError> {
             if let Val::Str(s) = it {
                 Ok(StepItem { title: s.clone(), detail: None, status: StepStatus::Pending })
             } else if let Val::Obj(f) = it {
-                let title = field(f, &["title", "label"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Steps item needs `title`".into(),
-                })?;
+                let title = req_text(f, &["title", "label"], line, "a Steps item needs `title`")?;
                 let detail = field(f, &["detail", "description", "meta"]).map(|v| as_text(v, line)).transpose()?;
                 let status = match field(f, &["status", "state"]) {
                     None | Some(Val::Null) => StepStatus::Pending,
@@ -628,10 +618,7 @@ fn choice_options(v: Option<Val>, line: usize) -> Result<Vec<ChoiceOption>, Pars
                     });
                 }
             } else if let Val::Obj(f) = it {
-                let label = field(f, &["label", "title"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Choice option needs `label`".into(),
-                })?;
+                let label = req_text(f, &["label", "title"], line, "a Choice option needs `label`")?;
                 if label.trim().is_empty() {
                     return err(line, "a Choice option label cannot be empty");
                 }
@@ -680,10 +667,7 @@ fn suggestions(v: Option<Val>, line: usize) -> Result<Vec<SuggestionItem>, Parse
                     return Ok(SuggestionItem { label: s.clone(), message: s.trim().to_owned() });
                 }
             } else if let Val::Obj(f) = it {
-                let label = field(f, &["label", "title"]).map(|v| as_text(v, line)).transpose()?.ok_or_else(|| ParseError {
-                    line,
-                    message: "a Suggestions item needs `label`".into(),
-                })?;
+                let label = req_text(f, &["label", "title"], line, "a Suggestions item needs `label`")?;
                 let message = field(f, &["message", "reply", "text"])
                     .map(|v| as_text(v, line))
                     .transpose()?

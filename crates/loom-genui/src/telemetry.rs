@@ -99,7 +99,8 @@ pub fn is_valid_mermaid_block(src: &str) -> bool {
     false
 }
 
-fn parse_fence(line: &str) -> Option<(char, usize, String)> {
+/// The fence character, its length and the info string of a CommonMark code-fence line.
+pub(crate) fn parse_fence(line: &str) -> Option<(char, usize, String)> {
     let t = line.trim_start_matches(' ');
     if line.len() - t.len() > 3 {
         return None;

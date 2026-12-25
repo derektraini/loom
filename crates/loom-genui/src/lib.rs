@@ -613,9 +613,6 @@ pub fn parse(source: &str, streaming: bool) -> Result<Document, ParseError> {
     }
     let toks = lex::lex(source, streaming)?;
     let stmts = parse::statements(&toks, streaming)?;
-    if stmts.len() > MAX_STATEMENTS {
-        return err(0, format!("more than {MAX_STATEMENTS} statements"));
-    }
     let mut defs: HashMap<&str, (&parse::Expr, usize)> = HashMap::new();
     let mut var_defs: HashMap<&str, usize> = HashMap::new();
     let mut var_stmts: Vec<(&str, &parse::Expr, usize)> = Vec::new();
@@ -643,25 +640,15 @@ pub fn split_blocks(markdown: &str) -> (Vec<String>, String) {
     let mut blocks = Vec::new();
     let mut prose: Vec<&str> = Vec::new();
     let mut lines = markdown.lines();
-    let fence = |line: &str| -> Option<(char, usize, String)> {
-        let t = line.trim_start_matches(' ');
-        if line.len() - t.len() > 3 {
-            return None;
-        }
-        let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
-        let n = t.chars().take_while(|c| *c == ch).count();
-        let info = t[n..].trim();
-        (n >= 3 && !(ch == '`' && info.contains('`'))).then(|| (ch, n, info.to_owned()))
-    };
     while let Some(line) = lines.next() {
-        let Some((ch, n, info)) = fence(line) else {
+        let Some((ch, n, info)) = telemetry::parse_fence(line) else {
             prose.push(line);
             continue;
         };
         let mut body = Vec::new();
         let mut close = None;
         for l in lines.by_ref() {
-            if fence(l).is_some_and(|(c, m, rest)| c == ch && m >= n && rest.is_empty()) {
+            if telemetry::parse_fence(l).is_some_and(|(c, m, rest)| c == ch && m >= n && rest.is_empty()) {
                 close = Some(l);
                 break;
             }

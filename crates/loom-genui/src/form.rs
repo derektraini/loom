@@ -168,23 +168,18 @@ pub fn collect_controls(root: &Node) -> Vec<FormControlMeta> {
     out
 }
 
+fn range_error(n: f64, rule: &FieldRule) -> Option<String> {
+    if let Some(lo) = rule.min.filter(|lo| n < *lo) {
+        return Some(format!("Must be at least {}", crate::number(lo)));
+    }
+    rule.max.filter(|hi| n > *hi).map(|hi| format!("Must be at most {}", crate::number(hi)))
+}
+
 fn validate_text_kind(trimmed: &str, rule: &FieldRule, kind: InputKind) -> Option<String> {
     match kind {
         InputKind::Text => None,
         InputKind::Number => match trimmed.parse::<f64>() {
-            Ok(n) if n.is_finite() => {
-                if let Some(lo) = rule.min
-                    && n < lo
-                {
-                    return Some(format!("Must be at least {}", crate::number(lo)));
-                }
-                if let Some(hi) = rule.max
-                    && n > hi
-                {
-                    return Some(format!("Must be at most {}", crate::number(hi)));
-                }
-                None
-            }
+            Ok(n) if n.is_finite() => range_error(n, rule),
             _ => Some("Must be a number".to_owned()),
         },
         InputKind::Email => {
@@ -245,17 +240,7 @@ pub fn validate_field(value: &FieldValue, rule: &FieldRule, kind: Option<InputKi
             if !n.is_finite() {
                 return Some("Must be a number".to_owned());
             }
-            if let Some(lo) = rule.min
-                && *n < lo
-            {
-                return Some(format!("Must be at least {}", crate::number(lo)));
-            }
-            if let Some(hi) = rule.max
-                && *n > hi
-            {
-                return Some(format!("Must be at most {}", crate::number(hi)));
-            }
-            None
+            range_error(*n, rule)
         }
         FieldValue::Bool(_) | FieldValue::List(_) => None,
     }

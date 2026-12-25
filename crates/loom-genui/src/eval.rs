@@ -112,31 +112,11 @@ impl<'a> Eval<'a> {
     }
 
     pub(crate) fn var_default_bool(&self, name: &str) -> Option<bool> {
-        match self.vars.get(name)? {
-            Val::Bool(b) => Some(*b),
-            Val::Null
-            | Val::Num(_)
-            | Val::Str(_)
-            | Val::List(_)
-            | Val::Obj(_)
-            | Val::Node(_)
-            | Val::Action(_)
-            | Val::Missing => None,
-        }
+        if let Val::Bool(v) = self.vars.get(name)? { Some(*v) } else { None }
     }
 
     pub(crate) fn var_default_num(&self, name: &str) -> Option<f64> {
-        match self.vars.get(name)? {
-            Val::Num(n) => Some(*n),
-            Val::Null
-            | Val::Bool(_)
-            | Val::Str(_)
-            | Val::List(_)
-            | Val::Obj(_)
-            | Val::Node(_)
-            | Val::Action(_)
-            | Val::Missing => None,
-        }
+        if let Val::Num(v) = self.vars.get(name)? { Some(*v) } else { None }
     }
 
     pub(crate) fn next_auto_bind(&mut self) -> usize {
@@ -189,16 +169,13 @@ impl<'a> Eval<'a> {
     }
 
     fn eval_ref(&mut self, name: &str, depth: usize, nest: usize, line: usize) -> Result<Val, ParseError> {
-        let Some(&(def, def_line)) = self.defs.get(name) else {
+        let Some((&key, &(def, def_line))) = self.defs.get_key_value(name) else {
             return if self.streaming { Ok(Val::Missing) } else { err(line, format!("`{name}` is never defined")) };
         };
         if self.visiting.contains(&name) {
             return err(line, format!("`{name}` refers to itself (a cycle: {} -> {name})", self.visiting.join(" -> ")));
         }
-        let Some((&key_ref, _)) = self.defs.get_key_value(name) else {
-            return err(line, format!("`{name}` is never defined"));
-        };
-        self.visiting.push(key_ref);
+        self.visiting.push(key);
         let v = self.eval(def, depth, nest + 1, def_line);
         self.visiting.pop();
         v
@@ -526,17 +503,7 @@ fn val_to_field_value(v: &Val) -> Option<FieldValue> {
         Val::List(items) => {
             let bools: Vec<bool> = items
                 .iter()
-                .filter_map(|it| match it {
-                    Val::Bool(b) => Some(*b),
-                    Val::Null
-                    | Val::Num(_)
-                    | Val::Str(_)
-                    | Val::List(_)
-                    | Val::Obj(_)
-                    | Val::Node(_)
-                    | Val::Action(_)
-                    | Val::Missing => None,
-                })
+                .filter_map(|it| if let Val::Bool(b) = it { Some(*b) } else { None })
                 .collect();
             Some(FieldValue::List(bools))
         }
