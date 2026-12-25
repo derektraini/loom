@@ -80,18 +80,18 @@ pub fn configured_identity(dir: &Path) -> GitIdentity {
 
 /// Like [`configured_identity`], applying `extra_env` (ignoring `GIT_CONFIG_GLOBAL=/dev/null`).
 pub fn configured_identity_with_env(dir: &Path, extra_env: &[(String, String)]) -> GitIdentity {
-    // A project `PATH` can choose another git, whose own config also counts.
-    let bin = if extra_env.iter().any(|(k, _)| k == "PATH") { "git".into() } else { loom_engine::resolve::git_program() };
-    let mut cmd = Command::new(bin);
-    // Start in `dir`, so a relative entry in that `PATH` means what it means to the worker.
+    // A project `PATH` can choose another git, but never one inside the checkout: a pull request's author may have put it there.
+    let outside = |p: &PathBuf| p.is_absolute() && !p.starts_with(dir);
+    let path = extra_env.iter().rfind(|(k, _)| k == "PATH").map(|(_, v)| std::env::join_paths(std::env::split_paths(v).filter(outside).chain(["/usr/bin".into()])).unwrap_or_default());
+    let mut cmd = Command::new(if path.is_some() { "git".into() } else { loom_engine::resolve::git_program() });
     cmd.current_dir(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "config", "--get-regexp", "-z", r"^user\.(name|email)$"])
-        .env("PATH", loom_engine::resolve::child_path_env())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
     for (k, v) in extra_env.iter().filter(|(k, v)| !(k == "GIT_CONFIG_GLOBAL" && v.trim() == "/dev/null")) {
         cmd.env(k, v);
     }
+    cmd.env("PATH", path.unwrap_or_else(|| loom_engine::resolve::child_path_env().into()));
     let Ok(out) = loom_engine::proc::output_locked(&mut cmd) else {
         return GitIdentity::default();
     };
@@ -3213,8 +3213,14 @@ line5
         fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let from_path = configured_identity_with_env(&repo, &[("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]);
         assert_eq!(from_path.name.as_deref(), Some("From Project Git"));
-        let relative = configured_identity_with_env(&repo, &[("PATH".into(), "../bin:/usr/bin:/bin".into())]);
-        assert_eq!(relative.name.as_deref(), Some("From Project Git"));
+
+        // A git inside the checkout never runs, by a relative or an absolute entry.
+        fs::create_dir_all(repo.join("bin")).unwrap();
+        fs::copy(bin.join("git"), repo.join("bin/git")).unwrap();
+        for entry in ["bin".to_owned(), String::new(), repo.join("bin").display().to_string()] {
+            let own = configured_identity_with_env(&repo, &[("PATH".into(), entry.clone())]);
+            assert_eq!(own.email.as_deref(), Some("repo-local@example.com"), "PATH entry {entry:?}");
+        }
     }
 
     #[test]
