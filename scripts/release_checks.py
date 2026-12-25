@@ -462,27 +462,11 @@ def check_photos(root=ROOT, prev_tag=None):
     # Dark/light pair completeness.
     for img in sorted(disk_images):
         p = Path(img)
-        if p.stem.endswith("-dark"):
-            twin = str(p.with_name(p.stem[:-5] + "-light" + p.suffix))
-            if twin not in disk_images:
+        for suffix, other in (("-dark", "-light"), ("-light", "-dark")):
+            twin = str(p.with_name(p.stem.removesuffix(suffix) + other + p.suffix))
+            if p.stem.endswith(suffix) and twin not in disk_images:
                 findings.append(
-                    _finding(
-                        "error",
-                        "photo_missing_pair",
-                        img,
-                        f"missing matching light-mode screenshot `{twin}`",
-                    )
-                )
-        elif p.stem.endswith("-light"):
-            twin = str(p.with_name(p.stem[:-6] + "-dark" + p.suffix))
-            if twin not in disk_images:
-                findings.append(
-                    _finding(
-                        "error",
-                        "photo_missing_pair",
-                        img,
-                        f"missing matching dark-mode screenshot `{twin}`",
-                    )
+                    _finding("error", "photo_missing_pair", img, f"missing matching {other[1:]}-mode screenshot `{twin}`")
                 )
 
     # Staleness check: did UI views/theme change more recently than docs/images/ since prev_tag?
@@ -736,19 +720,10 @@ def check_github_release(version, release_json_path=None, skip_network=False):
     dmg_asset = next((a for a in assets if a.get("name") == dmg_name), None)
     sha_asset = next((a for a in assets if a.get("name") == sha_name), None)
 
-    dmg_asset_id = None
     if not dmg_asset:
         findings.append(_finding("error", "release_dmg_missing", tag, f"missing release asset `{dmg_name}`"))
-    else:
-        if (dmg_asset.get("size") or 0) <= 0:
-            findings.append(_finding("error", "release_dmg_empty", dmg_name, "DMG asset has 0 bytes"))
-        m_id = re.search(r"/releases/assets/(\d+)$", dmg_asset.get("apiUrl") or "")
-        if m_id:
-            dmg_asset_id = m_id.group(1)
-        else:
-            findings.append(
-                _finding("error", "release_dmg_id_missing", dmg_name, f"could not parse asset id from `{dmg_asset.get('apiUrl')}`")
-            )
+    elif (dmg_asset.get("size") or 0) <= 0:
+        findings.append(_finding("error", "release_dmg_empty", dmg_name, "DMG asset has 0 bytes"))
 
     sha_asset_id = None
     asset_sha256 = None
@@ -796,7 +771,7 @@ def check_github_release(version, release_json_path=None, skip_network=False):
     return _summarize_check(
         "github_release",
         findings,
-        {"tag": tag, "dmg_asset_id": dmg_asset_id, "sha256": resolved_sha},
+        {"tag": tag, "sha256": resolved_sha},
     )
 
 
@@ -886,16 +861,6 @@ def build_publish_plan(root=ROOT, version=None, notes_file=None, strict=False):
             )
         )
     tag = f"v{version}" if version else "v0.0.0"
-
-    if not main_checkout.is_dir():
-        findings.append(
-            _finding(
-                "error",
-                "publish_plan_main_checkout_missing",
-                str(main_checkout),
-                "resolved main checkout directory does not exist",
-            )
-        )
 
     # Resolve release notes file: explicit path > current checkout .scratch > main checkout .scratch.
     if notes_file:

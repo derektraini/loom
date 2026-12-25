@@ -46,6 +46,14 @@ DUR_SECS_RE = re.compile(r"\bDuration::from_secs\s*\(\s*([0-9][0-9_]*)\s*\)")
 DUR_SECS_F_RE = re.compile(r"\bDuration::from_secs_f(?:32|64)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)")
 TWEEN_LIT_RE = re.compile(r"\b(?:Curve::tween|ease_out)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\b")
 APPEAR_LIT_RE = re.compile(r"\bmotion::appear\s*\([^,\n]+,\s*([0-9]+(?:\.[0-9]+)?)\b")
+# (pattern, seconds per unit, what it is, unit)
+DURATION_RULES = (
+    (DUR_MILLIS_RE, 0.001, "duration", "ms"),
+    (DUR_SECS_RE, 1, "duration", "s"),
+    (DUR_SECS_F_RE, 1, "duration", "s"),
+    (TWEEN_LIT_RE, 1, "motion duration", "s"),
+    (APPEAR_LIT_RE, 1, "motion::appear duration", "s"),
+)
 TEXT_CALL_RE = re.compile(r"\btext\s*\(")
 THREAD_ID_RE = re.compile(r"\bt-\d{4}\b")
 LOCALTIME_RE = re.compile(r"\b(?:localtime_r|strftime)\b")
@@ -133,51 +141,16 @@ def scan_files(app_src=APP_SRC, root=ROOT):
 
             # 3. >300ms durations outside theme.rs / allowlist
             if not is_theme and not _duration_allowed(rel, code):
-                for m in DUR_MILLIS_RE.finditer(code):
-                    ms = int(m.group(1).replace("_", ""))
-                    if ms > 300:
-                        violations.append({
-                            "rule": "duration_over_300ms",
-                            "file": rel,
-                            "line": lineno,
-                            "detail": f"duration {ms} ms exceeds 300 ms UI motion cap outside theme.rs/allowlist",
-                        })
-                for m in DUR_SECS_RE.finditer(code):
-                    secs = int(m.group(1).replace("_", ""))
-                    if secs > 0:
-                        violations.append({
-                            "rule": "duration_over_300ms",
-                            "file": rel,
-                            "line": lineno,
-                            "detail": f"duration {secs} s exceeds 300 ms UI motion cap outside theme.rs/allowlist",
-                        })
-                for m in DUR_SECS_F_RE.finditer(code):
-                    secs = float(m.group(1))
-                    if secs > 0.3 + 1e-9:
-                        violations.append({
-                            "rule": "duration_over_300ms",
-                            "file": rel,
-                            "line": lineno,
-                            "detail": f"duration {secs:g} s exceeds 300 ms UI motion cap outside theme.rs/allowlist",
-                        })
-                for m in TWEEN_LIT_RE.finditer(code):
-                    secs = float(m.group(1))
-                    if secs > 0.3 + 1e-9:
-                        violations.append({
-                            "rule": "duration_over_300ms",
-                            "file": rel,
-                            "line": lineno,
-                            "detail": f"motion duration {secs:g} s exceeds 300 ms UI motion cap outside theme.rs/allowlist",
-                        })
-                for m in APPEAR_LIT_RE.finditer(code):
-                    secs = float(m.group(1))
-                    if secs > 0.3 + 1e-9:
-                        violations.append({
-                            "rule": "duration_over_300ms",
-                            "file": rel,
-                            "line": lineno,
-                            "detail": f"motion::appear duration {secs:g} s exceeds 300 ms UI motion cap outside theme.rs/allowlist",
-                        })
+                for rx, to_secs, what, unit in DURATION_RULES:
+                    for m in rx.finditer(code):
+                        n = float(m.group(1).replace("_", ""))
+                        if n * to_secs > 0.3 + 1e-9:
+                            violations.append({
+                                "rule": "duration_over_300ms",
+                                "file": rel,
+                                "line": lineno,
+                                "detail": f"{what} {n:g} {unit} exceeds 300 ms UI motion cap outside theme.rs/allowlist",
+                            })
 
             # 4. Raw t-NNNN inside view/ text(...) calls
             if is_view:

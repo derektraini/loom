@@ -119,38 +119,14 @@ def compute_protocol_digest(root=ROOT):
     return h.hexdigest(), []
 
 
-def parse_sync_commits(root=ROOT):
-    root = Path(root)
-    skill_path = root / SKILL_REL
-    spec_path = root / SPEC_REL
-    skill_sha = None
-    spec_sha = None
-    if skill_path.is_file():
-        m = SKILL_SYNC_RE.search(skill_path.read_text(errors="ignore"))
-        if m:
-            skill_sha = m.group(1)
-    if spec_path.is_file():
-        m = TLA_SYNC_RE.search(spec_path.read_text(errors="ignore"))
-        if m:
-            spec_sha = m.group(1)
-    return skill_sha, spec_sha
-
-
-def parse_sync_digests(root=ROOT):
-    root = Path(root)
-    skill_path = root / SKILL_REL
-    spec_path = root / SPEC_REL
-    skill_digest = None
-    spec_digest = None
-    if skill_path.is_file():
-        m = SKILL_DIGEST_RE.search(skill_path.read_text(errors="ignore"))
-        if m:
-            skill_digest = m.group(1)
-    if spec_path.is_file():
-        m = TLA_DIGEST_RE.search(spec_path.read_text(errors="ignore"))
-        if m:
-            spec_digest = m.group(1)
-    return skill_digest, spec_digest
+def _parse_pins(root, skill_re, spec_re):
+    """What `skill_re` finds in SKILL.md and `spec_re` in the spec (None when the file or the line is missing)."""
+    found = []
+    for rel, rx in ((SKILL_REL, skill_re), (SPEC_REL, spec_re)):
+        path = Path(root) / rel
+        m = rx.search(path.read_text(errors="ignore")) if path.is_file() else None
+        found.append(m.group(1) if m else None)
+    return found
 
 
 def parse_cfg_invariants(root=ROOT):
@@ -165,7 +141,7 @@ def check_sync(root=ROOT, strict=False):
     issues = []
     warnings = []
 
-    skill_sha, spec_sha = parse_sync_commits(root)
+    skill_sha, spec_sha = _parse_pins(root, SKILL_SYNC_RE, TLA_SYNC_RE)
     if not skill_sha:
         issues.append({
             "kind": "missing_sync_commit",
@@ -185,7 +161,7 @@ def check_sync(root=ROOT, strict=False):
             "detail": f"SKILL.md Sync commit ({skill_sha[:12]}) != LoomHubProtocol.tla ({spec_sha[:12]})",
         })
 
-    skill_digest, spec_digest = parse_sync_digests(root)
+    skill_digest, spec_digest = _parse_pins(root, SKILL_DIGEST_RE, TLA_DIGEST_RE)
     if not skill_digest:
         issues.append({
             "kind": "missing_sync_digest",

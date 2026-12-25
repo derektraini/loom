@@ -1,12 +1,6 @@
 #!/bin/bash
 # Real-CLI checks, one per invocation: scripts/smoke_real.sh r3
-# (R1-R10 are the plan's. R11-R16 belong to phase 2 (R12, R17, R18 and R20 checked claude,
-# and R19 the removed fan-out). Every check runs on pi. R22-R25 check question
-# cards, decision cards, the coordinator's plan and a thread's task list. R26 checks the coordinator's
-# generative UI with the smoke_openui battery, one fresh home per prompt. R27-R30 are the Pi-only rollout gate on a real
-# pi: the tool gate, a question card, and an outbox deliverable.
-# R31 verifies real-model thread-to-thread `loom-report` messages delivery between two live pi
-# threads; R32 is an opt-in multi-turn soak check (`LOOM_SOAK_TURNS`, default 4).)
+# crates/loomctl/README.md says what each check covers.
 # Driven through loomctl (no window). Spends plan usage: haiku, low effort, --max-budget-usd 0.25
 # per call, throwaway home and repository under $LOOM_BUILD_ROOT/scratch/smoke-real.
 # The last line is the verdict: PASS / FAIL / BLOCKED <detail>.

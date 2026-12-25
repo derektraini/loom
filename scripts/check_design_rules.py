@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""Ratchet lint for the three DESIGN.md rules tracked as known debt in STATUS.md.
+"""Lint for three DESIGN.md rules.
 
 Checks production code under crates/loom-app/src (before `#[cfg(test)]`):
   1. One Thread of Colour: `theme::pill(..., text_accent|bg_accent)` and
-     `.code_link(k.c.text_accent|bg_accent, ...)` outside DESIGN.md's allowed sites
-     and pinned known debt.
+     `.code_link(k.c.text_accent|bg_accent, ...)` outside DESIGN.md's allowed sites.
   2. 24 pt row-control hit target: `theme::icon_button(...)` built with `.small()`
-     or `.control_size(ControlSize::Small)` outside pinned known debt.
-  3. One Filled Button: functions containing more than one `ButtonVariant::Contrast`
-     outside mutually exclusive match-arm allowlist and pinned known debt.
-
-This is a ratchet:
-  - Any NEW violation fails immediately.
-  - Any pinned debt entry that no longer appears in the code also fails, prompting
-    its removal from the pinned list so the ratchet tightens as debt is paid down.
+     or `.control_size(ControlSize::Small)`.
+  3. One Filled Button: functions containing more than one `ButtonVariant::Contrast`.
 """
 import argparse
 import json
@@ -28,19 +21,13 @@ APP_SRC = ROOT / "crates/loom-app/src"
 # Sites explicitly permitted by DESIGN.md (lines 213-214):
 ALLOWED_ACCENT_PILLS = {
     ("crates/loom-app/src/view/thread.rs", "Recommended"),  # DESIGN.md: Recommended badge on a decision option
-    ("crates/loom-app/src/view/slash.rs", "provider"),      # claude provider pill in slash picker
 }
-
-# Known debt tracked in STATUS.md (none left; any new stray indigo fails):
-PINNED_ACCENT_DEBT: set = set()
 
 # 2. Row-control hit target (DESIGN.md#Components, Fitts's law):
 # - No 20 pt (.small() / ControlSize::Small) icon buttons anywhere.
 # - Every row-level theme::icon_button must use .row() (32 pt hit target); only non-row chrome
 #   controls (toolbar, composer, modal/popover/toast close, inline chips, code-block Copy,
 #   32 pt terminal header) may stay at 24 pt Regular.
-PINNED_SMALL_ICON_BUTTONS: set = set()
-
 ALLOWED_COMPACT_ICON_BUTTONS = {
     ("crates/loom-app/src/compose.rs", "Remove pasted text"),
     ("crates/loom-app/src/devbuild.rs", "dev-rebuild"),
@@ -60,7 +47,6 @@ ALLOWED_COMPACT_ICON_BUTTONS = {
     ("crates/loom-app/src/view/model_deck.rs", "Close effort picker"),
     ("crates/loom-app/src/view/model_deck.rs", "Close model picker"),
     ("crates/loom-app/src/view/overview.rs", "Close"),
-    ("crates/loom-app/src/view/prompts.rs", "Prompts"),
     ("crates/loom-app/src/view/terminal.rs", "Clear"),
     ("crates/loom-app/src/view/terminal.rs", "Hide terminal"),
     ("crates/loom-app/src/view/terminal.rs", "Stop"),
@@ -68,15 +54,6 @@ ALLOWED_COMPACT_ICON_BUTTONS = {
     ("crates/loom-app/src/view/thread.rs", "Stop this thread's turn"),
     ("crates/loom-app/src/view/viewer.rs", "Close (Esc)"),
 }
-
-# 3. One Filled Button per region (DESIGN.md#Buttons, STATUS.md)
-# Functions whose multiple Contrast sites are mutually exclusive match arms (never rendered together):
-ALLOWED_MULTI_CONTRAST = {
-    "crates/loom-app/src/view/mod.rs::confirm_dialog",
-}
-
-# Known debt: regions that currently render >1 Contrast fill at once (none left; any new one fails):
-PINNED_MULTI_CONTRAST_DEBT: set = set()
 
 FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+([a-zA-Z0-9_]+)\b")
 ACCENT_PILL_RE = re.compile(r"theme::pill\([^;\n]*\b(?:text_accent|bg_accent)\b")
@@ -99,17 +76,9 @@ def strip_line_comment(line):
 def classify_accent_tag(code):
     if ".code_link(" in code:
         return "code_link"
-    if "r.provider" in code or '*p == "claude"' in code:
-        return "provider"
-    if "&q.header" in code:
-        return "q.header"
     m = STR_LITERAL_RE.search(code)
     if m:
-        # Handle `if global { "All projects" } else { "This project" }` -> grab the accent branch label.
-        lits = STR_LITERAL_RE.findall(code)
-        if "This project" in lits:
-            return "This project"
-        return lits[0]
+        return m.group(1)
     return code.strip()[:40]
 
 
@@ -130,10 +99,6 @@ def classify_icon_button_tag(snippet):
 def scan_files(app_src=APP_SRC, root=ROOT):
     """Scan Rust files under app_src and return structured findings."""
     files = sorted(app_src.rglob("*.rs"))
-    found_accent_debt = set()
-    found_small_debt = set()
-    found_multi_debt = set()
-
     violations = []
     if not files:
         # Fail closed: a moved folder or a wrong glob must not read as "no violations".
@@ -162,11 +127,7 @@ def scan_files(app_src=APP_SRC, root=ROOT):
             if ACCENT_PILL_RE.search(code) or ACCENT_CODE_LINK_RE.search(code):
                 tag = classify_accent_tag(code)
                 key = (rel, tag)
-                if key in ALLOWED_ACCENT_PILLS:
-                    pass
-                elif key in PINNED_ACCENT_DEBT:
-                    found_accent_debt.add(key)
-                else:
+                if key not in ALLOWED_ACCENT_PILLS:
                     violations.append({
                         "rule": "one_thread_of_colour",
                         "file": rel,
@@ -180,12 +141,6 @@ def scan_files(app_src=APP_SRC, root=ROOT):
 
         for fn_name, hit_lines in sorted(contrast_hits.items()):
             if len(hit_lines) <= 1:
-                continue
-            fn_key = f"{rel}::{fn_name}"
-            if fn_key in ALLOWED_MULTI_CONTRAST:
-                continue
-            if fn_key in PINNED_MULTI_CONTRAST_DEBT:
-                found_multi_debt.add(fn_key)
                 continue
             violations.append({
                 "rule": "one_filled_button",
@@ -210,15 +165,12 @@ def scan_files(app_src=APP_SRC, root=ROOT):
                     tag = classify_icon_button_tag(chain)
                     key = (rel, tag)
                     if SMALL_MOD_RE.search(chain):
-                        if key in PINNED_SMALL_ICON_BUTTONS:
-                            found_small_debt.add(key)
-                        else:
-                            violations.append({
-                                "rule": "row_hit_target_24pt",
-                                "file": rel,
-                                "line": idx + 1,
-                                "detail": f"20 pt small icon button ({tag!r}) violates 24 pt row-control hit target: {code.strip()[:100]}",
-                            })
+                        violations.append({
+                            "rule": "row_hit_target_24pt",
+                            "file": rel,
+                            "line": idx + 1,
+                            "detail": f"20 pt small icon button ({tag!r}) violates 24 pt row-control hit target: {code.strip()[:100]}",
+                        })
                     elif not ROW_MOD_RE.search(chain) and key not in ALLOWED_COMPACT_ICON_BUTTONS:
                         violations.append({
                             "rule": "row_hit_target_32pt",
@@ -227,27 +179,7 @@ def scan_files(app_src=APP_SRC, root=ROOT):
                             "detail": f"icon button ({tag!r}) missing .row() (32 pt hit target) and not in ALLOWED_COMPACT_ICON_BUTTONS: {code.strip()[:100]}",
                         })
 
-    # Ratchet check: fail if a pinned debt item was fixed so it gets removed from the list.
-    stale = []
-    for key in sorted(PINNED_ACCENT_DEBT - found_accent_debt):
-        stale.append({"rule": "stale_pinned_debt", "file": key[0], "line": 0, "detail": f"PINNED_ACCENT_DEBT entry {key!r} is fixed; remove it from scripts/check_design_rules.py"})
-    for key in sorted(PINNED_SMALL_ICON_BUTTONS - found_small_debt):
-        stale.append({"rule": "stale_pinned_debt", "file": key[0], "line": 0, "detail": f"PINNED_SMALL_ICON_BUTTONS entry {key!r} is fixed; remove it from scripts/check_design_rules.py"})
-    for fn_key in sorted(PINNED_MULTI_CONTRAST_DEBT - found_multi_debt):
-        stale.append({"rule": "stale_pinned_debt", "file": fn_key.split("::", 1)[0], "line": 0, "detail": f"PINNED_MULTI_CONTRAST_DEBT entry {fn_key!r} is fixed; remove it from scripts/check_design_rules.py"})
-
-    all_issues = violations + stale
-    return {
-        "ok": len(all_issues) == 0,
-        "files_checked": len(files),
-        "violations": violations,
-        "stale": stale,
-        "pinned_debt": {
-            "one_thread_of_colour": len(found_accent_debt),
-            "row_hit_target_24pt": len(found_small_debt),
-            "one_filled_button": len(found_multi_debt),
-        },
-    }
+    return {"ok": not violations, "files_checked": len(files), "violations": violations}
 
 
 def main(argv=None):
@@ -260,7 +192,7 @@ def main(argv=None):
         print(json.dumps(res))
         return 0 if res["ok"] else 1
 
-    issues = res["violations"] + res["stale"]
+    issues = res["violations"]
     if issues:
         print(f"design_rules: {len(issues)} issue(s):")
         for it in issues:
@@ -268,15 +200,7 @@ def main(argv=None):
             print(f"  [{it['rule']}] {loc}: {it['detail']}")
         return 1
 
-    debt = res["pinned_debt"]
-    total_debt = sum(debt.values())
-    print(
-        f"design_rules: ok ({res['files_checked']} file(s) checked; "
-        f"{total_debt} pinned STATUS.md debt item(s): "
-        f"colour={debt['one_thread_of_colour']}, "
-        f"hit24={debt['row_hit_target_24pt']}, "
-        f"contrast={debt['one_filled_button']})"
-    )
+    print(f"design_rules: ok ({res['files_checked']} file(s) checked)")
     return 0
 
 

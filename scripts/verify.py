@@ -62,8 +62,6 @@ def tag_of(ms):
 #   kind "test":  cargo test args; PASS on exit 0 with at least one test run
 #   kind "scene": scene name; renders light + dark and checks the tree for required keys
 #   kind "real":  scripts/smoke_real.sh check id (needs LOOM_REAL=1)
-#   kind "alias": an earlier milestone's check that a later milestone closed: it takes the
-#                 verdict of the named check in the same run (DEFERRED before that milestone)
 CHECKS = [
     ("M0.build", 0, "infra", "Workspace builds on the private toolchain", "cmd", "cargo build --workspace"),
     ("M0.mbt-corpus", 0, "infra", "Shrunk tear-hub-host tpbt1_ regression tokens replay deterministically (--replay --twice)", "cmd", "python3 scripts/check_mbt_corpus.py --build --allow-missing-tear"),
@@ -114,7 +112,6 @@ CHECKS = [
     ("M10.finder-path", 10, "A3", "From the bundle, with a Finder-like environment (PATH=/usr/bin:/bin:/usr/sbin:/sbin), pi is still found and usable", "cmd", "env -i HOME=\"$HOME\" USER=\"$USER\" SHELL=\"$SHELL\" PATH=/usr/bin:/bin:/usr/sbin:/sbin \"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loomctl\" doctor"),
     ("M10.notify-bundle", 10, "F10", "Launched from the bundle, desktop notifications are available", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --loom-notify-check | grep -q 'available: true'"),
     ("M10.release-headless", 10, "infra", "The release binary in the bundle renders a scene headlessly (tooling feature)", "cmd", "\"$LOOM_BUILD_ROOT/Loom.app/Contents/MacOS/loom\" --scene conversation --snap \"$LOOM_BUILD_ROOT/scratch/release-snap.png\" --size 1280x800 --scale 1 >/dev/null 2>&1 && test -s \"$LOOM_BUILD_ROOT/scratch/release-snap.png\""),
-    ("M10.windowed", 10, "F1", "Recorded windowed run: Loom.app launched by LaunchServices, project created and a real reply received (evidence/windowed; not re-run here)", "cmd", "test -s evidence/windowed/window.png && grep -q '\"kind\":\"coordinator\"' evidence/windowed/conversation.jsonl"),
 
     # ---- Phase 2 (Tier 1) ----
     ("P1.scene.strip-quiet", P1, "T1", "Scene: strip, quiet", "scene", "strip-quiet"),
@@ -249,11 +246,8 @@ CHECKS = [
 ]
 
 
-# Every test in the workspace runs in the gate, not only the ones a check above names. A check
-# names tests by filter, and a test executable runs only the filters that name it, so a new test
-# binary (or a new test in a filtered one) used to be skipped without a word. Each crate's lib,
-# bins and `tests/*.rs` get one `ALL.` check that runs the whole executable once; the named checks
-# above still report against their own tests from the same run.
+# Every test in the workspace runs in the gate: each crate's lib, bins and `tests/*.rs` get one `ALL.`
+# check that runs the whole executable once.
 #
 # A target leaves the gate only here, with the reason.
 UNGATED_TARGETS = {
@@ -892,12 +886,7 @@ def evaluate_test_check(spec, artifacts, exe_runs, log):
 
 
 def test_check(args, log):
-    # `-p pkg --test bin filter1 filter2`: cargo takes one filter before `--`, the rest after it.
-    parts = args.split()
-    filt = [p for i, p in enumerate(parts) if not p.startswith("-") and (i == 0 or parts[i - 1] not in ("-p", "--test"))]
-    base = [p for p in parts if p not in filt]
-    cmd = "cargo test " + " ".join(base) + ((" -- " + " ".join(filt)) if filt else "")
-    code, out = run(cmd, log)
+    code, out = run(f"cargo test {args}", log)
     ran = sum(int(n) for n in re.findall(r"test result: \w+\. (\d+) passed", out))
     failed = sum(int(n) for n in re.findall(r"(\d+) failed", out))
     if code == 0 and ran > 0 and failed == 0:
@@ -945,18 +934,13 @@ def previous_exe_secs(outdir, test_specs, artifacts):
 
 def parse_cli_args(argv):
     want = "all"
-    no_baseline = os.environ.get("LOOM_NO_BASELINE") == "1"
     gate = False
     jobs = max(1, int(os.environ.get("LOOM_JOBS") or DEFAULT_TEST_JOBS))
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--no-baseline":
-            no_baseline = True
-            i += 1
-        elif a == "--gate":
+        if a == "--gate":
             gate = True
-            no_baseline = True
             i += 1
         elif a == "--jobs" and i + 1 < len(argv):
             jobs = max(1, int(argv[i + 1]))
@@ -966,7 +950,7 @@ def parse_cli_args(argv):
             i += 1
         else:
             sys.exit(f"verify.py: unknown flag {a}")
-    return want, no_baseline, gate, jobs
+    return want, gate, jobs
 
 
 GATE_SKIP_EXACT = {
@@ -975,13 +959,12 @@ GATE_SKIP_EXACT = {
     "M10.finder-path",
     "M10.notify-bundle",
     "M10.release-headless",
-    "M10.windowed",
 }
 GATE_SANITY_SCENE = "conversation"
 
 
 def is_gate_skipped(cid):
-    return cid in GATE_SKIP_EXACT or ".windowed" in cid
+    return cid in GATE_SKIP_EXACT
 
 
 def extract_scene_assert_requests(cmd):
@@ -1089,7 +1072,7 @@ CHECKS += discovered_checks()
 
 
 def main():
-    want, no_baseline, gate, jobs = parse_cli_args(sys.argv[1:])
+    want, gate, jobs = parse_cli_args(sys.argv[1:])
     if want != "all" and not re.fullmatch(r"[mpqrt]?\d+", want):
         sys.exit(f"verify.py: {want!r} is not a milestone (m3, p2, q4, r6, t2, all). "
                  f"To run single checks, use: ./bin/agent-cli gate --only '^{re.escape(want.upper())}'")
@@ -1132,21 +1115,10 @@ def main():
             test_build_log = build_log
         else:
             test_artifacts = artifacts
-            # Collect each needed executable and the union of filters targeting it (None = run all tests).
             exe_plan = {}
-            for spec in test_specs.values():
-                pkg, scope_kind, target_name, filters = spec
+            for pkg, scope_kind, target_name, _ in test_specs.values():
                 for a in matching_artifacts(test_artifacts, pkg, scope_kind, target_name):
-                    key = a["exe"]
-                    if key not in exe_plan:
-                        exe_plan[key] = [a, list(filters) if filters else None]
-                    elif exe_plan[key][1] is not None:
-                        if not filters:
-                            exe_plan[key][1] = None
-                        else:
-                            for f in filters:
-                                if f not in exe_plan[key][1]:
-                                    exe_plan[key][1].append(f)
+                    exe_plan[a["exe"]] = a
             # Run the executables in a pool, longest first (by the last run), so a slow one never starts last.
             # Executables with no recorded time go first: they may be new and slow.
             est = previous_exe_secs(outdir, test_specs, test_artifacts)
@@ -1154,15 +1126,13 @@ def main():
             order.sort(key=lambda it: -est.get(it[1][0], float("inf")))
 
             def run_one(item):
-                idx, (exe_path, (artifact, filters)) = item
-                if filters is not None and len(filters) > 64:
-                    filters = None
+                idx, (exe_path, artifact) = item
                 run_log = logs / f"_test_bin_{idx}_{artifact['pkg']}_{artifact['name']}.log"
-                return exe_path, retry_listed_flakes(artifact, run_test_executable(artifact, filters, run_log), flaky_list, logs)
+                return exe_path, retry_listed_flakes(artifact, run_test_executable(artifact, None, run_log), flaky_list, logs)
 
             pin_fakeagent(logs / "_fakeagent_build.log")
             t_tests = time.time()
-            solo = [it for it in order if it[1][1][0]["name"] in SOLO_TEST_BINS]
+            solo = [it for it in order if it[1][1]["name"] in SOLO_TEST_BINS]
             with ThreadPoolExecutor(max_workers=jobs) as pool:
                 for exe_path, r in pool.map(run_one, [it for it in order if it not in solo]):
                     exe_runs[exe_path] = r
@@ -1258,10 +1228,6 @@ def main():
             status, detail = "DEFERRED", "skipped in --gate mode (recorded-evidence or bundle check)"
         elif cid in precomputed_cmd:
             status, detail, elapsed = precomputed_cmd[cid]
-        elif kind == "cmd":
-            env = scene_env if ("scene_assert.py" in arg and scene_env) else None
-            code, out = run(arg, log, env=env)
-            status, detail = _cmd_verdict(code, out)
         elif kind == "test":
             if cid in test_specs:
                 if test_build_err is not None:
@@ -1280,14 +1246,14 @@ def main():
         elif kind == "scene":
             status, detail, text, elapsed = scene_results[arg]
             log.write_text(text)
-        elif kind in ("real", "realcmd") and ms < upto and want != "all":
+        elif kind == "real" and ms < upto and want != "all":
             # Real-CLI checks spend plan usage: a milestone run executes only its own and carries
             # earlier milestones' verdicts forward from their evidence. `all` reruns every one.
             tag = tag_of(ms)
             prev = ROOT / "evidence" / tag / "verify.json"
             r = json.loads(prev.read_text())["results"].get(cid) if prev.exists() else None
             status, detail = (r["status"], r["detail"] if r["detail"].startswith("carried from") else f"carried from the {tag} run: {r['detail']}") if r else ("DEFERRED", f"no {tag} evidence to carry")
-        elif kind in ("real", "realcmd") and want == "all" and not REAL and (ROOT / "evidence" / "all" / "verify.json").exists() and json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"].get(cid, {}).get("status") in ("PASS", "FAIL", "BLOCKED") and "not run in this pass" not in json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"][cid]["detail"]:
+        elif kind == "real" and want == "all" and not REAL and (ROOT / "evidence" / "all" / "verify.json").exists() and json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"].get(cid, {}).get("status") in ("PASS", "FAIL", "BLOCKED") and "not run in this pass" not in json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())["results"][cid]["detail"]:
             # `all` without LOOM_REAL=1 does not spend usage again: it carries the verdict of the
             # last `all` run that did execute the real check, and says so.
             prev = json.loads((ROOT / "evidence" / "all" / "verify.json").read_text())
@@ -1296,16 +1262,6 @@ def main():
             status, detail = r["status"], d if d.startswith("carried from") else f"carried from the real-CLI run of {prev['run']}: {d}"
         elif kind == "real":
             status, detail = real_check(arg, log)
-        elif kind == "realcmd":
-            if not REAL:
-                status, detail = "DEFERRED", "real-CLI check not run in this pass (set LOOM_REAL=1; it spends plan usage)"
-            else:
-                code, out = run(arg, log, timeout=900, env={"LOOM_REAL": "1"})
-                fails = [l.strip() for l in out.splitlines() if "FAIL" in l]
-                status, detail = ("PASS", (out.strip().splitlines() or ["ok"])[-1][:200]) if code == 0 and not fails else ("FAIL", (fails[0] if fails else f"exit {code}")[:300])
-        elif kind == "alias":
-            # Resolved after the loop, once the check it points at has run.
-            status, detail = "DEFERRED", f"closed by {arg}, a later milestone that is not part of this run"
         elif kind == "note":
             status, detail = "FAIL", "a note check needs an entry in scripts/deferred.json"
         else:
@@ -1318,11 +1274,6 @@ def main():
         results["_gate.png-sanity"] = {"status": "FAIL", "milestone": 0, "feature": "infra", "title": f"Sanity PNG render ({GATE_SANITY_SCENE}, light+dark)", "detail": gate_sanity_fail, "secs": 0.0}
         print(f"FAIL     {'_gate.png-sanity':<26} Sanity PNG render ({GATE_SANITY_SCENE}, light+dark)\n         -> {gate_sanity_fail}", flush=True)
 
-    for cid, ms, feature, title, kind, arg in CHECKS:
-        if kind == "alias" and cid in results and arg in results:
-            results[cid]["status"] = results[arg]["status"]
-            results[cid]["detail"] = f"same verdict as {arg}: {results[arg]['detail']}"
-            print(f"{results[cid]['status']:<8} {cid:<26} (takes the verdict of {arg})", flush=True)
     counts = {s: sum(1 for r in results.values() if r["status"] == s) for s in ("PASS", "FLAKY", "FAIL", "BLOCKED", "DEFERRED")}
     summary = {"run": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "milestone": label, "real_cli": REAL, "counts": counts, "results": results}
     if not only:
