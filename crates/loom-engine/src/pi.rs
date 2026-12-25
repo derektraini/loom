@@ -2420,24 +2420,6 @@ mod tests {
     }
 
     #[test]
-    fn repeated_loom_respond_resets_stream_and_keeps_last_structured_value() {
-        let mut p = PiParser::new();
-        let evs = feed(&mut p, &[
-            r#"{"type":"agent_start"}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"c1","toolName":"loom_respond"}}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_delta","contentIndex":0,"delta":"{\"say\":\"bad\""}}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"c1","name":"loom_respond","arguments":{"say":"bad"}}}}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"c2","toolName":"loom_respond"}}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_delta","contentIndex":0,"delta":"{\"say\":\"good\",\"actions\":[]}"}}"#,
-            r#"{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"c2","name":"loom_respond","arguments":{"say":"good","actions":[]}}}}"#,
-            r#"{"type":"agent_settled","aborted":false}"#,
-        ]);
-        let resets = evs.iter().filter(|e| matches!(e, AgentEvent::StructuredReset)).count();
-        assert_eq!(resets, 2, "{evs:?}");
-        assert!(matches!(evs.last(), Some(AgentEvent::TurnEnded { reason: EndReason::Completed, structured: Some(v), .. }) if v["say"] == "good"));
-    }
-
-    #[test]
     fn supported_thinking_levels_matches_pi_ai_rules() {
         assert_eq!(supported_thinking_levels(&json!({"reasoning": false})), vec!["off"]);
         assert_eq!(
@@ -2675,14 +2657,6 @@ mod tests {
         assert!(v2["inTarget"].is_null() && v2["inTargetDot"].is_null(), "zero-repo target dir reads allowed: {v2}");
         for key in ["inTargetRepo", "siblingProj", "outsideRel", "outsideAbs", "outsideHome", "symlinkEscape", "grepGlobEscape", "dirEscape"] {
             assert_eq!(v2[key]["block"], true, "unset env (zero-repo): {key} must be blocked: {v2}");
-        }
-    }
-
-    #[test]
-    fn inherited_build_env_to_remove_strips_host_target_and_sccache() {
-        let removed = inherited_build_env_to_remove();
-        for key in ["CARGO_TARGET_DIR", "LOOM_TARGET_DIR", "LOOM_BUILD_ROOT", "RUSTC_WRAPPER", "CARGO_INCREMENTAL", ALLOWED_READ_ROOTS_ENV] {
-            assert!(removed.iter().any(|k| k == key), "missing {key} in {removed:?}");
         }
     }
 

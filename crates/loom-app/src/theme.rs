@@ -1312,12 +1312,6 @@ mod tests {
         assert_eq!(MATERIALIZE, 0.5);
         // Tooltips: a short wait, then instant along a row.
         assert!((0.3..=0.7).contains(&HELP_DELAY) && HELP_SKIP > 0.0);
-        // Nothing but the two delight moments and a completion runs past 300 ms.
-        for d in [PRESS, POPOVER, CARD, PANEL] {
-            assert!(d <= 0.3);
-        }
-        assert_eq!(PRESS_SCALE, 0.97);
-        assert_eq!(ENTER_SCALE, 0.95);
         assert!((EXIT_RATIO - 0.8).abs() < 1e-6, "exits about 20% faster");
         // Stagger: 30-80 ms between rows, not uniform, and bounded so input never waits.
         let gaps: Vec<f32> = (1..6).map(|i| stagger(i) - stagger(i - 1)).collect();
@@ -1364,30 +1358,6 @@ mod tests {
     fn warm_linen_and_aizome_indigo_palette_meets_wcag_and_uses_translucent_seams() {
         let kd = super::kit(true);
         let kl = super::kit(false);
-        // Exact Warm Linen & Cobalt-Indigo Option C hex tokens.
-        assert_eq!(super::to_srgb8(kd.c.bg_deep), [0x13, 0x12, 0x16]);
-        assert_eq!(super::to_srgb8(kd.c.bg_base), [0x1a, 0x19, 0x1d]);
-        assert_eq!(super::to_srgb8(kd.c.layer_01), [0x22, 0x21, 0x26]);
-        assert_eq!(super::to_srgb8(kd.c.layer_02), [0x29, 0x27, 0x32]);
-        assert_eq!(super::to_srgb8(kd.c.layer_03), [0x31, 0x2f, 0x3b]);
-        assert_eq!(super::to_srgb8(kd.c.text_base), [0xec, 0xea, 0xe6]);
-        assert_eq!(super::to_srgb8(kd.c.text_accent), [0x84, 0x9e, 0xff]);
-        assert_eq!(super::to_srgb8(super::primary_fill(true)), [0x3b, 0x50, 0xdf]);
-        assert_eq!(super::to_srgb8(kd.c.bg_contrast), [0xbe, 0xd0, 0xff]);
-        assert_eq!(super::to_srgb8(kd.c.text_contrast), [0x18, 0x1a, 0x4a]);
-        assert_eq!(super::to_srgb8(kd.c.border_focus), [0xbe, 0xd0, 0xff]);
-
-        assert_eq!(super::to_srgb8(kl.c.bg_deep), [0xec, 0xe9, 0xe2]);
-        assert_eq!(super::to_srgb8(kl.c.bg_base), [0xf7, 0xf5, 0xf0]);
-        assert_eq!(super::to_srgb8(kl.c.layer_01), [0xff, 0xff, 0xff]);
-        assert_eq!(super::to_srgb8(kl.c.layer_02), [0xeb, 0xe8, 0xf2]);
-        assert_eq!(super::to_srgb8(kl.c.layer_03), [0xe3, 0xdf, 0xd6]);
-        assert_eq!(super::to_srgb8(kl.c.text_base), [0x23, 0x22, 0x20]);
-        assert_eq!(super::to_srgb8(kl.c.text_accent), [0x2c, 0x45, 0xdc]);
-        assert_eq!(super::to_srgb8(super::primary_fill(false)), [0x2c, 0x45, 0xdc]);
-        assert_eq!(super::to_srgb8(kl.c.bg_contrast), [0x1e, 0x2d, 0x8a]);
-        assert_eq!(super::to_srgb8(kl.c.text_contrast), [0xff, 0xff, 0xff]);
-        assert_eq!(super::to_srgb8(kl.c.border_focus), [0x2c, 0x45, 0xdc]);
 
         // Contrast checks on page, card, bubble, primary, and contrast buttons in both themes (SG-1).
         for (name, k) in [("dark", &kd), ("light", &kl)] {

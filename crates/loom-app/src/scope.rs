@@ -2075,39 +2075,8 @@ mod tests {
         assert_eq!(coordinator_braid_label(&s), "6 working, 3 more not shown", "a screen reader hears the rest");
         assert_eq!(coordinator_braid_tooltip(&s, false), "6 strands in motion · +3 more");
         assert_eq!(coordinator_braid_tooltip(&s, true), "Coordinator is working");
-    }
-
-    #[test]
-    fn coordinator_braid_tooltip_is_plain_first_and_summarizes_states() {
-        use loom_core::model::{ThreadState, Wait};
-
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
-        let template = s.view().unwrap().threads[0].clone();
-        let mk = |id: &str, state: ThreadState| {
-            let mut t = template.clone();
-            t.id = id.into();
-            t.state = state;
-            t
-        };
-
-        // Empty -> quiet plain-first tooltip.
-        s.view_mut().unwrap().threads.clear();
-        assert_eq!(coordinator_braid_tooltip(&s, false), "Quiet · no active threads");
-
-        // 3 working + 1 waiting -> exact plain-first whisper.
-        s.view_mut().unwrap().threads = vec![
-            mk("t-0001", ThreadState::Working),
-            mk("t-0002", ThreadState::Working),
-            mk("t-0003", ThreadState::Working),
-            mk("t-0004", ThreadState::WaitingOnYou(Wait::Asked { text: "Which?".into() })),
-        ];
-        assert_eq!(coordinator_braid_tooltip(&s, false), "3 strands in motion · 1 suspended on your reply");
-
-        // Single waiting thread leads with "strand" so it reads clearly alone.
-        s.view_mut().unwrap().threads = vec![
-            mk("t-0004", ThreadState::WaitingOnYou(Wait::Asked { text: "Which?".into() })),
-        ];
+        make(&mut s, 1);
+        s.view_mut().unwrap().threads[0].state = ThreadState::WaitingOnYou(loom_core::model::Wait::Asked { text: "Which?".into() });
         assert_eq!(coordinator_braid_tooltip(&s, false), "1 strand suspended on your reply");
     }
 

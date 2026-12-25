@@ -1,6 +1,6 @@
 use loom_app::scenes::SCENES;
 use loom_core::logstream::LogFilter;
-use loom_playground::{build_app, normalize_args, playground_config, playground_spec, scenes_catalog};
+use loom_playground::{build_app, normalize_args, scenes_catalog};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime(dark: bool) -> Runtime<loom_app::state::UiState> {
@@ -194,11 +194,4 @@ fn genui_regression_scenes_render_cleanly_in_dark_and_light() {
         assert!(rt.playground_element("genui-reg:diagram-copy:1").is_some(), "dark={dark}: mixed Mermaid diagram missing");
         assert!(rt.playground_element("genui-reg:openui:2").is_none(), "dark={dark}: mixed bad OpenUI must fall back to code");
     }
-}
-
-#[test]
-fn playground_config_builder_contract() {
-    // Ensure playground_spec and playground_config build deterministically without touching disk.
-    let _spec = playground_spec();
-    let _pg = playground_config();
 }

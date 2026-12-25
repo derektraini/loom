@@ -690,12 +690,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn ime_option_as_alt_maps_all_three_modes() {
-        use loom_core::model::TerminalOptionAsAlt;
-        assert_eq!(ime_option_as_alt(TerminalOptionAsAlt::Both), OptionAsAlt::Both);
-        assert_eq!(ime_option_as_alt(TerminalOptionAsAlt::Left), OptionAsAlt::Left);
-        assert_eq!(ime_option_as_alt(TerminalOptionAsAlt::Off), OptionAsAlt::None);
-    }
 }

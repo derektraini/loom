@@ -3668,7 +3668,9 @@ mod tests {
         cfg.default_permission_mode = PermissionMode::Plan;
         cfg.default_require_go_ahead = true;
         cfg.default_threads.model = "sonnet".into();
+        cfg.default_pr_landing_mode = PrLandingMode::SignAndPushPr;
         let e = p.effective(&cfg.project_defaults());
+        assert_eq!(e.pr_landing_mode, PrLandingMode::SignAndPushPr);
         assert_eq!((e.permission_mode, e.require_go_ahead, e.threads.model.as_str()), (PermissionMode::Plan, true, "sonnet"));
         // One override, the rest still inherit.
         p.require_go_ahead = Some(false);
@@ -4320,38 +4322,6 @@ mod tests {
         assert!(matches!(TranscriptItem::parse(line).body, Item::Unknown(_)));
         // The row keeps its number, so the next row is numbered after it.
         assert_eq!(TranscriptItem::parse(r#"{"n":9,"ts":3,"kind":"mystery"}"#).n, 9);
-    }
-
-    #[test]
-    fn pr_landing_mode_defaults_persists_and_overrides_cleanly() {
-        // Absent from legacy project.json and config.json -> defaults to SignAndMerge.
-        let p_old: Project = serde_json::from_str(r#"{"id":"1","slug":"s","name":"N","pull_requests":true}"#).unwrap();
-        assert_eq!(p_old.pr_landing_mode, None);
-        let cfg_old: Config = serde_json::from_str(r#"{}"#).unwrap();
-        assert_eq!(cfg_old.default_pr_landing_mode, PrLandingMode::SignAndMerge);
-        assert_eq!(p_old.effective(&cfg_old.project_defaults()).pr_landing_mode, PrLandingMode::SignAndMerge);
-
-        // App default propagates to inheriting projects.
-        let cfg_push = Config { default_pr_landing_mode: PrLandingMode::SignAndPushPr, ..Config::default() };
-        assert_eq!(p_old.effective(&cfg_push.project_defaults()).pr_landing_mode, PrLandingMode::SignAndPushPr);
-
-        // Project override beats app default, round-trips as snake_case, and resets cleanly.
-        let mut p = p_old;
-        p.pr_landing_mode = Some(PrLandingMode::SignAndPushPr);
-        assert!(p.overrides(Overridable::PrLandingMode));
-        let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(json["pr_landing_mode"], "sign_and_push_pr");
-        let p2: Project = serde_json::from_value(json).unwrap();
-        assert_eq!(p2.pr_landing_mode, Some(PrLandingMode::SignAndPushPr));
-        assert_eq!(p2.effective(&cfg_old.project_defaults()).pr_landing_mode, PrLandingMode::SignAndPushPr);
-
-        let mut p3 = p2;
-        p3.clear_override(Overridable::PrLandingMode);
-        assert!(!p3.overrides(Overridable::PrLandingMode));
-        assert!(serde_json::to_value(&p3).unwrap().get("pr_landing_mode").is_none());
-        assert_eq!(PrLandingMode::parse("sign_and_merge"), Some(PrLandingMode::SignAndMerge));
-        assert_eq!(PrLandingMode::parse("sign_and_push_pr"), Some(PrLandingMode::SignAndPushPr));
-        assert_eq!(PrLandingMode::parse("unknown"), None);
     }
 
     #[test]

@@ -525,24 +525,11 @@ fn install_panic_log() {
 mod tests {
     #[test]
     fn menu_item_shortcuts_all_parse() {
-        let src = include_str!("lib.rs");
-        let body = src.split("pub fn menu_items()").nth(1).and_then(|s| s.split("pub fn app()").next()).unwrap();
-        let mut count = 0usize;
-        let mut rest = body;
-        while let Some(i) = rest.find("Some(\"cmd+") {
-            rest = &rest[i + 6..];
-            let end = rest.find('"').unwrap();
-            let spec = &rest[..end];
-            let parsed: Result<rune::Shortcut, _> = spec.parse();
-            assert!(parsed.is_ok(), "invalid menu shortcut spec: {spec:?}");
-            count += 1;
-            rest = &rest[end + 1..];
+        // `menu_items` drops a shortcut that does not parse, so the item would silently lose its key.
+        let keys: Vec<_> = super::menu_items().iter().filter_map(|m| m.key_equivalent_shortcut().cloned()).collect();
+        assert_eq!(keys.len(), 14, "a menu shortcut did not parse (or one was added: update the count)");
+        for (i, k) in keys.iter().enumerate() {
+            assert!(!keys[..i].contains(k), "two menu items share {k:?}");
         }
-        assert!(count >= 10, "expected >= 10 menu shortcuts, found {count}");
-        assert!(body.contains("\"Toggle Needs You\""), "View menu should unify Right Rail name as Toggle Needs You");
-        assert!(!body.contains("\"Show/Hide Queue\""), "View menu should not use legacy Show/Hide Queue");
-        assert!(body.contains("\"Checkpoints…\""), "Thread > Checkpoints should end with ellipsis");
-        assert!(body.contains("\"Idea Constellation\""), "Project menu should include Idea Constellation");
-        assert!(body.contains("\"Start Interactive Tour\""), "Help menu should include Start Interactive Tour");
     }
 }

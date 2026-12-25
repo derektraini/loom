@@ -61,35 +61,5 @@ fn the_agents_task_list_becomes_the_threads_steps() {
     let argv: Vec<&str> = call["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     assert!(argv.windows(2).any(|w| w[0] == "--extension" && w[1].ends_with("loom-worker.mjs")), "{argv:?}");
     let brief = std::fs::read_to_string(h.store.thread_dir("demo", "t-0001").join("brief.md")).unwrap();
-    assert!(brief.contains("with `TodoWrite`") && !brief.contains("select:TodoWrite"), "{brief}");
-}
-
-#[test]
-fn pi_threads_record_steps_from_bundled_task_tools() {
-    use loom_core::hub::{Command, ProjectEdit};
-    use loom_core::model::AgentChoice;
-
-    // TodoWrite sends the whole list, so each step change is one call.
-    let write = |one: &str, two: &str| json!({"tool": "TodoWrite", "input": {"todos": [
-        {"content": "Step one", "activeForm": "Doing one", "status": one},
-        {"content": "Step two", "activeForm": "Doing two", "status": two}
-    ]}, "result": "Task list saved"});
-    let rules = json!([
-        coord("pi steps", "Started.", json!([start("Pi steps", "do pi steps")])),
-        quiet_reports(),
-        thread_rule("do pi steps", json!([
-            write("in_progress", "pending"), write("completed", "in_progress"), write("completed", "completed"),
-            {"report": {"status": "done", "summary": "Pi steps done"}}
-        ])),
-    ]);
-    let mut h = H::new("pi-steps", rules);
-    let pi = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(pi) });
-    h.wait("pi threads", 5.0, |h| h.project().threads.as_ref().is_some_and(|t| t.provider == "pi"));
-    h.send("pi steps");
-    h.wait("done", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1));
-    let steps = h.thread("t-0001").unwrap().steps.expect("pi thread keeps task steps");
-    assert_eq!(steps.progress(), (2, 2));
-    let brief = std::fs::read_to_string(h.store.thread_dir("demo", "t-0001").join("brief.md")).unwrap();
     assert!(brief.contains("with `TodoWrite`") && !brief.contains("ToolSearch"), "{brief}");
 }

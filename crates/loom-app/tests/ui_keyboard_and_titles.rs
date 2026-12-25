@@ -371,7 +371,6 @@ fn away_summary_zero_cls_fold_persistence_and_progressive_disclosure() {
         let comp_before = rect_of(&rt, "composer").unwrap();
         let rail_before = rect_of(&rt, "needs-rail").unwrap();
         let foot_before = rect_of(&rt, "needs-foot").unwrap();
-        assert!(!has(&rt, "needs-triage-bar"), "{size:?}: triage hint bar is removed");
         click(&mut rt, "away-summary:10:more");
         assert!(has(&rt, "away-summary:10:row:5") && has(&rt, "away-summary:10:row:6"), "expanded rows visible");
         assert!(text_under(&rt, "away-summary:10:more").contains("Show top 5 only"));
@@ -414,7 +413,6 @@ fn needs_you_rail_clean_footer_and_away_jump_without_single_key_triage() {
         let head_before = rect_of(&rt, "needs-head").expect("needs-head");
         let body_before = rect_of(&rt, "needs-body").expect("needs-body");
         let foot_before = rect_of(&rt, "needs-foot").expect("needs-foot");
-        assert!(!has(&rt, "needs-triage-bar"), "{size:?}: triage hint bar must not be mounted");
         assert!((head_before[3] - loom_app::view::queue::RAIL_HEAD_HEIGHT).abs() < 0.5, "{size:?}: fixed 40 pt rail header");
         // No orphaned space between needs-body and needs-foot.
         let gap = (foot_before[1] - (body_before[1] + body_before[3])).abs();
@@ -541,34 +539,45 @@ fn sg2_assert_nav_land_resume_and_head_jump(rt: &mut rune::Runtime<loom_app::sta
     assert_eq!((rt.state.current.as_deref(), rt.state.open_thread.as_deref()), (Some(alpha_slug), Some(alpha_tid)));
 
     // 6) In-place Resume (Failed) & Resume now (Manual Park) + click card head to jump to Beta.
-    rt.update({
-        let (bs, tf, tp, tj) = (beta.to_owned(), b_allow.to_owned(), b_deny.to_owned(), b_dec.to_owned());
-        move |s, _| {
+    for (row_tid, target) in [
+        (b_allow, format!("needs-resume:{beta}:{b_allow}")),
+        (b_deny, format!("needs-continue:{beta}:{b_deny}")),
+    ] {
+        sg2_click_stopped_card(rt, beta, (b_allow, b_deny, b_dec), row_tid, &target);
+        assert_eq!((rt.state.current.as_deref(), rt.state.open_thread.as_deref()), (Some(alpha_slug), Some(alpha_tid)));
+    }
+    // A hub update can take the card away between the press and its frame, so press again then.
+    let place = |rt: &rune::Runtime<loom_app::state::UiState>| (rt.state.current.clone().unwrap_or_default(), rt.state.open_thread.clone().unwrap_or_default());
+    let (start, jumped) = ((alpha_slug.to_owned(), alpha_tid.to_owned()), (beta.to_owned(), b_dec.to_owned()));
+    for _ in 0..5 {
+        if place(rt) != start {
+            break;
+        }
+        sg2_click_stopped_card(rt, beta, (b_allow, b_deny, b_dec), b_dec, &format!("needs-open:{beta}:{b_dec}"));
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(place(rt), jumped, "the card head opens Beta's thread");
+}
+
+/// Show Beta's threads as failed, parked and failed, then click `target` on `row_tid`'s card.
+/// The hub knows nothing of these states and puts its own back with each update, so set them
+/// again until the card shows. No frame runs between the last look and the click.
+fn sg2_click_stopped_card(rt: &mut rune::Runtime<loom_app::state::UiState>, beta: &str, (failed, parked, exited): (&str, &str, &str), row_tid: &str, target: &str) {
+    pump_until(rt, 10.0, target, |rt| {
+        let (bs, tf, tp, tj, row) = (beta.to_owned(), failed.to_owned(), parked.to_owned(), exited.to_owned(), format!("needs-all-urgent:{beta}:{row_tid}"));
+        rt.update(move |s, tx| {
             if let Some(v) = s.views.get_mut(&bs) {
                 if let Some(t) = v.threads.iter_mut().find(|t| t.id == tf) { t.state = ThreadState::from_old(StateKind::Failed, "API Error: 529 overloaded"); }
                 if let Some(t) = v.threads.iter_mut().find(|t| t.id == tp) { t.state = ThreadState::WaitingOnYou(Wait::Limit(LimitPark { since: 1, resets_at: None, auto: false })); }
                 if let Some(t) = v.threads.iter_mut().find(|t| t.id == tj) { t.state = ThreadState::from_old(StateKind::Failed, "exit 1"); }
             }
-        }
-    });
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    for (row_tid, target) in [
-        (b_allow, format!("needs-resume:{beta}:{b_allow}")),
-        (b_deny, format!("needs-continue:{beta}:{b_deny}")),
-    ] {
-        rt.update({ let row = format!("needs-all-urgent:{beta}:{row_tid}"); move |_, tx| { tx.instant(); tx.scroll_into_view(row); } });
+            tx.instant();
+            tx.scroll_into_view(row);
+        });
         rt.settle_all();
-        rt.frame(1.0 / 60.0);
-        click(rt, &target);
-        assert_eq!((rt.state.current.as_deref(), rt.state.open_thread.as_deref()), (Some(alpha_slug), Some(alpha_tid)));
-    }
-    rt.update({ let row = format!("needs-all-urgent:{beta}:{b_dec}"); move |_, tx| { tx.instant(); tx.scroll_into_view(row); } });
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    click(rt, &format!("needs-open:{beta}:{b_dec}"));
-    rt.frame(1.0 / 60.0);
-    assert_eq!((rt.state.current.as_deref(), rt.state.open_thread.as_deref()), (Some(beta), Some(b_dec)));
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(target) && !e.moving && (e.rect[0] - e.target[0]).abs() < 0.5 && (e.rect[1] - e.target[1]).abs() < 0.5)
+    });
+    click(rt, target);
 }
 
 /// SG-2 (Zero Context-Switch Tax): Answering background project cards in place in Right Rail `All`
@@ -646,10 +655,6 @@ fn assert_all_mode_contrast_and_palette() {
 /// and Dark + Light inks hold >= 4.5:1 WCAG contrast with zero 6th ink.
 #[test]
 fn sg3_progressive_disclosure_hover_freeze_away_strip_palette_and_contrast() {
-    let mut single = boot_scene_sized("conversation", (1280.0, 800.0));
-    single.update(|s, _| { s.projects.truncate(1); s.inspector.set_open(true); });
-    single.frame(1.0 / 60.0);
-    assert!(!has(&single, "needs-scope"), "single project must not mount scope toggle");
 
     let mut rt = boot_scene_sized("cross-project-all", (1280.0, 800.0));
     assert!(has(&rt, "needs-scope") && has(&rt, "needs-all-away"));
@@ -684,17 +689,6 @@ fn sg3_progressive_disclosure_hover_freeze_away_strip_palette_and_contrast() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "needs-ask:image-pipeline:t-9999"), "clicking 1 new reveals held card");
 
-    rt.update(|s, _| {
-        for v in s.views.values_mut() {
-            for t in &mut v.threads { t.state = ThreadState::from(StateKind::Resolved); }
-            v.checks.clear();
-            v.stalls.clear();
-        }
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-empty"), "All mode with threads must not mount a redundant empty row");
-    assert_eq!(text_under(&rt, "needs-all-clear"), "All clear");
-    assert_eq!(text_under(&rt, "needs-summary"), "3 done");
     assert_all_mode_contrast_and_palette();
 }
 

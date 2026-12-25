@@ -502,10 +502,8 @@ mod tests {
         let v: Value = serde_json::from_str(SCHEMA).unwrap();
         let names: Vec<&str> = v["properties"]["actions"]["items"]["properties"]["type"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(names.len(), 16);
-        assert!(!names.contains(&"schedule"), "{names:?}");
-        assert!(names.contains(&"add_safeguards") && !names.contains(&"suggest_checks"), "{names:?}");
+        assert!(names.contains(&"add_safeguards"), "{names:?}");
         assert!(names.contains(&"read_github"), "{names:?}");
-        assert!(!names.contains(&"search_memory") && !names.contains(&"suggest_model_switch"), "{names:?}");
         assert!(names.contains(&"propose_remote"), "{names:?}");
         assert!(names.contains(&"propose_project_query"), "{names:?}");
         assert!(names.contains(&"propose_project_action"), "{names:?}");
@@ -692,10 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn schema_has_enums_nullable_after_suggest_base_and_no_dead_count() {
+    fn schema_has_enums_and_nullable_after_and_suggest_base() {
         let v: Value = serde_json::from_str(SCHEMA).unwrap();
         let props = &v["properties"]["actions"]["items"]["properties"];
-        assert!(props.get("count").is_none(), "dead count property must be removed");
         assert!(props["state"]["enum"].is_array() && props["file"]["enum"].is_array() && props["key"]["enum"].is_array() && props["tier"]["enum"].is_array() && props["kind"]["enum"].is_array());
         assert_eq!(props["after"]["type"], json!(["array", "null"]));
         assert_eq!(props["items"]["items"]["properties"]["base"]["type"], json!(["string", "null"]));

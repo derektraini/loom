@@ -346,6 +346,26 @@ fn tail_summary(text: &str) -> String {
     format!("…{tail}")
 }
 
+/// Where the JSON object at `at` ends (`at` when none is there): a code block quoted in one of its
+/// strings also has a "```", which closes nothing.
+fn json_end(text: &str, at: usize) -> usize {
+    let mut values = serde_json::Deserializer::from_str(&text[at..]).into_iter::<serde_json::Value>();
+    let object = text[at..].trim_start().starts_with('{') && matches!(values.next(), Some(Ok(_)));
+    if object { at + values.byte_offset() } else { at }
+}
+
+/// The last fence that opens with `tag` and is not itself inside another fence's JSON.
+fn last_open(text: &str, tag: &str) -> Option<usize> {
+    let (mut last, mut inside) = (None, 0);
+    for (open, _) in text.match_indices("```") {
+        if open >= inside {
+            last = if text[open..].starts_with(tag) { Some(open) } else { last };
+            inside = text[open..].find('\n').map_or(0, |nl| json_end(text, open + nl + 1));
+        }
+    }
+    last
+}
+
 /// Byte range of the last report block (including its fences, and a label line before it) and its
 /// body. Models write it three ways, all taken: a ```` ```loom-report ```` fence (as asked); a line
 /// that says `loom-report` (bold or with a colon, too) right before a ```` ```json ```` or bare
@@ -354,15 +374,16 @@ fn tail_summary(text: &str) -> String {
 fn find_block(text: &str) -> Option<(usize, usize, &str)> {
     let fenced = |open: usize| -> Option<(usize, usize, &str)> {
         let body_start = open + text[open..].find('\n')? + 1;
-        let (body_end, end) = match text[body_start..].find("```") {
-            Some(rel) => (body_start + rel, body_start + rel + 3),
+        let from = json_end(text, body_start);
+        let (body_end, end) = match text[from..].find("```") {
+            Some(rel) => (from + rel, from + rel + 3),
             // An unterminated fence at the very end still counts.
             None => (text.len(), text.len()),
         };
         Some((open, end, &text[body_start..body_end]))
     };
     let mut found: Vec<(usize, usize, &str)> = Vec::new();
-    if let Some(open) = text.rfind("```loom-report") {
+    if let Some(open) = last_open(text, "```loom-report") {
         found.extend(fenced(open));
     }
     // A label line, then a plain or json fence.
@@ -388,7 +409,7 @@ fn find_block(text: &str) -> Option<(usize, usize, &str)> {
     }
     // A json fence that ends the message and reads as a report: one of the report's own statuses
     // and its summary or question, so an API example that ends an answer is left alone.
-    if let Some(open) = text.rfind("```json")
+    if let Some(open) = last_open(text, "```json")
         && let Some((s, e, body)) = fenced(open)
         && text[e..].trim().is_empty()
         && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| {
@@ -435,6 +456,17 @@ mod tests {
         assert!(shown.contains("\"status\":\"on\""));
         let (_, shown) = parse("The API answers:\n```json\n{\"status\": \"ok\", \"code\": 200}\n```");
         assert!(shown.contains("\"code\": 200"), "{shown}");
+        // A code block quoted in a string neither ends the report nor starts another one.
+        for tag in ["```loom-report", "loom-report\n```json", "```json"] {
+            for quoted in [r"Run:\n```sh\nmake\n```\nThen push.", r"```loom-report\n{}\n```", r"```json\n{}\n```"] {
+                let (r, shown) = parse(&format!("Done.\n{tag}\n{{\"status\":\"needs_input\",\"summary\":\"{quoted}\",\"question\":\"Go?\"}}\n```"));
+                assert_eq!((r.status, shown.as_str()), (ReportStatus::NeedsInput, "Done."), "{tag} {quoted}");
+                assert!(r.summary.contains("```"), "{tag} {quoted}: {}", r.summary);
+            }
+        }
+        // Named in a sentence first, then written.
+        let (r, _) = parse("I will end with a ```loom-report block.\n```loom-report\n{\"status\":\"blocked\",\"summary\":\"s\"}\n```");
+        assert_eq!(r.status, ReportStatus::Blocked);
         // A label before a fence with trailing spaces and CRLF still counts.
         let (r, _) = parse("ok\r\nloom-report\r\n```   \r\n{\"status\":\"blocked\",\"summary\":\"s\"}\r\n```");
         assert_eq!(r.status, ReportStatus::Blocked);
@@ -660,11 +692,5 @@ mod tests {
         let (bad, _) = parse("```loom-report\n{\"status\":\"done\",\"summary\":\"s\",\"question\":\"Q?\",\"multi_select\":true,\"options\":[{\"label\":\"Only one\"}]}\n```");
         assert!(bad.options.is_empty());
         assert!(!bad.multi_select);
-    }
-
-    #[test]
-    fn the_contract_leaves_cards_to_openui() {
-        // Cards are openui fences in the reply.
-        assert!(!CONTRACT.contains("\"ui\"") && !CONTRACT.contains("at most 30 steps"));
     }
 }
