@@ -1592,7 +1592,7 @@ fn checkout_pr_fetches_ref_deduplicates_auto_stacks_and_guards_foreign_push_and_
 
     h.cmd(Command::Pr { slug: "demo".into(), op: PrOp::Checkout { repo: None, pr_ref: "#43".into(), prompt: None } });
     h.wait("pr 43 checked out", 15.0, |h| h.thread("t-0002").is_some_and(|t| t.prepared));
-    assert!(h.thread("t-0002").unwrap().after.iter().any(|l| l.on == "t-0001" && l.source == loom_core::model::LinkSource::Base));
+    h.wait("pr 43 stacked on pr 42", 5.0, |h| h.thread("t-0002").unwrap().after.iter().any(|l| l.on == "t-0001" && l.source == loom_core::model::LinkSource::Base));
 
     h.cmd(Command::Merge { slug: "demo".into(), tid: "t-0002".into(), target: loom_core::hub::MergeTarget::GitHubPr });
     h.wait("held merge refused", 5.0, |h| h.toasts().iter().any(|t| t.contains("Not merged: land Auth schema layer 1 first")));
