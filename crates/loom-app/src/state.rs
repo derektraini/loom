@@ -4920,9 +4920,11 @@ impl UiState {
 
     fn apply_plan(&mut self, slug: String, text: String, meta: loom_core::plan::PlanMeta, applied_op: Option<u64>) {
         if let Some(u) = self.plan_undo.as_mut() && u.slug == slug {
+            // An older revision is the hub answering an edit made before this one: its Undo stands.
+            let shown = self.views.get(&slug).map_or(0, |v| v.plan_meta.revision);
             if applied_op == Some(u.op_id) {
                 u.confirmed_revision = Some(meta.revision);
-            } else {
+            } else if meta.revision >= shown {
                 self.plan_undo = None;
             }
         }
