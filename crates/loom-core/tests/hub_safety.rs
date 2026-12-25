@@ -1182,15 +1182,20 @@ fn port_offset_and_teardown_cmd_flow_through_setup_worker_and_delete() {
     assert!(blocked.1.iter().all(|(_, why)| why.contains("teardown boom")), "the stderr excerpt is shown: {blocked:?}");
     assert!(wt1.exists() && wt2.exists() && h.store.project_dir("demo").exists(), "a failed teardown deletes nothing");
 
-    // 4. Delete Anyway never blocks removal and never re-runs the failed teardowns.
+    // 4. While the dialog is open, the user writes a file in the second worktree.
+    std::fs::write(wt2.join("user-notes.md"), "keep me").unwrap();
+
+    // 5. Delete Anyway never blocks removal and never re-runs the failed teardowns. It removes what
+    // the teardown left, and keeps the worktree that holds the user's new file.
     h.cmd(Command::Delete { slug: "demo".into(), remove_worktrees: true, skip_teardown: true });
-    h.wait("project deleted", 10.0, |_h| !wt1.exists() && !wt2.exists());
+    h.wait("project deleted", 10.0, |h| !wt1.exists() && !h.store.project_dir("demo").exists());
 
     let td_contents = std::fs::read_to_string(&td_log).unwrap();
     assert!(td_contents.contains("t-0001:10"), "teardown log missing t-0001: {td_contents}");
     assert!(td_contents.contains("t-0002:20"), "teardown log missing t-0002: {td_contents}");
     assert_eq!(td_contents.lines().count(), 2, "Delete Anyway must not run the teardowns again: {td_contents}");
-    assert!(!wt1.exists() && !wt2.exists(), "teardown failure must not block worktree removal");
+    assert!(!wt1.exists(), "teardown failure must not block worktree removal");
+    assert_eq!(std::fs::read_to_string(wt2.join("user-notes.md")).unwrap(), "keep me");
     let _ = std::fs::remove_dir_all(&marker_dir);
 }
 
