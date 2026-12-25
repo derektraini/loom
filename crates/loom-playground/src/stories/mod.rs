@@ -11,9 +11,11 @@ pub mod openui;
 pub mod safeguards;
 pub mod tokens;
 
+use loom_app::bridge;
 use loom_app::state::UiState;
 use loom_app::theme;
 use loom_app::view::{confirm_dialog, toasts_overlay};
+use loom_core::model::Project;
 use rune::{El, Playground, ScrollSpec, col};
 use rune_kit::Kit;
 
@@ -28,6 +30,19 @@ pub fn register(pg: Playground<UiState>) -> Playground<UiState> {
         .story(genui_regression::story())
         .story(safeguards::story())
         .story(motion::story())
+}
+
+/// Fixture state with the `demo` project ("Checkout redesign") open.
+pub fn demo_state() -> UiState {
+    let mut s = bridge::initial_state(bridge::Boot { home: None, providers: None, hub: false });
+    s.current = Some("demo".to_owned());
+    s.projects.push(Project {
+        id: "p-demo".to_owned(),
+        slug: "demo".to_owned(),
+        name: "Checkout redesign".to_owned(),
+        ..Project::default()
+    });
+    s
 }
 
 /// Scrollable stage container matching Loom's 24 pt gutters and 20 pt scroll-edge fade.

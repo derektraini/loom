@@ -3,13 +3,13 @@
 //! code, `@t-NNNN` thread links, fenced code Copy buttons, and all nine `DisplayState`s.
 
 use crate::side;
-use crate::stories::ui_stage_frame;
+use crate::stories::{demo_state, ui_stage_frame};
 use loom_app::bridge;
 use loom_app::prose::{Body, Links, Weight, Wrap, markdown_with};
 use loom_app::state::UiState;
 use loom_app::theme;
 use loom_app::view::openui::ActionTarget;
-use loom_core::model::{DisplayState, Project, ProjectStatus, StateKind, ThreadMeta};
+use loom_core::model::{DisplayState, ProjectStatus, StateKind, ThreadMeta};
 use rune::{Cx, El, Story, Tx, col, row};
 use rune_kit::ButtonVariant;
 
@@ -61,51 +61,7 @@ pub fn story() -> Story<UiState> {
 }
 
 fn init() -> UiState {
-    let mut s = bridge::initial_state(bridge::Boot { home: None, providers: None, hub: false });
-    s.current = Some("demo".to_owned());
-    s.projects.push(Project {
-        id: "p-demo".to_owned(),
-        slug: "demo".to_owned(),
-        name: "Checkout redesign".to_owned(),
-        icon: String::new(),
-        goal: String::new(),
-        status: ProjectStatus::Active,
-        created: 0,
-        coordinator: None,
-        threads: None,
-        advisor: None,
-        advisor_review: None,
-        permission_mode: None,
-        max_parallel_threads: None,
-        require_go_ahead: None,
-        auto_continue_on_limit: None,
-        memory_enabled: None,
-        notifications: None,
-        pull_requests: None,
-        pr_landing_mode: None,
-        safeguard_nudge: None,
-        autopilot: None,
-        autopilot_advisor_threshold: None,
-        autopilot_max_loops: None,
-        autopilot_fix_verification: None,
-        autopilot_rebase_policy: None,
-        repos: Vec::new(),
-        env: Default::default(),
-        next_thread: 3,
-        fuse_day: 0,
-        fuse_count: 0,
-        always_allow_tools: Vec::new(),
-        outside_grants: Vec::new(),
-        permission_policy: Default::default(),
-        pre_tool: None,
-        worktree_root: None,
-        freeze_new_threads: false,
-        prompt_snapshots: false,
-        land_in_order: false,
-        is_tour: false,
-        cross_project_policy: None,
-        trusted_query_pairs: Vec::new(),
-    });
+    let mut s = demo_state();
     let pv = s.views.entry("demo".to_owned()).or_default();
     pv.threads.push(sample_thread("t-0001", "Fix flaky checkout total test", StateKind::ReadyForReview));
     pv.threads.push(sample_thread("t-0002", "Wire Apple Pay sheet", StateKind::WaitingOnYou));
@@ -119,60 +75,15 @@ fn sample_thread(id: &str, title: &str, state: StateKind) -> ThreadMeta {
         title: title.to_owned(),
         state: loom_core::model::ThreadState::from_old(state, ""),
         provider: "pi".to_owned(),
-        native_session_id: String::new(),
         model: "claude-opus-5-5".to_owned(),
         effort: "medium".to_owned(),
-        workspace: loom_core::model::Workspace::Research,
         cwd: "/tmp".to_owned(),
         origin: loom_core::model::ThreadOrigin::Coordinator,
-        created: 0,
-        updated: 0,
         turns: 1,
         started: true,
-        memory_rev: String::new(),
-        context_hash: String::new(),
-        git: Default::default(),
-        silenced_tests: Vec::new(),
-        last_report: String::new(),
-        cost_checkpoint_usd: 0.0,
         run_seq: 1,
-        pending_prompt: false,
-        allowed_tools: Vec::new(),
         prepared: true,
-        limit_continued: false,
-        retried: false,
-        reseed: false,
-        checkpoint_tree: None,
-        steps: None,
-        segments: Vec::new(),
-        seed_packet: None,
-        pr: None,
-        pr_notices: Default::default(),
-        work_secs: 0,
-        imported: None,
-        port_slot: None,
-        coord_pending: false,
-        user_driven: false,
-        quiet: false,
-        model_trail: Vec::new(),
-        thinking_levels: Vec::new(),
-        pending_model: None,
-        model_notice: None,
-        after: Vec::new(),
-        waits: Vec::new(),
-        no_reply: Vec::new(),
-        safeguard_nudged_head: None,
-        autopilot: None,
-        autopilot_state: Default::default(),
-        routed_by: Default::default(),
-        initial_route: None,
-        resume_key: None,
-        start_oid: None,
-        forked_from: None,
-        spawned_from: None,
-        idea_lineage: None,
-        schedule_job_id: None,
-        run_spend_usd: 0.0,
+        ..ThreadMeta::default()
     }
 }
 

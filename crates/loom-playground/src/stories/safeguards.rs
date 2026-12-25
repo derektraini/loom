@@ -3,7 +3,7 @@
 //! expansion, ⋯ menu, Remove + Undo toast, and smart-collapse popover.
 
 use crate::side;
-use crate::stories::ui_stage_frame;
+use crate::stories::{demo_state, ui_stage_frame};
 use loom_app::bridge;
 use loom_app::state::UiState;
 use loom_app::theme;
@@ -11,7 +11,7 @@ use loom_app::view::board;
 use loom_app::view::checks;
 use loom_core::checks::{Check, CheckSource, Evidence, Origin, Receipt, ReceiptKind, Seen, Status};
 use loom_core::comments::Side as DiffSide;
-use loom_core::model::{GitFacts, Project, ProjectStatus, StateKind, ThreadMeta, ThreadOrigin, ThreadState, Workspace};
+use loom_core::model::{GitFacts, StateKind, ThreadMeta, ThreadOrigin, ThreadState, Workspace};
 use rune::{Cx, El, Story, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -200,16 +200,7 @@ fn sample_receipts() -> Vec<Receipt> {
 }
 
 fn init() -> UiState {
-    let mut s = bridge::initial_state(bridge::Boot { home: None, providers: None, hub: false });
-    s.current = Some("demo".to_owned());
-    s.projects.push(Project {
-        id: "p-demo".to_owned(),
-        slug: "demo".to_owned(),
-        name: "Checkout redesign".to_owned(),
-        status: ProjectStatus::Active,
-        next_thread: 2,
-        ..Project::default()
-    });
+    let mut s = demo_state();
     let pv = s.views.entry("demo".to_owned()).or_default();
     pv.threads.push(ThreadMeta {
         id: TID.to_owned(),
