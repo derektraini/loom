@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use loom_app::state::{Screen, SettingsTab};
+use loom_core::hub::{Command, ProjectEdit};
 use loom_core::model::{INSTRUCTIONS_LIMIT, StateKind};
 use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
@@ -523,6 +524,13 @@ fn instructions_past_the_limit_cannot_be_saved() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/instructions.md")).unwrap(), "Use pnpm.", "the over-limit text was not saved");
+    // Leaving and coming back keeps the refused text, to be shortened.
+    rt.update(|s, _| {
+        s.leave_settings();
+        s.load_settings_drafts();
+        s.screen = Screen::Settings;
+    });
+    pump_until(&mut rt, 5.0, "still over the limit", |rt| has(rt, "settings-instructions-over"));
     // Escape in the field restores the saved text (and stays on the page).
     click(&mut rt, "settings-instructions-input");
     rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
@@ -1341,6 +1349,54 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
 }
 
 #[test]
+fn a_settings_visit_never_undoes_a_change_made_elsewhere() {
+    let f = Fake::new("settings-stale-drafts", json!([]));
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    let elsewhere = |rt: &mut rune::Runtime<loom_app::state::UiState>, goal: &str, setup: &str| {
+        let mut repos = rt.state.project().unwrap().repos.clone();
+        repos[0].setup_cmd = setup.into();
+        for edit in [ProjectEdit::Goal(goal.into()), ProjectEdit::Repos(repos)] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: edit.clone() }));
+        }
+        pump_until(rt, 5.0, "the change arrived", |rt| rt.state.project().is_some_and(|p| p.goal == goal && p.repos[0].setup_cmd == setup));
+    };
+    let open = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        rt.update(|s, _| {
+            s.load_settings_drafts();
+            s.screen = Screen::Settings;
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let saved = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        // A later edit that lands proves that nothing sent on leaving is still on its way.
+        for name in ["Later", "Demo"] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Name(name.into()) }));
+            pump_until(rt, 5.0, "the hub caught up", |rt| rt.state.project().is_some_and(|p| p.name == name));
+        }
+        let p = rt.state.project().unwrap();
+        (p.goal.clone(), p.repos[0].setup_cmd.clone())
+    };
+
+    // Changed between two visits.
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    elsewhere(&mut rt, "Ship it", "npm ci");
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    assert_eq!(saved(&mut rt), ("Ship it".into(), "npm ci".into()));
+
+    // Changed during a visit: clean fields follow, and the user's own edit still wins.
+    open(&mut rt);
+    rt.update(|s, _| s.goal_edit = rune::TextEdit::new("Mine"));
+    elsewhere(&mut rt, "Theirs", "make deps");
+    rt.update(|s, _| s.leave_settings());
+    pump_until(&mut rt, 5.0, "the user's edit saved", |rt| rt.state.project().is_some_and(|p| p.goal == "Mine"));
+    assert_eq!(saved(&mut rt), ("Mine".into(), "make deps".into()));
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
 fn each_repository_has_its_own_setup_command() {
     let f = Fake::new("setup-per-repo", json!([]));
     let mut rt = f.boot();
@@ -1485,7 +1541,7 @@ const PHASE2_FORM_REPLY: &str = r#"Configure the release.
 ```openui
 root = Card([Form([
   Input("Service", bind: $service, required: true, pattern: "^[a-z0-9-]+$"),
-  Select("Environment", ["staging", "production"], bind: $env, value: "staging"),
+  Select("Environment", [{label: "Staging", value: "staging"}, {label: "Live", value: "production"}], bind: $env, value: "staging"),
   Stepper("Replicas", bind: $replicas, min: 1, max: 5, value: 1),
   Toggle("Dry run", bind: $dry_run, value: false),
   Submit("Deploy", message: "Deploy $service to $env x$replicas dry=$dry_run", variant: "contrast")
@@ -1516,6 +1572,7 @@ fn assert_phase2_form_validation_and_submit(rt: &mut rune::Runtime<loom_app::sta
     click(rt, "entry:2:openui:0:field:env");
     pump_until(rt, 5.0, "select options", |rt| has(rt, "entry:2:openui:0:field:env:opt:1"));
     click(rt, "entry:2:openui:0:field:env:opt:1");
+    pump_until(rt, 5.0, "the option's label shown", |rt| text_under(rt, "entry:2:openui:0:field:env").contains("Live"));
     click(rt, "entry:2:openui:0:field:replicas:inc");
     click(rt, "entry:2:openui:0:field:dry_run");
     reveal(rt, "entry:2:openui:0:btn:0");
