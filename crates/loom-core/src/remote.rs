@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Default timeout for remote git operations (push/fetch).
@@ -347,23 +347,10 @@ fn wait_bounded(child: &mut std::process::Child, args: &[&str], timeout: Duratio
 
 /// Run a non-interactive git command with a bounded timeout and process-group kill on timeout.
 pub fn run_git_bounded(dir: &Path, args: &[&str], timeout: Duration) -> Result<git::Out> {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
-        .args(args)
-        .env("PATH", loom_engine::resolve::child_path_env())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_SEQUENCE_EDITOR", "true")
-        .env("GIT_MERGE_AUTOEDIT", "no")
-        .stdin(Stdio::null())
+    let mut cmd = git::git_remote_cmd(dir, args);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -703,6 +690,7 @@ mod tests {
     use super::*;
     use crate::store::temp_home;
     use std::fs;
+    use std::process::Command;
 
     fn test_git(dir: &Path, args: &[&str]) -> git::Out {
         let mut cmd = Command::new(loom_engine::resolve::git_program());

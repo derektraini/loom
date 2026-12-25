@@ -215,14 +215,22 @@ fn empty_trash(root: &Path) {
     }
 }
 
-/// Bytes free to programs on the volume that holds `path`.
-pub fn free_bytes(path: &Path) -> Option<u64> {
+fn volume(path: &Path) -> Option<libc::statfs> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: an all-zero statfs is a valid value to fill; the path is NUL-terminated.
     let mut s: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c` is a NUL-terminated path and `s` is a valid, writable statfs.
-    (unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail.saturating_mul(u64::from(s.f_bsize)))
+    (unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0).then_some(s)
+}
+
+/// Bytes free to programs on the volume that holds `path`.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    volume(path).map(|s| s.f_bavail.saturating_mul(u64::from(s.f_bsize)))
+}
+
+pub(crate) fn on_apfs(path: &Path) -> bool {
+    volume(path).is_some_and(|s| s.f_fstypename.starts_with(&b"apfs\0".map(|b| b as libc::c_char)))
 }
 
 /// Clone the file or folder tree `src` to `dst` (which must not exist) with one `clonefile(2)`.

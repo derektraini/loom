@@ -10,7 +10,8 @@
 use crate::model::*;
 use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::VecDeque;
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub enum FsOp {
     SyncTmp,
     Rename,
     Append,
+    SyncAppend,
     Read,
     Remove,
 }
@@ -46,6 +48,10 @@ pub trait StoreFs: Send + Sync + std::fmt::Debug {
     /// non-empty and does not end with `\n` (surviving a torn last line).
     fn append_line(&self, path: &Path, line: &[u8]) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// Flush what [`StoreFs::append_line`] wrote to `path` to storage.
+    fn sync_appended(&self, path: &Path) -> io::Result<()> {
+        sync_file(&fs::File::open(path)?)
+    }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         let bytes = self.read(path)?;
@@ -366,6 +372,13 @@ impl StoreFs for FaultFs {
             return Err(eio());
         }
         self.inner.append_line(path, line)
+    }
+
+    fn sync_appended(&self, path: &Path) -> io::Result<()> {
+        if self.check(FsOp::SyncAppend, path).is_some() {
+            return Err(eio());
+        }
+        self.inner.sync_appended(path)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -722,18 +735,84 @@ pub(crate) fn read_rows_from_str<T: Line + Send>(s: &str) -> Vec<T> {
     })
 }
 
-/// Rewrite a JSONL file atomically from rows that [`read_rows`] gave (and the caller changed).
-pub fn write_rows<T: Line>(path: &Path, rows: &[T]) -> Result<()> {
-    write_rows_with_fs(&OsFs, path, rows)
+/// How a `transcript.jsonl` line that replaces an earlier row starts; the rest is that row as it
+/// is now, with the same `n`. The mark, not the shared `n`, is what replaces: rows that only
+/// happen to share an `n` are all kept. A Loom that does not know the mark keeps such a line as a
+/// row it cannot read, so it loses nothing.
+const SUPERSEDES: &str = r#"{"supersedes":true,"#;
+static SUPERSEDES_RE: std::sync::LazyLock<Option<regex::bytes::Regex>> =
+    std::sync::LazyLock::new(|| regex::bytes::Regex::new(r#"\{"supersedes":true,"#).ok());
+
+/// The number a complete row was written with, or 0.
+fn row_number(line: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["n"].as_u64()).unwrap_or(0)
 }
 
-fn write_rows_with_fs<T: Line>(fs: &dyn StoreFs, path: &Path, rows: &[T]) -> Result<()> {
+/// The same for a row that nothing replaces: Loom writes `n` first, so the line is not parsed.
+fn leading_row_number(line: &str) -> u64 {
+    line.strip_prefix(r#"{"n":"#)
+        .and_then(|r| r.split_once(','))
+        .and_then(|(n, _)| n.parse().ok())
+        .unwrap_or_else(|| row_number(line))
+}
+
+/// The lines of a `transcript.jsonl` with every replaced row in its latest form, at its original
+/// place, and whether the file held any replacement. Every reader of a transcript goes through
+/// here. A replacement cut short by a crash is dropped: the row it was to replace is still there.
+/// Bytes that are not UTF-8 (a row cut inside a character) spoil only their own line.
+pub(crate) fn fold_transcript(raw: &[u8]) -> (Cow<'_, str>, bool) {
+    let text = std::str::from_utf8(raw).map_or_else(|_| String::from_utf8_lossy(raw), Cow::Borrowed);
+    // A plain literal, which is searched for much faster than one tied to the start of a line.
+    let starts_line = |m: regex::bytes::Match<'_>| m.start() == 0 || raw[m.start() - 1] == b'\n';
+    if !SUPERSEDES_RE.as_ref().is_none_or(|re| re.find_iter(raw).any(starts_line)) {
+        return (text, false);
+    }
+    let mut rows: Vec<(u64, Cow<'_, str>)> = Vec::new();
+    let mut at: HashMap<u64, usize> = HashMap::new();
+    let mut found = false;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Some(rest) = line.strip_prefix(SUPERSEDES) else {
+            let n = leading_row_number(line);
+            if n > 0 {
+                at.insert(n, rows.len());
+            }
+            rows.push((n, Cow::Borrowed(line)));
+            continue;
+        };
+        found = true;
+        let row = format!("{{{rest}");
+        let n = row_number(&row);
+        if n == 0 {
+            continue;
+        }
+        if let Some(&i) = at.get(&n) {
+            rows[i].1 = Cow::Owned(row);
+        } else {
+            // The row itself never reached the disk (a power loss): put it where its number goes.
+            let i = rows.iter().rposition(|r| r.0 > 0 && r.0 < n).map_or(0, |i| i + 1);
+            at.values_mut().filter(|v| **v >= i).for_each(|v| *v += 1);
+            at.insert(n, i);
+            rows.insert(i, (n, Cow::Owned(row)));
+        }
+    }
+    let out: String = rows.iter().flat_map(|(_, row)| [row.as_ref(), "\n"]).collect();
+    (Cow::Owned(out), found)
+}
+
+/// Rewrite a JSONL file atomically from rows that [`read_rows`] gave (and the caller changed).
+pub fn write_rows<T: Line>(path: &Path, rows: &[T]) -> Result<()> {
+    write_rows_with_fs(&OsFs, path, rows).map(drop)
+}
+
+/// Returns the size of the file it wrote.
+fn write_rows_with_fs<T: Line>(fs: &dyn StoreFs, path: &Path, rows: &[T]) -> Result<u64> {
     let mut out = String::new();
     for r in rows {
         out.push_str(&r.line()?);
         out.push('\n');
     }
-    write_atomic_with_fs(fs, path, out.as_bytes(), true)
+    write_atomic_with_fs(fs, path, out.as_bytes(), true)?;
+    Ok(out.len() as u64)
 }
 
 impl Store {
@@ -773,7 +852,23 @@ impl Store {
         self.fs.read_lines(path).lines().filter(|l| !l.trim().is_empty()).map(T::parse).collect()
     }
     pub fn write_rows<T: Line>(&self, path: &Path, rows: &[T]) -> Result<()> {
+        self.write_rows_sized(path, rows).map(drop)
+    }
+    /// [`Store::write_rows`], returning the size of the file it wrote.
+    pub(crate) fn write_rows_sized<T: Line>(&self, path: &Path, rows: &[T]) -> Result<u64> {
         write_rows_with_fs(self.fs.as_ref(), path, rows)
+    }
+    /// Append `row` to a transcript as the replacement of the row with its `n` (see
+    /// [`fold_transcript`]). Returns the bytes written.
+    pub(crate) fn append_superseding(&self, path: &Path, row: &TranscriptItem) -> Result<u64> {
+        let row = row.line()?;
+        let Some(rest) = row.strip_prefix('{').filter(|_| leading_row_number(&row) > 0) else { anyhow::bail!("a row without a number replaces nothing") };
+        let line = format!("{SUPERSEDES}{rest}\n");
+        self.fs.append_line(path, line.as_bytes()).with_context(|| format!("append {}", path.display()))?;
+        Ok(line.len() as u64)
+    }
+    pub(crate) fn sync_appended(&self, path: &Path) -> Result<()> {
+        self.fs.sync_appended(path).with_context(|| format!("sync {}", path.display()))
     }
     pub fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.fs.remove_file(path)
@@ -1058,7 +1153,18 @@ impl Store {
         loom_engine::archive::RawArchive::remove_logs(&self.raw_log_path(slug, tid));
     }
     pub fn transcript(&self, slug: &str, tid: &str) -> Vec<TranscriptItem> {
-        read_rows_from_str(&self.fs.read_lines(&self.transcript_path(slug, tid)))
+        self.transcript_folded(slug, tid).0
+    }
+    /// [`Store::transcript`], and whether the file holds replaced rows (see [`fold_transcript`]).
+    pub(crate) fn transcript_folded(&self, slug: &str, tid: &str) -> (Vec<TranscriptItem>, bool) {
+        let Ok(raw) = self.fs.read(&self.transcript_path(slug, tid)) else { return (Vec::new(), false) };
+        let (text, folded) = fold_transcript(&raw);
+        (read_rows_from_str(&text), folded)
+    }
+    /// The transcript's lines as [`Store::transcript`] reads them.
+    pub(crate) fn transcript_text(&self, slug: &str, tid: &str) -> Option<String> {
+        let raw = self.fs.read(&self.transcript_path(slug, tid)).ok()?;
+        Some(fold_transcript(&raw).0.into_owned())
     }
 
     pub fn usage(&self, slug: &str) -> Vec<UsageRow> {

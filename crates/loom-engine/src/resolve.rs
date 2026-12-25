@@ -229,11 +229,12 @@ const GIT_STUB: &str = "/usr/bin/git";
 /// the git it would start. Asks `xcrun` once per process, and falls back to plain `git` when there
 /// is no answer or that git has since gone (an Xcode update). Use plain `git` where the user's
 /// hooks run, because the stub also sets `SDKROOT` and similar variables that a hook may read.
+/// `LOOM_GIT_SHIM=1` keeps the stub, as in `scripts/env.sh`.
 pub fn git_program() -> PathBuf {
     static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
     REAL.get_or_init(|| {
         let path = std::env::var("PATH").unwrap_or_default();
-        git_behind_stub(&path, || {
+        git_behind_stub(&path, std::env::var("LOOM_GIT_SHIM").is_ok_and(|v| v == "1"), || {
             let spec = crate::proc::SpawnSpec { bin: "/usr/bin/xcrun".into(), args: vec!["-f".into(), "git".into()], path_env: Some(path.clone()), ..Default::default() };
             let (code, out, _) = crate::proc::run_spec_capture(&spec, Duration::from_secs(5)).ok()?;
             (code == Some(0)).then(|| PathBuf::from(out.trim()))
@@ -245,9 +246,9 @@ pub fn git_program() -> PathBuf {
     .unwrap_or_else(|| "git".into())
 }
 
-/// The git `find` names, only when `git` on `path` is Apple's stub.
-fn git_behind_stub(path: &str, find: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
+/// The git `find` names, only when `git` on `path` is Apple's stub and `keep_stub` is off.
+fn git_behind_stub(path: &str, keep_stub: bool, find: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if keep_stub || !cfg!(target_os = "macos") {
         return None;
     }
     let first = path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("git")).find(|p| is_executable(p))?;
@@ -296,14 +297,15 @@ mod tests {
         let dir = temp_dir("git-stub");
         let own = plant(&dir.join("own"), "git", 0o755);
         let real = || Some(PathBuf::from("/real/git"));
-        assert_eq!(git_behind_stub("/usr/bin:/bin", real), Some(PathBuf::from("/real/git")));
+        assert_eq!(git_behind_stub("/usr/bin:/bin", false, real), Some(PathBuf::from("/real/git")));
         // The user's own git comes first on PATH: keep it, and never ask xcrun.
         let path = format!("{}:/usr/bin", own.parent().unwrap().display());
-        assert_eq!(git_behind_stub(&path, || panic!("asked xcrun")), None);
+        assert_eq!(git_behind_stub(&path, false, || panic!("asked xcrun")), None);
+        assert_eq!(git_behind_stub("/usr/bin", true, || panic!("asked xcrun")), None);
         // No developer tools, or an answer that is the stub again.
-        assert_eq!(git_behind_stub("/usr/bin", || None), None);
-        assert_eq!(git_behind_stub("/usr/bin", || Some(PathBuf::from(GIT_STUB))), None);
-        assert_eq!(git_behind_stub("/usr/bin", || Some(PathBuf::new())), None);
+        assert_eq!(git_behind_stub("/usr/bin", false, || None), None);
+        assert_eq!(git_behind_stub("/usr/bin", false, || Some(PathBuf::from(GIT_STUB))), None);
+        assert_eq!(git_behind_stub("/usr/bin", false, || Some(PathBuf::new())), None);
     }
 
     #[test]
