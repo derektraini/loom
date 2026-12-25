@@ -178,7 +178,8 @@ def git_has_commit(repo: Path, rev: str) -> bool:
 
 
 def git_rev_parse(repo: Path, ref: str) -> str | None:
-    for candidate in (ref, f"origin/{ref}", f"refs/remotes/origin/{ref}", f"refs/heads/{ref}"):
+    # The fetched branch first: a bare clone also makes `refs/heads/dev`, which no later fetch moves.
+    for candidate in (f"refs/remotes/origin/{ref}", ref):
         p = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
             capture_output=True,
@@ -228,6 +229,9 @@ def ensure_rune_repo(url: str, cache: Path, env: dict[str, str], offline: bool, 
     if p.returncode != 0:
         raise RuntimeError(f"failed to fetch {url} in {cache}: {p.stderr.strip()}")
     for rev in needed:
+        # A branch other than dev: fetch it too. It fails for a commit or a tag, which is fine.
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", rev):
+            subprocess.run(["git", "-C", str(cache), "fetch", "origin", f"+refs/heads/{rev}:refs/remotes/origin/{rev}"], capture_output=True, text=True, timeout=120)
         if not git_rev_parse(cache, rev):
             p2 = subprocess.run(["git", "-C", str(cache), "fetch", "origin", rev], capture_output=True, text=True, timeout=120)
             if p2.returncode != 0 and not git_rev_parse(cache, rev):
@@ -1014,16 +1018,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
         verify_mod.TARGET = target
         verify_mod.LOOM = target / "debug" / "loom"
         verify_mod.LOOMCTL = target / "debug" / "loomctl"
-        # Ensure verify.scene_check runs with env (especially CARGO_TARGET_DIR & GIT_CONFIG_*).
+        # The scene batch runs with env (especially CARGO_TARGET_DIR & GIT_CONFIG_*).
         saved_env = dict(os.environ)
         os.environ.update(env)
         try:
-            for cid, _ms, _feat, _title, kind, arg in verify_mod.CHECKS:
-                if args.only and not re.search(args.only, cid):
-                    continue
+            checks = [c for c in verify_mod.CHECKS if not args.only or re.search(args.only, c[0])]
+            # Every scene renders in one process, then each check reads its own files.
+            renders = [(arg, "1280x800", theme) for _, _, _, _, kind, arg in checks if kind == "scene" for theme in ("light", "dark")]
+            if renders:
+                code, out, _, _, scenes_dir, outcomes = verify_mod.run_scene_batch(renders, set(renders), out_dir, logs / "_scene_batch.log")
+                batch_err = (out.strip().splitlines() or [f"exit {code}"])[-1][:200]
+            for cid, _ms, _feat, _title, kind, arg in checks:
                 if kind == "scene":
                     t0 = time.time()
-                    st, det = verify_mod.scene_check(arg, out_dir, logs / f"{cid}.log")
+                    st, det, _ = verify_mod.evaluate_scene_from_batch(arg, scenes_dir, True, code == 0, batch_err, outcomes, logs / f"{cid}.log")
                     record(cid, st == "PASS", det, time.time() - t0)
                 elif kind == "cmd" and "scene_assert.py" in arg:
                     run_cmd(cid, arg)

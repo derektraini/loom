@@ -26,7 +26,7 @@ pub struct Out {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -61,7 +61,7 @@ pub fn configured_identity(dir: &Path) -> GitIdentity {
 
 /// Like [`configured_identity`], applying `extra_env` (ignoring `GIT_CONFIG_GLOBAL=/dev/null`).
 pub fn configured_identity_with_env(dir: &Path, extra_env: &[(String, String)]) -> GitIdentity {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "config", "--get-regexp", "-z", r"^user\.(name|email)$"])
@@ -1048,7 +1048,7 @@ pub fn patch_id_of_diff(diff: &str) -> Option<String> {
     if diff.trim().is_empty() {
         return None;
     }
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.args(["patch-id", "--verbatim"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -2274,7 +2274,7 @@ pub(crate) mod tests {
     use std::fs;
 
     fn test_git(dir: &Path, args: &[&str]) -> Out {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])

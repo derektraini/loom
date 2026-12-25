@@ -211,12 +211,13 @@ fn fake_turns(h: &H, tid: &str) -> Vec<String> {
 
 #[test]
 fn enter_steers_the_running_turn_and_no_second_turn_is_owed() {
+    let tool = Gate::new("p3-steer-tool");
     let rules = json!([
         coord("long job", "Started.", json!([start("Long job", "do the long job")])),
         quiet_reports(),
         thread_rule("do the long job", json!([
             {"text": "Starting.", "delay_ms": 5},
-            {"tool": "Bash", "input": {"command": "sleep 1"}, "run_ms": 4000, "result": "ok"},
+            {"tool": "Bash", "input": {"command": "sleep 1"}, "run_until": tool.path(), "result": "ok"},
             {"report": {"status": "done", "summary": "Long job done"}}
         ])),
     ]);
@@ -224,6 +225,8 @@ fn enter_steers_the_running_turn_and_no_second_turn_is_owed() {
     h.send("a long job please");
     h.wait("the tool running", 20.0, |h| working(h, "t-0001") && activity(h).last().unwrap().iter().any(|a| a.action == "running sleep 1"));
     send_with(&h, "t-0001", "also update the changelog", SendMode::Steer);
+    h.wait("the message reached the running worker", 20.0, |h| h.thread_sent("t-0001").iter().any(|s| s.contains("also update the changelog")));
+    tool.open();
     h.wait("the turn to end", 20.0, |h| h.state("t-0001") == Some(Idle));
     // The fake CLI, like the real one, took the message into the running turn at the tool boundary.
     assert_eq!(steered(&h, "t-0001"), ["also update the changelog"]);
@@ -244,13 +247,13 @@ fn enter_steers_the_running_turn_and_no_second_turn_is_owed() {
 
 #[test]
 fn option_enter_queues_until_the_turn_ends_and_a_queued_message_can_be_removed() {
+    let tool = Gate::new("p3-queue-tool");
     let rules = json!([
         coord("long job", "Started.", json!([start("Long job", "do the long job")])),
         quiet_reports(),
-        // Long enough that the three messages are queued, counted and one removed while it runs,
-        // even on a loaded machine (at 900 ms the turn could end first and send them; 2 s was still
-        // too short under a parallel gate).
-        thread_rule("do the long job", json!([{"tool": "Bash", "input": {"command": "sleep 1"}, "run_ms": 4000, "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}])),
+        // Runs until the three messages are queued, counted and one removed, however loaded the
+        // machine is.
+        thread_rule("do the long job", json!([{"tool": "Bash", "input": {"command": "sleep 1"}, "run_until": tool.path(), "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}])),
         thread_rule("second request", json!([{"report": {"status": "done", "summary": "Second done"}}])),
         thread_rule("third request", json!([{"report": {"status": "done", "summary": "Third done"}}])),
     ]);
@@ -273,6 +276,7 @@ fn option_enter_queues_until_the_turn_ends_and_a_queued_message_can_be_removed()
     h.cmd(Command::RemoveQueued { slug: "demo".into(), target: loom_core::model::Target::Thread("t-0001".into()), id: dropped });
     h.wait("removed", 5.0, |h| queued(h).len() == 2);
     // The turn ends: the queued messages go, one per turn, in order.
+    tool.open();
     h.wait("all three turns", 30.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 3 && t.state.kind() == Idle));
     assert_eq!(fake_turns(&h, "t-0001"), ["do the long job", "second request", "third request"]);
     assert!(steered(&h, "t-0001").is_empty(), "queued is not steered");

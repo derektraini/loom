@@ -44,6 +44,9 @@ touches `~/.cargo`, `~/.rustup`, or a shell profile, and it never installs a too
 - **Build folder:** `<checkout>/target`. To build elsewhere, set `LOOM_TARGET_DIR` or put the path
   in an untracked `.loom-target` file. `LOOM_BUILD_ROOT` is where the scripts put bundles, disk
   images and scratch output (`<checkout>/target` unless set).
+- **Direct git on macOS:** `/usr/bin/git` is a shim that takes about 10 ms to find the real git, which
+  takes 3 ms. When it is the `git` on your `PATH`, `scripts/env.sh` puts the real one first. The
+  tests start git thousands of times. Set `LOOM_GIT_SHIM=1` to opt out.
 - **Shared compile cache + incremental builds:** when [sccache](https://github.com/mozilla/sccache)
   is installed (`brew install sccache`), `scripts/env.sh` sets `RUSTC_WRAPPER=sccache` and
   `SCCACHE_ALLOW_INCREMENTAL=1` (when unset). External dependencies stay shared in `sccache`
@@ -163,7 +166,7 @@ The static checks enforce these rules:
 | `design_drift` | `DESIGN.md` values match `theme.rs`. |
 | `design_rules` | Ratchets `DESIGN.md` rules for Loom Indigo pills and code links, 24 pt row icon buttons, and one Contrast button per region. |
 | `design_lints` | Blocks raw `Color::rgb`/`rgba`/`hex`, `ease_in`, >300 ms durations outside `theme.rs`/allowlist, raw `t-NNNN` in `view/` `text()`, and direct `localtime_r`/`strftime` in `crates/loom-app/src/`. |
-| `script_tests` | Unit tests for the static check scripts, `agent-cli` helpers, and `scripts/env.sh`. |
+| `script_tests` | Unit tests for the static check scripts, `agent-cli` helpers, and `scripts/env.sh`. The tests run in six processes at the same time. |
 | `boundaries` | Enforces import boundaries. `loom-app/src/model` never imports Rune. Pure `loom-core` modules never import `crate::hub`, `std::fs`, or `std::process`. `view/` never imports `loom_core::store`, `std::fs`, `std::process`, or `rune_kit::{Dialog,Toast}` outside `view/dialog.rs`. |
 | `rune_pins` | Every Rune dependency uses the same pinned revision. |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` with the lints in `Cargo.toml` `[workspace.lints]` and `clippy.toml`. A new `#[allow]` fails: use `#[expect(lint, reason = "...")]`. Every `unsafe` block carries a `// SAFETY:` comment. No `todo!`, `unimplemented!`, `dbg!`, `Option<Option<_>>`, enum glob imports, `process::exit` outside `main`, or function with two bool parameters. |
@@ -261,6 +264,9 @@ binaries as `--test-threads`). Timing- and GPU-sensitive steps (`ui_perf` and `-
 take the brief exclusive `loom-gate-solo.lock` in the same folder. Set `LOOM_GATE_SLOTS=1` to
 serialize gates, or set `LOOM_GATE_LOCK` to another path/directory, or to `off` to skip both
 the slot and solo locks.
+
+A full pass on a clean tree also counts for every other checkout of the same tree and compiler on
+this Mac (`loom-gate-pass/` in the same folder). `gate --no-cache` runs everything again.
 
 A test listed in `scripts/flaky.json` that fails is run again once, alone. If it then passes,
 its check reports `FLAKY` (counted as `flaky=` and listed in `flaky_ids=`), not `PASS`, and the

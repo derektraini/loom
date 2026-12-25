@@ -14,7 +14,7 @@
 | `proc.rs` | Shared child-process management: one process group per child (`setsid`), pipe reader threads, and shutdown with `SIGTERM`, then `SIGKILL`. |
 | `jsonl.rs` | Byte-level JSONL framing on LF only, with UTF-8 reassembly and record size limits. |
 | `archive.rs` | A per-thread archive of the raw CLI stdout lines (`RawArchive`, `wrap_handler`). Each file has a 2 MiB cap and one rotated backup. A write error never stops a live session. |
-| `resolve.rs` | Executable discovery. The search order is the `LOOM_*_BIN` override, the config path, `PATH`, the login shell's `PATH`, then common install prefixes. |
+| `resolve.rs` | Executable discovery. The search order is the `LOOM_*_BIN` override, the config path, `PATH`, the login shell's `PATH`, then common install prefixes. `git_program` names the git behind Apple's `/usr/bin/git` stub. |
 | `testing.rs` | The `WithEnv` provider wrapper. Tests use it to give each test its own `fakeagent` environment variables, so tests can run in parallel. |
 
 ## Testing

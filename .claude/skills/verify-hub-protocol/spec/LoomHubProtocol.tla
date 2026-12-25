@@ -4,7 +4,7 @@
  * worktree preparation, guarded merge, and crash recovery.
  *
  * Sync commit: 47548e85
- * Sync digest: 22122df47f5f7095d28ad581df1e2655441b17a4d26009ce50958c71032e22f5
+ * Sync digest: cc9c1617fe4dca6c33f938b301cecd112ea451d42510b7ce2a61c5526e563c00
  *
  * Covered source files (crates/loom-core/src/):
  *   - hub/threads.rs: has_slot_for, may_start, set_state, create_thread, start_queued,

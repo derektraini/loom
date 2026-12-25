@@ -6,7 +6,7 @@ use crate::catalog::{
 use crate::eval::{Args, Eval, Val, as_text, field, kind, parse_tone};
 use crate::form::{FieldRule, InputKind, slug_bind, validate_pattern};
 use crate::{
-    Align, CardStyle, ChartPoint, ChartSeries, ChoiceOption, Column, MAX_CHART_POINTS, MAX_CONFIRM,
+    Align, CardStyle, ChartPoint, ChartSeries, ChoiceOption, Column, FieldOption, MAX_CHART_POINTS, MAX_CONFIRM,
     MAX_LIST_ITEMS, MAX_MESSAGE, MAX_TABLE_CELLS, MetricItem, Node, ParseError, PieSegment,
     StepItem, StepStatus, SuggestionItem, TabPane, TableDensity, TableHighlight, TableOpts,
     TableStyle, TableTotal, Tone, Variant, err, number,
@@ -498,6 +498,35 @@ fn f32_vec(v: Option<Val>, owner: &str, line: usize) -> Result<Vec<f32>, ParseEr
         .collect()
 }
 
+fn field_options(v: Option<Val>, owner: &str, line: usize) -> Result<Vec<FieldOption>, ParseError> {
+    let Some(Val::List(items)) = v else {
+        return err(line, format!("{owner} options must be a list, not {}", kind(&v)));
+    };
+    items
+        .iter()
+        .map(|it| {
+            let Val::Obj(f) = it else {
+                let label = as_text(it, line)?;
+                return Ok(FieldOption { value: label.clone(), label, description: None });
+            };
+            let text = |keys: &[&str]| field(f, keys).map(|v| as_text(v, line)).transpose();
+            let (label, value) = (text(&["label", "title", "name"])?, text(&["value", "id"])?);
+            let Some(label) = label.or_else(|| value.clone()).filter(|l| !l.trim().is_empty()) else {
+                return err(line, format!("a {owner} option needs `label`"));
+            };
+            Ok(FieldOption { value: value.unwrap_or_else(|| label.clone()), label, description: text(&["description", "detail"])? })
+        })
+        .collect()
+}
+
+/// The starting value of a picker, which may also name an option by its label.
+fn picked_value(value: String, options: &[FieldOption]) -> String {
+    if options.iter().any(|o| o.value == value) {
+        return value;
+    }
+    options.iter().find(|o| o.label == value).map_or(value, |o| o.value.clone())
+}
+
 fn string_list(v: Option<Val>, owner: &str, line: usize) -> Result<Vec<String>, ParseError> {
     let Some(Val::List(items)) = v else {
         return err(line, format!("{owner} labels must be a list, not {}", kind(&v)));
@@ -760,7 +789,7 @@ fn build_select_or_radio(ev: &mut Eval<'_>, a: &mut Args, radio: bool) -> Result
     let line = a.line;
     let name = if radio { "Radio" } else { "Select" };
     let label = a.text("label")?;
-    let options = string_list(a.take("options"), name, line)?;
+    let options = field_options(a.take("options"), name, line)?;
     if options.is_empty() {
         return err(line, format!("{name} needs at least one option"));
     }
@@ -768,7 +797,7 @@ fn build_select_or_radio(ev: &mut Eval<'_>, a: &mut Args, radio: bool) -> Result
         return err(line, format!("{name} has more than {MAX_LIST_ITEMS} options"));
     }
     let bind = resolve_bind(ev, a, &label)?;
-    let value = a.text_opt("value")?.or_else(|| ev.var_default_text(&bind)).unwrap_or_default();
+    let value = picked_value(a.text_opt("value")?.or_else(|| ev.var_default_text(&bind)).unwrap_or_default(), &options);
     let required = a.bool_opt("required")?.unwrap_or(false);
     if radio {
         Ok(Node::Radio { label, bind, options, value, required })
@@ -780,12 +809,12 @@ fn build_select_or_radio(ev: &mut Eval<'_>, a: &mut Args, radio: bool) -> Result
 fn build_segmented(ev: &mut Eval<'_>, a: &mut Args) -> Result<Node, ParseError> {
     let line = a.line;
     let label = a.text("label")?;
-    let options = string_list(a.take("options"), "Segmented", line)?;
+    let options = field_options(a.take("options"), "Segmented", line)?;
     if !(2..=6).contains(&options.len()) {
         return err(line, "Segmented needs between 2 and 6 options");
     }
     let bind = resolve_bind(ev, a, &label)?;
-    let value = a.text_opt("value")?.or_else(|| ev.var_default_text(&bind)).unwrap_or_else(|| options[0].clone());
+    let value = a.text_opt("value")?.or_else(|| ev.var_default_text(&bind)).map_or_else(|| options[0].value.clone(), |v| picked_value(v, &options));
     Ok(Node::Segmented { label, bind, options, value })
 }
 

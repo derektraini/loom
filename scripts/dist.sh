@@ -80,7 +80,10 @@ fi
 ln -s /Applications "$STAGE/Applications"
 
 rm -f "$DMG"
-hdiutil create -quiet -volname "Loom $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# Set the size: hdiutil can size the image too small for the app and stop with "No space left on
+# device". Free space compresses away in the UDZO image, so the headroom adds almost nothing.
+size_mb=$(( $(du -sm "$STAGE" | cut -f1) * 3 / 2 + 32 ))
+hdiutil create -quiet -volname "Loom $VERSION" -srcfolder "$STAGE" -ov -fs APFS -size "${size_mb}m" -format UDZO "$DMG"
 if [ "$notarize" = 1 ]; then
   codesign --force --timestamp --sign "$dev_id" "$DMG"
   echo "notarize: submitting $DMG (this takes a few minutes)" >&2

@@ -85,6 +85,13 @@ pub fn type_text(rt: &mut Runtime<UiState>, text: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Type one key at a time, as a person does. A field that loses the focus after a key fails here.
+pub fn type_keys(rt: &mut Runtime<UiState>, text: &str) {
+    for c in text.chars() {
+        type_text(rt, c.encode_utf8(&mut [0; 4]));
+    }
+}
+
 pub fn enter(rt: &mut Runtime<UiState>) {
     rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
     rt.frame(1.0 / 60.0);
@@ -104,12 +111,14 @@ pub fn text_under(rt: &Runtime<UiState>, key: &str) -> String {
 
 /// Create a project through the real dialog.
 pub fn create_project(rt: &mut Runtime<UiState>, name: &str) {
+    // The project that was open stays on screen until the hub has made the new one.
+    let before = rt.state.current.clone();
     click(rt, "sidebar-new");
     pump_until(rt, 5.0, "new project dialog", |rt| has(rt, "np-name"));
     click(rt, "np-name");
     type_text(rt, name);
     click(rt, "np-create");
-    pump_until(rt, 10.0, "project opened", |rt| has(rt, "composer-input") && rt.state.current.is_some());
+    pump_until(rt, 10.0, "project opened", |rt| has(rt, "composer-input") && rt.state.current.is_some() && rt.state.current != before);
 }
 
 pub fn send_message(rt: &mut Runtime<UiState>, text: &str) {
@@ -208,6 +217,8 @@ impl Fake {
 
 /// Create a project with one repository through the real dialog and the (scripted) folder picker.
 pub fn create_project_with_repo(rt: &mut Runtime<UiState>, name: &str, repo: &std::path::Path) {
+    // The project that was open stays on screen until the hub has made the new one.
+    let before = rt.state.current.clone();
     click(rt, "sidebar-new");
     pump_until(rt, 5.0, "new project dialog", |rt| has(rt, "np-name"));
     click(rt, "np-name");
@@ -221,7 +232,7 @@ pub fn create_project_with_repo(rt: &mut Runtime<UiState>, name: &str, repo: &st
         click(rt, "np-explore");
     }
     click(rt, "np-create");
-    pump_until(rt, 10.0, "project opened", |rt| has(rt, "composer-input") && rt.state.current.is_some());
+    pump_until(rt, 10.0, "project opened", |rt| has(rt, "composer-input") && rt.state.current.is_some() && rt.state.current != before);
 }
 
 /// Is the element keyed `child` inside an element keyed `ancestor`?
