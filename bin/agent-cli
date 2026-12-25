@@ -1338,7 +1338,8 @@ def _cmd_gate(a):
     pass_note = None
     records = OK and not (a.only or a.failed or a.scenes_only)
     if records:
-        pass_note = _record_pass(base_ref, scope)
+        # One milestone's checks are not a full pass, so no later gate may reuse them.
+        pass_note = _record_pass(base_ref, scope) if a.milestone == "all" else f"milestone:{a.milestone}"
         _record_shared_pass(env, shared_pass)
     emit(a, {
         "ok": OK,
