@@ -165,7 +165,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "loom-core"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "loom-engine"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -190,14 +190,14 @@ dependencies = [
 
 [[package]]
 name = "loom-fakeagent"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "loom-genui"
-version = "0.14.0"
+version = "0.14.1"
 
 [[package]]
 name = "memchr"

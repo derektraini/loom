@@ -1439,7 +1439,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loom-app"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "block2",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "loom-core"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "loom-engine"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1491,21 +1491,21 @@ dependencies = [
 
 [[package]]
 name = "loom-fakeagent"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "loom-genui"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "tear-pbt",
 ]
 
 [[package]]
 name = "loom-playground"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "loom-app",
  "loom-core",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "loom-term"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "loomctl"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "anyhow",
  "loom-core",

@@ -5,16 +5,20 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Turns that change many tests finish without a pause:** the check for newly skipped tests runs one `git diff` over the test files, where it ran one more for each changed test file.
+
+## 0.14.1 (2026-12-25)
+
+Closes two gaps in the permission guard, fixes lost work, and speeds up large projects. Loom asks for permission more often than 0.14.0. Built from `main` after #32.
+
+- **Commands inside another shell are checked:** `bash -c '…'`, `eval`, `env -S`, `$(…)`, backticks, `find -exec` and wrappers such as `timeout` and `xcrun` no longer hide a push, a merge or a delete outside the worktree from the permission guard.
+- **A `$` or backtick in a file name no longer skips the check:** Write, Edit and Read of `/etc/a$b` ask as `/etc/ab` does.
 - **Faster checkpoints in large repositories (`crates/loom-core/src/checkpoint.rs`):** A checkpoint reads only the files that may have changed, not the whole repository. Repositories under 2,000 files, and repositories that convert files (LFS, `text=auto`, `core.autocrlf`), work as before.
 - **Queued messages stay in the file viewer's chat:** a message you sent there while the Coordinator was busy disappeared until the Coordinator read it. It now stays, marked "Queued".
 - **Projects with hundreds of threads stay smooth:** drawing a frame no longer slows with the square of the number of threads in the project, resolved ones included.
 - **Typing in the file viewer's chat works:** The message box next to an open file kept only the first letter when a thread was open behind it. It now keeps the focus while you type.
-- **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **Less idle work with many threads:** ten times a second, Loom checked every thread of every project for a free slot, even with no scheduled job due. It now checks only when a job is due.
-- **Turns that change many tests finish without a pause:** the check for newly skipped tests runs one `git diff` over the test files, where it ran one more for each changed test file.
-- **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did.
 - **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did. Set `LOOM_GIT_SHIM=1` to keep the stub. A project whose environment sets its own `PATH` still gets its commit name from the git on that path.
-- **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 - **Faster message search in `⌘K` (`crates/loom-core/src/search.rs`):** Searching a project's messages is about 10 times faster (about 10 to 30 ms at 200 threads) and uses much less memory. The results are the same.
 - **Review opens faster with many new files:** Loom reads all untracked files with one `git diff`, not one for each file. Review no longer stops at 200 new files, and it shows new files with accents or quotes in their names. It loads up to 2,000 new files and 64 MB. If there are more, a last entry says how many are not shown and names the first 5.
 - **Long threads write far less to disk:** Loom no longer writes a thread's whole transcript again each time a tool finishes. It adds the result to the file and writes the file whole when the turn ends. Each result is still saved to disk before Loom goes on, so a power loss costs no more than before.
@@ -22,8 +26,6 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 - **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
 - **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
 - **Tooling notes stay smooth:** the open Tooling notes list no longer reads the project's repositories from disk for each note on every frame.
-- **Commands inside another shell are checked:** `bash -c '…'`, `eval`, `env -S`, `$(…)`, backticks, `find -exec` and wrappers such as `timeout` and `xcrun` no longer hide a push, a merge or a delete outside the worktree from the permission guard.
-- **A `$` or backtick in a file name no longer skips the check:** Write, Edit and Read of `/etc/a$b` ask as `/etc/ab` does.
 - **Delete Anyway keeps new files:** a worktree where a file appeared after its teardown ran stays on disk.
 - **One damaged row no longer empties a conversation:** a row cut inside a character (a full disk, a crash) keeps the text that is left of it, and every other row still loads.
 - **Project Settings keeps changes made elsewhere:** leaving the page saves only what you edited, never an older goal or setup command.
@@ -35,6 +37,8 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 The Cross-Project Coordinator Messaging & Actions, Native HTML Review Bar & Side-by-Side Artifact Viewer, Sleep-Safe Scheduled Jobs, Phase 1 AI-Reviewed Permissions, Scoped Advisor Re-Review, Post-Failure Diagnostics & Lasting Principles, and Transcript Polish release. Built from `main` after #464 (covers #440 through #464).
 
+- **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
+- **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 - **Inline artifact & HTML mockup preview cards in Coordinator chat (#463; `crates/loom-app/src/view/{viewer.rs,conversation.rs}`, `crates/loom-app/src/scenes/image_scenes.rs`):** When a thread produces HTML prototypes (`.html`/`.htm`) or design image artifacts (`.png`/`.svg`/`.webp`/etc.) in its turn-versioned outbox, Coordinator chat now renders a compact lifted preview card inside the reading column (`r.column`) anchored once to the thread's latest outcome (or `catch_up` / `ThreadCard`), with zero UI-thread filesystem reads, a 4-item cap (`+N more in Files`), a one-click `Open viewer` / `Close viewer` toggle for the side-by-side artifact viewer (t-0426), and a `Review Bar` button backed by `loom-app`'s `127.0.0.1:0` loopback server.
 - **Direct replies and clickable remote thread pills on cross-project Coordinator cards (#464; `crates/loom-core/src/{model.rs,coordinator/{envelope,prompt}.rs,hub/{mod,coord}.rs}`, `crates/loom-app/src/{state.rs,scenes.rs,view/conversation.rs}`):** Added a quiet hover/focus `Reply` action on Coordinator messages and cross-project receipts (outgoing and incoming) that quotes the message into a compact bar above the composer, switches the fixed 20 pt `composer-header` target pill to `Reply to <Project>` with a depth-1 read-only hint (0 px footer shift, `Esc` or `×` cancels), and routes follow-up oneshots directly to the same target project via `Command::ProjectQuery { op: ProjectQueryOp::FollowUp }` while strictly preserving t-0429's `depth = 1` read-only schema and policy/trust gates. Relayed cross-project answers now resolve referenced remote threads (`RemoteThreadRef`), scrub raw `t-NNNN` IDs from displayed text, and render 1-click thread title pills (with live state dot) that switch to the remote project and open the thread immediately.
 
