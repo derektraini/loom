@@ -7,6 +7,7 @@ use crate::store::{Line, Store};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Minimum query length (in Unicode scalar values) for 1-typo tolerance.
@@ -484,25 +485,42 @@ fn read_line(line: &str, source: &SearchSource) -> Option<(u64, i64, SearchSpeak
     }
 }
 
-/// One try at a query: its words, how they match, and the note its results carry.
+/// One try at a query: how many of its words must match, and how.
 struct Pass {
-    words: Vec<String>,
+    /// Every folded word of the query, shared by its passes: a pasted page makes thousands of them.
+    all: Arc<[String]>,
+    keep: usize,
     typo: bool,
-    note: Option<String>,
 }
 
 impl Pass {
+    fn words(&self) -> &[String] {
+        &self.all[..self.keep]
+    }
+
+    /// What results of this pass for `query` say about how they matched.
+    fn note(&self, query: &str) -> Option<String> {
+        let orig = query.trim();
+        if self.typo {
+            return Some(format!("No exact match for “{orig}” · closest matches:"));
+        }
+        (self.keep < self.all.len()).then(|| {
+            let dropped: Vec<&str> = orig.split_whitespace().skip(self.keep).collect();
+            format!("No match for “{orig}” · showing without “{}”:", dropped.join(" "))
+        })
+    }
+
     /// The tier of a hit in `text`. `typo` is the matcher of a typo pass.
     fn tier(&self, typo: &mut Option<TypoMatcher>, text: &str) -> Option<i32> {
         let folded = fold(text);
         if self.typo {
             return typo.as_mut()?.find(&folded).map(|(edits, _, _)| 1 - i32::from(edits));
         }
-        self.words.iter().all(|w| folded.contains(w.as_str())).then_some(2)
+        self.words().iter().all(|w| folded.contains(w.as_str())).then_some(2)
     }
 
     fn hit(&self, source: &SearchSource, (entry_n, ts, speaker, text): (u64, i64, SearchSpeaker, &str), titles: &HashMap<&str, &str>) -> Option<SearchHit> {
-        let word = &self.words[0];
+        let word = &self.all[0];
         let tier = self.tier(&mut self.typo.then(|| TypoMatcher::new(word)).flatten(), text)?;
         let snippet = if self.typo { typo_snippet(text, word, titles) } else { match_snippet(text, word, titles) };
         Some(SearchHit { source: source.clone(), entry_n, ts, speaker, snippet, tier })
@@ -512,7 +530,7 @@ impl Pass {
     /// missed, and its order fields are those of the hit.
     fn candidate<'a>(&self, line: &'a str, source: &'a SearchSource, typo: &mut Option<TypoMatcher>) -> Option<Candidate<'a>> {
         let is_conv = matches!(source, SearchSource::Coordinator);
-        if (!is_conv && is_tool_row(line)) || (!self.typo && !raw_line_could_match(line, &self.words)) {
+        if (!is_conv && is_tool_row(line)) || (!self.typo && !raw_line_could_match(line, self.words())) {
             return None;
         }
         if let Ok(peek) = serde_json::from_str::<Peek>(line) {
@@ -590,25 +608,12 @@ fn line_chunks(mut raw: &str, size: usize) -> Vec<&str> {
 
 /// The passes for `query`, best first. The first one with a hit gives the whole result.
 fn passes(query: &str) -> Vec<Pass> {
-    let orig = query.trim();
-    let orig_words: Vec<&str> = orig.split_whitespace().collect();
-    let words: Vec<String> = fold(orig).split_whitespace().map(str::to_owned).collect();
-    if words.is_empty() {
-        return Vec::new();
-    }
-    // Pass 1: exact folded word match (all words must appear).
-    let mut out = vec![Pass { words: words.clone(), typo: false, note: None }];
-    if words.len() == 1 {
-        // Pass 2: single-word typo tolerance (>= 5 chars, first letter kept).
-        if words[0].chars().count() >= TYPO_MIN_LEN {
-            out.push(Pass { words, typo: true, note: Some(format!("No exact match for “{orig}” · closest matches:")) });
-        }
-    } else {
-        // Pass 3: multi-word zero-result fallback: drop trailing words one at a time down to 1 word.
-        for keep in (1..words.len()).rev() {
-            let dropped = orig_words.get(keep..).map_or_else(String::new, |s| s.join(" "));
-            out.push(Pass { words: words[..keep].to_vec(), typo: false, note: Some(format!("No match for “{orig}” · showing without “{dropped}”:")) });
-        }
+    let all: Arc<[String]> = fold(query.trim()).split_whitespace().map(str::to_owned).collect();
+    // Every word must appear, then one fewer from the end each time, down to the first alone.
+    let mut out: Vec<Pass> = (1..=all.len()).rev().map(|keep| Pass { all: all.clone(), keep, typo: false }).collect();
+    // A single word may instead have a typo (>= 5 chars, first letter kept).
+    if all.len() == 1 && all[0].chars().count() >= TYPO_MIN_LEN {
+        out.push(Pass { all, keep: 1, typo: true });
     }
     out
 }
@@ -631,7 +636,7 @@ impl<F: Fn() -> bool + Sync> Scan<'_, F> {
             if level > self.best.load(Ordering::Relaxed) {
                 break;
             }
-            let mut typo = pass.typo.then(|| TypoMatcher::new(&pass.words[0])).flatten();
+            let mut typo = pass.typo.then(|| TypoMatcher::new(&pass.all[0])).flatten();
             let mask = if pass.typo { 127 } else { 255 };
             let mut found = Vec::new();
             for (idx, line) in raw.lines().enumerate() {
@@ -731,7 +736,7 @@ fn search_files<F: Fn() -> bool + Sync>(
     let mut found: Vec<Candidate> = parts.into_iter().flat_map(|(_, found)| found).filter(|(level, _)| *level == best).flat_map(|(_, found)| found).collect();
     // Stable, so rows that tie keep the order of the files and their lines.
     found.sort_by(|a, b| b.tier.cmp(&a.tier).then(b.ts.cmp(&a.ts)).then(b.n.cmp(&a.n)));
-    Some(SearchResult { hits: scan.hits(&found, pass, max_hits)?, fallback_note: pass.note.clone() })
+    Some(SearchResult { hits: scan.hits(&found, pass, max_hits)?, fallback_note: pass.note(query) })
 }
 
 /// Pure in-memory equivalent of [`search_project`] used by the Tour sandbox (`TourSim`) so tour
@@ -755,7 +760,7 @@ pub fn search_in_memory(
         if !hits.is_empty() {
             hits.sort_by(|a, b| b.tier.cmp(&a.tier).then(b.ts.cmp(&a.ts)).then(b.entry_n.cmp(&a.entry_n)));
             hits.truncate(max_hits);
-            return SearchResult { fallback_note: pass.note.filter(|_| !hits.is_empty()), hits };
+            return SearchResult { fallback_note: pass.note(query).filter(|_| !hits.is_empty()), hits };
         }
     }
     SearchResult::default()
@@ -1098,6 +1103,15 @@ mod tests {
         }
         assert!(exact > 200 && fallback > 200 && empty > 200, "one-sided corpus: {exact} exact, {fallback} fallback, {empty} empty");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pasted_page_is_not_copied_for_every_pass() {
+        let page = "word ".repeat(20_000);
+        let passes = passes(&page);
+        assert_eq!(passes.len(), 20_000);
+        assert!(passes.iter().all(|p| Arc::ptr_eq(&p.all, &passes[0].all)));
+        assert_eq!((passes[0].words().len(), passes[19_999].words().len()), (20_000, 1));
     }
 
     #[test]
