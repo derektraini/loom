@@ -719,7 +719,7 @@ fn search_files<F: Fn() -> bool + Sync>(
             SearchSource::Coordinator => store.conversation_path(slug),
             SearchSource::Thread { tid, .. } => store.transcript_path(slug, tid),
         };
-        let raw = store.fs().read_to_string(&path).unwrap_or_default();
+        let raw = store.fs().read_lines(&path);
         if raw.len() > split_bytes {
             return Some((Some(raw), Vec::new()));
         }
@@ -1078,7 +1078,7 @@ mod tests {
             for (tid, _) in &threads[..3] {
                 let mut bytes = rng.file(false, rows).into_bytes();
                 if rng.below(40) == 0 {
-                    bytes.push(0xff); // not UTF-8: the file is left out
+                    bytes.push(0xff); // not UTF-8: spoils only its own row
                 }
                 std::fs::write(store.transcript_path("demo", tid), bytes).unwrap();
             }
@@ -1675,18 +1675,16 @@ mod tests {
             if is_stale() {
                 return None;
             }
-            if let Ok(raw) = store.fs().read_to_string(&store.conversation_path(slug))
-                && !raw.is_empty()
-            {
+            let raw = store.fs().read_lines(&store.conversation_path(slug));
+            if !raw.is_empty() {
                 files.push((SearchSource::Coordinator, raw));
             }
             for (tid, title) in threads {
                 if is_stale() {
                     return None;
                 }
-                if let Ok(raw) = store.fs().read_to_string(&store.transcript_path(slug, tid))
-                    && !raw.is_empty()
-                {
+                let raw = store.fs().read_lines(&store.transcript_path(slug, tid));
+                if !raw.is_empty() {
                     files.push((SearchSource::Thread { tid: tid.clone(), title: title.clone() }, raw));
                 }
             }
