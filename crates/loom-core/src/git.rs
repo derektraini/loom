@@ -1023,7 +1023,7 @@ const UNTRACKED_MAX_BYTES: u64 = 64 << 20;
 /// Most untracked files diffed one process at a time when [`diff_untracked_at_once`] fails.
 const UNTRACKED_MAX_SPAWNS: usize = 200;
 /// Most names [`left_out_section`] writes.
-const LEFT_OUT_MAX_NAMES: usize = 50;
+const LEFT_OUT_MAX_NAMES: usize = 5;
 
 /// Everything the thread changed relative to its pinned base: commits, staged, unstaged and
 /// untracked files, as one unified diff. Tracked files come first, then untracked files in
@@ -1123,18 +1123,18 @@ fn diff_untracked_one_by_one(worktree: &Path, files: &[Untracked<'_>]) -> String
 }
 
 /// A last section that says which untracked files the diff does not show, so Review never drops
-/// one silently. Empty when nothing was left out.
+/// one silently. Empty when nothing was left out. It has no lines, which Review would count as
+/// changes and offer to edit.
 fn left_out_section(paths: &[&str]) -> String {
     if paths.is_empty() {
         return String::new();
     }
-    let title = format!("{} not shown", crate::words::plural(paths.len(), "new file"));
-    let mut lines = vec!["Loom did not load these new files. They are too many or too large to show here.".to_owned()];
-    lines.extend(paths.iter().take(LEFT_OUT_MAX_NAMES).map(|p| p.escape_debug().to_string()));
+    let mut names: Vec<String> = paths.iter().take(LEFT_OUT_MAX_NAMES).map(|p| p.escape_debug().to_string()).collect();
     if paths.len() > LEFT_OUT_MAX_NAMES {
-        lines.push(format!("and {} more", paths.len() - LEFT_OUT_MAX_NAMES));
+        names.push(format!("and {} more", paths.len() - LEFT_OUT_MAX_NAMES));
     }
-    format!("diff --git a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}\n@@ -0,0 +1,{} @@\n+{}\n", lines.len(), lines.join("\n+"))
+    let title = format!("{} not shown, too many or too large: {}", crate::words::plural(paths.len(), "new file"), names.join(", "));
+    format!("diff --git a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}\n")
 }
 
 /// Committed diff (`base_oid..HEAD`) as `(stat, unified_diff)`, used by the pre-land Advisor.
@@ -2733,10 +2733,8 @@ pub(crate) mod tests {
         let s = sections(&d);
         assert_eq!(s.len(), UNTRACKED_MAX_FILES + 1);
         let note = s.last().unwrap();
-        assert!(note.starts_with("a/61 new files not shown b/61 new files not shown\nnew file mode 100644\n"), "{note}");
-        assert!(note.contains("\n+a-huge\n+gen/02000\n") && note.ends_with("\n+and 11 more"), "{note}");
-        assert_eq!(note.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count(), 52);
-        assert!(note.contains("@@ -0,0 +1,52 @@"), "{note}");
+        let title = "61 new files not shown, too many or too large: a-huge, gen/02000, gen/02001, gen/02002, gen/02003, and 56 more";
+        assert_eq!(note.trim_end(), format!("a/{title} b/{title}\nnew file mode 100644\n--- /dev/null\n+++ b/{title}"));
         // More than 200 files, none dropped and no note: the old code stopped at 200.
         for i in 217..UNTRACKED_MAX_FILES + 60 {
             fs::remove_file(r.join(format!("gen/{i:05}"))).unwrap();
