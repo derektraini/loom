@@ -221,6 +221,39 @@ pub fn child_path_env() -> String {
         .clone()
 }
 
+/// Apple's `/usr/bin/git` is a stub that asks `xcrun` for the real git on every call, which costs
+/// about three times the CPU of the git command itself.
+const GIT_STUB: &str = "/usr/bin/git";
+
+/// The `git` to run for Loom's own commands: the one `PATH` finds, with Apple's stub replaced by
+/// the git it would start. Asks `xcrun` once per process, and falls back to plain `git` when there
+/// is no answer or that git has since gone (an Xcode update). Use plain `git` where the user's
+/// hooks run, because the stub also sets `SDKROOT` and similar variables that a hook may read.
+pub fn git_program() -> PathBuf {
+    static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    REAL.get_or_init(|| {
+        let path = std::env::var("PATH").unwrap_or_default();
+        git_behind_stub(&path, || {
+            let spec = crate::proc::SpawnSpec { bin: "/usr/bin/xcrun".into(), args: vec!["-f".into(), "git".into()], path_env: Some(path.clone()), ..Default::default() };
+            let (code, out, _) = crate::proc::run_spec_capture(&spec, Duration::from_secs(5)).ok()?;
+            (code == Some(0)).then(|| PathBuf::from(out.trim()))
+        })
+    })
+    .as_ref()
+    .filter(|p| is_executable(p))
+    .cloned()
+    .unwrap_or_else(|| "git".into())
+}
+
+/// The git `find` names, only when `git` on `path` is Apple's stub.
+fn git_behind_stub(path: &str, find: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let first = path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("git")).find(|p| is_executable(p))?;
+    (first == Path::new(GIT_STUB)).then(find).flatten().filter(|p| p.is_absolute() && p != Path::new(GIT_STUB))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +288,29 @@ mod tests {
         fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
         p
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn only_apples_git_stub_is_replaced() {
+        let dir = temp_dir("git-stub");
+        let own = plant(&dir.join("own"), "git", 0o755);
+        let real = || Some(PathBuf::from("/real/git"));
+        assert_eq!(git_behind_stub("/usr/bin:/bin", real), Some(PathBuf::from("/real/git")));
+        // The user's own git comes first on PATH: keep it, and never ask xcrun.
+        let path = format!("{}:/usr/bin", own.parent().unwrap().display());
+        assert_eq!(git_behind_stub(&path, || panic!("asked xcrun")), None);
+        // No developer tools, or an answer that is the stub again.
+        assert_eq!(git_behind_stub("/usr/bin", || None), None);
+        assert_eq!(git_behind_stub("/usr/bin", || Some(PathBuf::from(GIT_STUB))), None);
+        assert_eq!(git_behind_stub("/usr/bin", || Some(PathBuf::new())), None);
+    }
+
+    #[test]
+    fn git_program_runs() {
+        let (code, out) = crate::proc::run_capture(&git_program(), &["--version"], Duration::from_secs(20)).unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.starts_with("git version"), "{out}");
     }
 
     #[test]

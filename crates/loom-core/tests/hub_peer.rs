@@ -90,6 +90,7 @@ fn resume_picks_a_failed_thread_up_in_the_same_session() {
 
 #[test]
 fn a_wait_holds_the_sender_until_the_peer_answers_and_merge_refuses_meanwhile() {
+    let beta = Gate::new("peer-wait-beta");
     use loom_core::readiness::{Slot, holds, slot};
     let ask = json!([
         {"text": "Working on it.", "delay_ms": 5},
@@ -103,7 +104,7 @@ fn a_wait_holds_the_sender_until_the_peer_answers_and_merge_refuses_meanwhile() 
         coord("build alpha", "Started Alpha.", json!([start("Alpha", "job-alpha")])),
         quiet_reports(),
         thread_rule("REPLY-FROM-BETA", report_with("Alpha heard back", json!([]))),
-        thread_rule("Q-FROM-ALPHA", json!([{"text": "Thinking.", "delay_ms": 2500}, {"report": {"status": "done", "summary": "Beta answered", "messages": [{"to": "t-0002", "text": "REPLY-FROM-BETA: user_name"}]}}])),
+        thread_rule("Q-FROM-ALPHA", json!([{"text": "Thinking."}, {"wait_for": beta.path()}, {"report": {"status": "done", "summary": "Beta answered", "messages": [{"to": "t-0002", "text": "REPLY-FROM-BETA: user_name"}]}}])),
         thread_rule("job-beta", report_with("Beta done", json!([]))),
         thread_rule("job-alpha", ask),
     ]);
@@ -127,6 +128,7 @@ fn a_wait_holds_the_sender_until_the_peer_answers_and_merge_refuses_meanwhile() 
     h.wait("restored", 5.0, |h| h.thread("t-0002").is_some_and(|t| t.waits == a.waits));
 
     // Beta's reply clears the wait; Alpha's next turn ends with no wait, so none comes back.
+    beta.open();
     h.wait("alpha heard back", 30.0, |h| h.thread("t-0002").is_some_and(|t| t.last_report == "Alpha heard back" && !matches!(t.state.kind(), Working | Queued)));
     let a = h.thread("t-0002").unwrap();
     assert!(a.waits.is_empty() && a.no_reply.is_empty(), "{:?} {:?}", a.waits, a.no_reply);

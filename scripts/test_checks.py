@@ -2,10 +2,13 @@
 """Unit tests for static check scripts, bin/agent-cli (rules, parallel static checks, gate),
 scripts/ingest_rune.py, and the target-seed helper in scripts/env.sh."""
 import argparse
+import contextlib
 import datetime
 import fcntl
+import io
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -543,6 +546,24 @@ class FlakyRetryTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(r["failed"], {"echo_round_trips"})
 
+    def test_a_failure_is_never_read_as_a_pass(self):
+        def run(out, code):
+            with tempfile.TemporaryDirectory() as d:
+                exe = Path(d) / "t"
+                exe.write_text(f"#!/bin/sh\ncat <<'EOF'\n{out}\nEOF\nexit {code}\n")
+                exe.chmod(0o755)
+                art = dict(self.ART, exe=str(exe), cwd=d, kinds=["test"])
+                r = verify.run_test_executable(art, None, Path(d) / "log")
+                return r, verify.evaluate_test_check(("loom-term", "test", "pty", []), [art], {str(exe): r}, Path(d) / "check")[0]
+        summary = "test result: FAILED. 1 passed; 1 failed;"
+        r, status = run(f"test a ... ok\ntest b - should panic ... FAILED\n{summary}", 101)
+        self.assertEqual((r["failed"], r["crashed"], status), ({"b"}, False, "FAIL"))
+        # A line this parser does not know still fails, by the exit code.
+        r, status = run(f"test a ... ok\ntest b (new wording) ... FAILED\n{summary}", 101)
+        self.assertEqual((r["failed"], r["crashed"], status), (set(), True, "FAIL"))
+        r, status = run("test a ... ok\ntest b - should panic ... ok\ntest result: ok. 2 passed;", 0)
+        self.assertEqual((r["passed"], status), ({"a", "b"}, "PASS"))
+
     def test_checked_in_list_names_real_targets(self):
         for crate, target, test in verify.load_flaky_list():
             src = ROOT / "crates" / crate / "tests" / f"{target}.rs"
@@ -729,6 +750,42 @@ class GateSlotTests(unittest.TestCase):
             solo_path = verify.solo_lock_path(env=clean)
         self.assertNotEqual(str(gate_dir), "/tmp")
         self.assertEqual(solo_path, gate_dir / "loom-gate-solo.lock")
+
+
+class EnvGitShimTests(unittest.TestCase):
+    """scripts/env.sh skips the slow macOS /usr/bin/git shim, and leaves any other git alone."""
+
+    def git_after_env(self, path, **extra):
+        env = {k: v for k, v in os.environ.items() if k != "LOOM_GIT_SHIM"}
+        env.update(PATH=path, LOOM_SEED_TARGET="0", **extra)
+        p = subprocess.run(
+            ["/bin/sh", "-c", ". scripts/env.sh 2>/dev/null; command -v git; echo \"$PATH\""],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        git, new_path = p.stdout.splitlines()
+        return git, new_path
+
+    @unittest.skipUnless(sys.platform == "darwin", "the shim is macOS only")
+    def test_shim_is_replaced_by_the_git_it_would_start(self):
+        base = "/usr/bin:/bin"
+        git, path = self.git_after_env(base)
+        self.assertNotEqual(git, "/usr/bin/git")
+        self.assertTrue(path.endswith(":" + base), path)
+        version = lambda g: subprocess.run([g, "--version"], capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(version(git), version("/usr/bin/git"))
+        # Only git programs come first, so no compiler or python is hidden.
+        added = Path(path.split(":")[0])
+        others = [f.name for f in added.iterdir() if f.name.split("-")[0] != "git" and f.name not in ("mergetools", "scalar")]
+        self.assertEqual([n for n in others if (Path("/usr/bin") / n).exists()], [])
+        self.assertEqual(self.git_after_env(base, LOOM_GIT_SHIM="1"), ("/usr/bin/git", base))
+
+    def test_another_git_on_path_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "git"
+            fake.write_text('#!/bin/sh\nexec /usr/bin/git "$@"\n')
+            fake.chmod(0o755)
+            base = f"{d}:/usr/bin:/bin"
+            self.assertEqual(self.git_after_env(base), (str(fake), base))
 
 
 class WorkerEnvIsolationTests(unittest.TestCase):
@@ -961,6 +1018,11 @@ class CheckBoundariesTests(unittest.TestCase):
         }
         files.update(extra)
         return self._make_tree(files)
+
+    def test_the_quick_word_filter_covers_every_test_import_rule(self):
+        # The filter skips a file with none of these words, so each rule must need one of them.
+        for rx, _ in check_boundaries.PROD_TEST_IMPORT_RES:
+            self.assertTrue(any(rf"\b{w}\b" in rx.pattern or rf"::{w}\b" in rx.pattern for w in check_boundaries.PROD_TEST_IMPORT_WORDS), rx.pattern)
 
     def test_prod_code_may_not_name_test_only_modules_but_test_code_may(self):
         # Known good: test code and the harness crate itself may name them.
@@ -1833,6 +1895,40 @@ class IngestRuneTests(unittest.TestCase):
     ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
+    def test_a_branch_resolves_to_its_newest_fetched_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            up, cache = Path(td) / "up", Path(td) / "cache.git"
+
+            def commit(branch):
+                subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=up, env=self.ENV, check=True)
+                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "next"], cwd=up, env=self.ENV, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=up, env=self.ENV, text=True).strip()
+
+            up.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "dev"], cwd=up, env=self.ENV, check=True)
+            first = commit("dev")
+            commit("topic")
+            with mock.patch.object(ingest_rune, "find_cargo_rune_dbs", return_value=[]):
+                ingest_rune.ensure_rune_repo(str(up), cache, self.ENV, False, ["dev"])
+                topic = commit("topic")
+                subprocess.run(["git", "checkout", "-q", "dev"], cwd=up, env=self.ENV, check=True)
+                dev = commit("dev")
+                repo = ingest_rune.ensure_rune_repo(str(up), cache, self.ENV, False, ["dev", "topic", first])
+            self.assertEqual([ingest_rune.git_rev_parse(repo, r) for r in ("dev", "topic", first)], [dev, topic, first])
+
+    def test_verify_renders_scenes_with_functions_that_verify_has(self):
+        done = subprocess.CompletedProcess([], 0, "ok", "")
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(ingest_rune.subprocess, "run", return_value=done), \
+                mock.patch.object(ingest_rune, "load_env", return_value={}), \
+                mock.patch.object(ingest_rune, "resolve_paths", return_value=(None, Path(td), None)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            args = argparse.Namespace(out=td, only=r"^M0\.snap$", skip_tests=True, app_only=True, release=False, skip_scenes=False)
+            ingest_rune.cmd_verify(args)
+            rows = {r["id"]: r for r in json.loads((Path(td) / "verify-rune.json").read_text())["results"]}
+        # Nothing was rendered here, so the scene fails for its missing files, not for a missing function.
+        self.assertEqual(rows["M0.snap"]["status"], "FAIL")
+        self.assertIn("missing PNG", rows["M0.snap"]["detail"])
+
     def test_parse_git_log_records_preserves_subjects_with_cr_and_tabs(self):
         raw = (
             "1111111111111111111111111111111111111111\x1f1111111\x1ffix(kit): handle\rcarriage\treturn\x1e\n"
@@ -1950,6 +2046,83 @@ class GateFastFailAndCacheTest(unittest.TestCase):
             sh_mock.assert_not_called()
         finally:
             agent_cli.OK = prev_ok
+
+    def test_a_milestone_gate_never_records_a_full_pass(self):
+        for milestone, recorded in (("m0", False), ("all", True)):
+            ns = argparse.Namespace(jobs=None, base=None, rebase=False, only=None, failed=False, scenes_only=False,
+                                    changed=False, milestone=milestone, timeout=60, no_cache=True, json=True)
+            emitted, prev_ok = [], agent_cli.OK
+            agent_cli.OK = True
+            try:
+                with mock.patch.object(agent_cli, "resolve_env", return_value=({}, {"ok": True})), \
+                     mock.patch.object(agent_cli, "run_static_checks", return_value=[]), \
+                     mock.patch.object(agent_cli, "_load_verify_module"), \
+                     mock.patch.object(agent_cli, "ensure_gate_slot"), \
+                     mock.patch.object(agent_cli, "_tla_trigger_files", return_value=[]), \
+                     mock.patch.object(agent_cli, "_gate_tla_candidates", return_value=[]), \
+                     mock.patch.object(agent_cli, "_tree_dirty", return_value=False), \
+                     mock.patch.object(agent_cli, "_shared_pass_path", return_value=Path("tree.json")), \
+                     mock.patch.object(agent_cli, "sh", return_value=(0, "PASS M0.build ok", "")), \
+                     mock.patch.object(agent_cli, "_record_pass", return_value=None) as own, \
+                     mock.patch.object(agent_cli, "_record_shared_pass") as shared, \
+                     mock.patch.object(agent_cli, "emit", side_effect=lambda a, data: emitted.append(data)):
+                    agent_cli._cmd_gate(ns)
+            finally:
+                agent_cli.OK = prev_ok
+            self.assertIs(emitted[0]["ok"], True, emitted)
+            self.assertEqual(own.called, recorded, milestone)
+            self.assertEqual(shared.call_args.args[1], Path("tree.json") if recorded else None, milestone)
+
+    def test_full_pass_is_shared_between_checkouts_of_the_same_tree(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(cwd, *args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                               cwd=cwd, check=True, capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+            one, two, locks = Path(td, "one"), Path(td, "two"), Path(td, "locks")
+            one.mkdir()
+            locks.mkdir()
+            git(one, "init", "-q")
+            (one / "a.txt").write_text("a\n")
+            git(one, "add", "-A")
+            git(one, "commit", "-qm", "a")
+            git(td, "clone", "-q", str(one), str(two))
+            # The same files under another commit id, as after a squash merge.
+            git(two, "commit", "-q", "--amend", "-m", "squashed")
+            rustc = ["rustc 1.0"]
+            real_sh = agent_cli.sh
+
+            def fake_sh(args, cwd=None, **kw):
+                if args[0] == "rustc":
+                    return 0, rustc[0], ""
+                return real_sh(args, cwd=cwd or agent_cli.ROOT, **kw)
+
+            def hit(root):
+                with mock.patch.object(agent_cli, "ROOT", root):
+                    return agent_cli._shared_pass_hit({})
+
+            with mock.patch.object(agent_cli, "gate_lock_dir", return_value=locks), \
+                 mock.patch.object(agent_cli, "sh", side_effect=fake_sh), \
+                 mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LOOM_GATE_NO_CACHE", None)
+                self.assertIsNone(hit(two))
+                with mock.patch.object(agent_cli, "ROOT", one):
+                    started = agent_cli._shared_pass_path({})
+                    agent_cli._record_shared_pass({}, None)
+                    agent_cli._record_shared_pass({}, locks / "another-tree.json")
+                    self.assertIsNone(hit(two), "a tree that moved during the gate must not record")
+                    agent_cli._record_shared_pass({}, started)
+                self.assertEqual(hit(two)["checkout"], "one")
+                rustc[0] = "rustc 2.0"
+                self.assertIsNone(hit(two), "another compiler must run the gate again")
+                rustc[0] = "rustc 1.0"
+                with mock.patch.dict(os.environ, {"LOOM_GATE_NO_CACHE": "1"}):
+                    self.assertIsNone(hit(two))
+                (two / "a.txt").write_text("changed\n")
+                self.assertIsNone(hit(two), "an uncommitted change must run the gate")
+                with mock.patch.object(agent_cli, "ROOT", two):
+                    agent_cli._record_shared_pass({}, agent_cli._shared_pass_path({}))
+                git(two, "commit", "-qam", "b")
+                self.assertIsNone(hit(two), "a dirty checkout must not record a pass")
 
     def test_gate_cache_misses_when_base_moved(self):
         import tempfile
@@ -2106,6 +2279,22 @@ class GenPrototypeTokensTests(unittest.TestCase):
         self.assertIn("--loom-accent: #849eff;", css_text)
         drifted = design_text.replace('page-light: "#f7f5f0"', 'page-light: "#ffffff"', 1)
         self.assertNotEqual(css_text, gen.render_css(drifted))
+
+
+class ReleaseNotesDigestTests(unittest.TestCase):
+    def test_every_placeholder_and_stale_digest_is_replaced(self):
+        script = (ROOT / "scripts/release.sh").read_text()
+        code = script.split("SHA256=\"$sha256\" DRY_RUN=\"$dry_run\" python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        new, dmg = "a" * 64, "Loom-1.2.3.dmg"
+        for old in ["<paste-64-char-sha256>", "SHA256_PLACEHOLDER", "b" * 64]:
+            for line in ["{0}  {1}", "- `{0}  {1}`", "{1} {0}", "`{1}  {0}`."]:
+                with tempfile.TemporaryDirectory() as td:
+                    notes = Path(td) / "notes.md"
+                    notes.write_text("Notes\n" + line.format(old, dmg) + "\n")
+                    env = dict(os.environ, NOTES_FILE=str(notes), DMG_NAME=dmg, SHA256=new, DRY_RUN="0")
+                    p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertEqual(notes.read_text(), "Notes\n" + line.format(new, dmg) + "\n")
 
 
 class ReleaseChecksTests(unittest.TestCase):
@@ -2389,16 +2578,136 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertIn(needle, releasing_doc)
 
 
+class SummaryShardTests(unittest.TestCase):
+    """`--summary` runs the tests in several processes. No test may be lost or hidden by that."""
+
+    def test_every_test_lands_in_one_shard_and_class_setup_stays_whole(self):
+        tests = list(_all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+        shards = _shard_tests(tests, 4)
+        self.assertEqual(sorted(t.id() for s in shards for t in s), sorted(t.id() for t in tests))
+        self.assertTrue(all(shards))
+
+        class Shared(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                pass
+
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+        homes = [s for s in _shard_tests([Shared("test_a"), Shared("test_b")], 4) if s]
+        self.assertEqual([len(s) for s in homes], [2])
+
+    def test_a_failed_crashed_or_short_shard_fails_the_summary(self):
+        def shard(ran=2, failures=(), errors=(), ok=True, log=""):
+            return 0, "noise\n" + json.dumps({"ran": ran, "failures": list(failures), "errors": list(errors), "ok": ok, "log": log}), ""
+
+        self.assertEqual(_merge_shards([shard(), shard()], 4), (0, "script_tests: ok (4 test(s) passed)", ""))
+        for outputs, why in (
+            ([shard(), shard(failures=["test_x"], ok=False, log="trace")], "test_x"),
+            ([shard(), (1, "Traceback", "boom")], "shard 1 crashed"),
+            ([shard(), (-9, "", "")], "shard 1 crashed"),
+            ([shard(), shard(ran=1)], "3 of 4 tests ran"),
+            ([shard(), shard(ok=False)], "shard 1 did not succeed"),
+        ):
+            code, line, _ = _merge_shards(outputs, 4)
+            self.assertEqual(code, 1, why)
+            self.assertIn(why, line)
+
+
+# `--summary` splits the tests over this many processes. Many tests wait on locks or on git, so
+# they gain from it. Separate processes keep `mock.patch` and `os.environ` edits apart.
+SUMMARY_SHARDS = 6
+
+
+def _all_tests(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from _all_tests(t)
+        else:
+            yield t
+
+
+def _shard_tests(tests, shards):
+    """Deal tests out in turn. A class with its own `setUpClass` stays whole, so it is set up once."""
+    out = [[] for _ in range(shards)]
+    turn = 0
+    home = {}
+    for t in tests:
+        cls = type(t)
+        if cls.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__:
+            if cls not in home:
+                home[cls] = turn % shards
+                turn += 1
+            out[home[cls]].append(t)
+        else:
+            out[turn % shards].append(t)
+            turn += 1
+    return out
+
+
+def _run_shard(index, shards):
+    """Child process: run one shard and print its result as one JSON line."""
+    tests = _shard_tests(_all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])), shards)[index]
+    buf = io.StringIO()
+    res = unittest.TextTestRunner(stream=buf, verbosity=0).run(unittest.TestSuite(tests))
+    print("\n" + json.dumps({
+        "ran": res.testsRun,
+        "failures": [str(t).split(" ")[0] for t, _ in res.failures],
+        "errors": [str(t).split(" ")[0] for t, _ in res.errors],
+        "ok": res.wasSuccessful(),
+        "log": buf.getvalue(),
+    }))
+
+
+def _merge_shards(outputs, expected):
+    """Join `(exit code, stdout, stderr)` of each shard into `(exit code, summary line, log)`.
+    A shard that crashed, or a test that did not run, is a failure."""
+    ran, failures, errors, logs = 0, [], [], []
+    for i, (code, out, err) in enumerate(outputs):
+        try:
+            r = json.loads(out.splitlines()[-1])
+            count = r["ran"]
+        except (IndexError, KeyError, TypeError, ValueError):
+            errors.append(f"shard {i} crashed (exit {code})")
+            logs.append(out + err)
+            continue
+        ran += count
+        failures += r["failures"]
+        errors += r["errors"]
+        if not r["ok"]:
+            logs.append(r["log"])
+            if not (r["failures"] or r["errors"]):
+                errors.append(f"shard {i} did not succeed")
+    if ran != expected and not errors:
+        errors.append(f"{ran} of {expected} tests ran")
+    if not failures and not errors:
+        return 0, f"script_tests: ok ({ran} test(s) passed)", ""
+    line = f"script_tests: failed ({len(failures)} failure(s), {len(errors)} error(s) of {ran}): {', '.join(failures + errors)}"
+    return 1, line, "\n".join(logs)
+
+
+def _summary(shards=SUMMARY_SHARDS):
+    """Run every test, split over processes."""
+    expected = sum(1 for _ in _all_tests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    procs = [
+        subprocess.Popen([sys.executable, __file__, "--shard", str(i), str(shards)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for i in range(shards)
+    ]
+    outputs = [(p.returncode, out, err) for p, (out, err) in [(p, p.communicate()) for p in procs]]
+    code, line, log = _merge_shards(outputs, expected)
+    print(line)
+    sys.stderr.write(log)
+    return code
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--shard"]:
+        _run_shard(int(sys.argv[2]), int(sys.argv[3]))
+        sys.exit(0)
     if "--summary" in sys.argv[1:]:
-        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-        buf = __import__("io").StringIO()
-        res = unittest.TextTestRunner(stream=buf, verbosity=0).run(suite)
-        if res.wasSuccessful():
-            print(f"script_tests: ok ({res.testsRun} test(s) passed)")
-            sys.exit(0)
-        names = ", ".join(str(t).split(" ")[0] for t, _ in res.failures + res.errors)
-        print(f"script_tests: failed ({len(res.failures)} failure(s), {len(res.errors)} error(s) of {res.testsRun}): {names}")
-        sys.stderr.write(buf.getvalue())
-        sys.exit(1)
+        sys.exit(_summary())
     unittest.main()

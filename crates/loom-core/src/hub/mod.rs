@@ -1042,7 +1042,7 @@ pub(crate) enum HubMsg {
     ProjectDeleted { slug: String, toasts: Vec<String> },
     /// The `teardown_cmd`s of a delete that removes worktrees finished: `failures` are
     /// (thread title, error excerpt); `dirty` are the threads whose worktrees held changes before.
-    TeardownChecked { slug: String, failures: Vec<(String, String)>, dirty: HashSet<String> },
+    TeardownChecked { slug: String, failures: Vec<(String, String)>, left: HashMap<String, String> },
     SessionClosed { pgid: i32 },
     SystemWillSleep(Option<Sender<()>>),
     SystemDidWake,
@@ -1648,7 +1648,7 @@ pub(crate) struct Hub {
     pub delete_handles: Vec<std::thread::JoinHandle<()>>,
     /// Per project whose delete a failed `teardown_cmd` holds: the threads whose worktrees were
     /// dirty before the teardowns ran (read by Delete Anyway).
-    pub teardown_dirty: HashMap<String, HashSet<String>>,
+    pub teardown_left: HashMap<String, HashMap<String, String>>,
     /// The seed notes the last build sweep reported, so a lasting one is logged once.
     pub build_notes: Vec<(String, String, String)>,
     /// How long a queued thread report waits for others before the coordinator gets it.
@@ -1734,7 +1734,7 @@ impl Hub {
             base_ahead_seq: HashMap::new(), land_queue_seq: HashMap::new(), rebase_fetching: HashSet::new(), pr_started_mono: HashMap::new(),
             rebased_threads: HashSet::new(), merges_in_flight: HashMap::new(),
             gh_found: None, gh_bin: opts.gh_bin, caffeinate_bin: opts.caffeinate_bin, builds_sweeping: false,
-            delete_handles: Vec::new(), teardown_dirty: HashMap::new(), build_notes: Vec::new(),
+            delete_handles: Vec::new(), teardown_left: HashMap::new(), build_notes: Vec::new(),
             report_debounce: opts.report_debounce, fetch_timeout: opts.fetch_timeout,
             mergeable_poll_delays: opts.mergeable_poll_delays, git_identity_cache: HashMap::new(),
             review_seq: 0, review_inflight: HashMap::new(), review_worker: None, search_seq: 0, search_worker: None,
@@ -2004,7 +2004,7 @@ impl Hub {
             HubMsg::DiffLineEdited { slug, tid, path, line, result } => self.on_diff_line_edited(&slug, &tid, path, line, result),
             HubMsg::CheckpointReady => self.drain_completed_checkpoints(),
             HubMsg::ProjectDeleted { slug, toasts } => self.on_project_deleted(&slug, toasts),
-            HubMsg::TeardownChecked { slug, failures, dirty } => self.on_teardown_checked(&slug, failures, dirty),
+            HubMsg::TeardownChecked { slug, failures, left } => self.on_teardown_checked(&slug, failures, left),
             HubMsg::SessionClosed { pgid } => self.unregister_child(pgid),
             HubMsg::SystemWillSleep(ack) => self.on_system_will_sleep(ack),
             HubMsg::SystemDidWake => self.on_system_did_wake(),

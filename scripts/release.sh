@@ -377,8 +377,9 @@ dry_run = os.environ["DRY_RUN"] == "1"
 text = notes_path.read_text(encoding="utf-8")
 esc_dmg = re.escape(dmg_name)
 
-pat_before = re.compile(r"\b([0-9a-fA-F]{64}|<paste-64-char-sha256>|SHA256_PLACEHOLDER)([ \t]+" + esc_dmg + r")\b")
-pat_after = re.compile(r"\b(" + esc_dmg + r"[ \t]+)([0-9a-fA-F]{64}|<paste-64-char-sha256>|SHA256_PLACEHOLDER)\b")
+# The placeholder starts and ends with `<` and `>`, which have no word boundary (`\b`) beside a space.
+pat_before = re.compile(r"(?<![\w<])([0-9a-fA-F]{64}|<paste-64-char-sha256>|SHA256_PLACEHOLDER)([ \t]+" + esc_dmg + r")\b")
+pat_after = re.compile(r"\b(" + esc_dmg + r"[ \t]+)([0-9a-fA-F]{64}|<paste-64-char-sha256>|SHA256_PLACEHOLDER)(?![\w>])")
 
 stale = []
 def repl_before(m):
