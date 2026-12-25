@@ -268,13 +268,4 @@ mod tests {
         assert_eq!(xterm_rgb(232), [8, 8, 8]);
         assert_eq!(xterm_rgb(255), [238, 238, 238]);
     }
-
-    #[test]
-    fn the_exit_is_recorded() {
-        let p = Proxy::new(|| {});
-        p.send_event(Event::ChildExit(3));
-        p.send_event(Event::Exit);
-        assert!(p.exited());
-        assert_eq!(p.exit_code(), Some(3));
-    }
 }

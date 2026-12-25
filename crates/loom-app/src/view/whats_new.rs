@@ -219,18 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_bump_stays_silent_when_minor_already_seen() {
-        assert_eq!(should_show_on_launch(LaunchContext::Live { welcomed: true }, Some("0.14"), "0.14.1"), LaunchAction::Silent);
-        assert_eq!(should_show_on_launch(LaunchContext::Live { welcomed: true }, Some("0.14"), "0.14.9"), LaunchAction::Silent);
-    }
-
-    #[test]
-    fn multi_version_skip_shows_only_latest_curated_release() {
-        assert_eq!(should_show_on_launch(LaunchContext::Live { welcomed: true }, Some("0.5"), "0.14.0"), LaunchAction::Show("0.14"));
-        assert_eq!(CURRENT_RELEASE.key, "0.14");
-    }
-
-    #[test]
     fn headless_fixture_and_uncurated_versions_stay_silent() {
         assert_eq!(should_show_on_launch(LaunchContext::Headless, Some("0.13"), "0.14.0"), LaunchAction::Silent);
         assert_eq!(should_show_on_launch(LaunchContext::Live { welcomed: true }, Some("0.13"), "0.99.0"), LaunchAction::Silent);

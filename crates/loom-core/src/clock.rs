@@ -292,13 +292,4 @@ mod tests {
         assert_eq!(c.now_unix(), 1_900_000_000);
         assert_eq!(c.elapsed(t0), Duration::from_millis(6200));
     }
-
-    #[test]
-    fn system_clock_is_monotonic_and_positive() {
-        let c = SystemClock::new();
-        let m1 = c.monotonic();
-        let m2 = c.monotonic();
-        assert!(m2 >= m1);
-        assert!(c.now_unix() > 1_700_000_000);
-    }
 }

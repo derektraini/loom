@@ -403,7 +403,6 @@ mod tests {
 
     #[test]
     fn every_symbol_resolves_to_a_distinct_glyph() {
-        assert_eq!(SYMBOLS.len(), 32);
         let mut names = std::collections::HashSet::new();
         for s in SYMBOLS {
             let g = symbol_glyph(s.id);

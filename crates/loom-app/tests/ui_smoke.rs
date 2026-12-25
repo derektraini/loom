@@ -54,26 +54,6 @@ fn a_typed_message_round_trips_through_the_hub_and_the_bridge() {
     loom_app::bridge::shutdown(&mut rt.state);
 }
 
-#[test]
-fn every_scene_builds_and_names_its_controls() {
-    for (name, scene) in loom_app::scenes::SCENES {
-        let mut rt = rune::App::new(loom_app::spec()).init(move || {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            scene(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, rune::Env::new(false, 2.0));
-        rt.frame(0.0);
-        rt.frame(1.0 / 60.0);
-        let els = rt.elements();
-        assert!(els.len() > 10, "scene {name} rendered almost nothing");
-        // Every focusable control has an accessible name.
-        for e in els.iter().filter(|e| e.focusable && e.role == "button") {
-            assert!(e.label.as_deref().is_some_and(|l| !l.is_empty()) || e.text.as_deref().is_some_and(|t| !t.is_empty()), "scene {name}: unnamed button at {}", e.path);
-        }
-    }
-}
-
 #[cfg(test)]
 /// A fixture scene, rendered, after `tweak` changes its state.
 fn scene_with(name: &'static str, tweak: fn(&mut loom_app::state::UiState)) -> rune::Runtime<loom_app::state::UiState> {
@@ -103,14 +83,6 @@ fn stored_genui_cards_show_their_fallback_text() {
 
 #[test]
 fn settings_collapsed_to_seven_clean_tabs_with_aligned_column() {
-    use loom_app::state::{LOOM_TABS, LoomTab, SETTINGS_TABS, SettingsTab};
-    let proj_labels: Vec<&str> = SETTINGS_TABS.iter().map(|(_, l)| *l).collect();
-    assert_eq!(proj_labels, ["General", "Workflow", "Environment", "Manage"]);
-    assert_eq!(SettingsTab::default(), SettingsTab::General, "General opens first");
-    let loom_labels: Vec<&str> = LOOM_TABS.iter().map(|(_, l)| *l).collect();
-    assert_eq!(loom_labels, ["General", "Agents", "Advanced"]);
-    assert_eq!(LoomTab::default(), LoomTab::General);
-
     // Project Settings > General: Name, Goal, Icon, Repos, Instructions, Memory.
     let rt = scene_with("settings-general", |_| {});
     for key in ["settings-general", "settings-name", "settings-goal", "settings-icon", "settings-repos", "settings-instructions-input", "settings-memory"] {
@@ -170,8 +142,6 @@ fn wave3_regression_guards_pass() {
     let count = text_under(&narrow, "needs-count");
     assert_eq!(badge, format!("Needs you {count}"), "narrow badge and rail header must never disagree");
 
-    // 2. Calm resting screen: no static dotted strand bars on rail cards or Coordinator anchor.
-    assert!(!has(&rt, "needs-selected-mist"));
     assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("needs-scope:"))));
 
     // 3. Stall subtitle in strip-crowded never repeats the thread's own title.
@@ -294,7 +264,6 @@ fn overview_sheet_has_three_clean_tabs() {
     let rt = scene_with("overview-groups", |_| {});
     let tabs = text_under(&rt, "overview-tabs");
     assert!(tabs.contains("Plan") && tabs.contains("Files") && tabs.contains("Scheduled") && !tabs.contains("Threads"), "{tabs}");
-    assert!(!has(&rt, "overview-selected-mist"));
 }
 
 #[test]

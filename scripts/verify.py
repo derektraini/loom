@@ -623,7 +623,8 @@ def parse_libtest_output(out):
     cur_fail = None
     cur_lines = []
     for line in out.splitlines():
-        m = re.match(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", line)
+        # libtest prints `test name - should panic ... FAILED` for a `#[should_panic]` test.
+        m = re.match(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b", line)
         if m:
             name, st = m.group(1), m.group(2)
             if st == "ok":
@@ -772,7 +773,8 @@ def run_test_executable(artifact, filters, log):
     secs = time.time() - t0
     log.write_text(f"$ {' '.join(cmd)}\n[cwd {artifact['cwd']}]\n{out}\n[exit {code}, {secs:.1f}s]\n")
     passed, failed, ignored, failure_blocks, saw_summary = parse_libtest_output(out)
-    crashed = code != 0 and not saw_summary
+    # A failing exit that names no failed test is a failure that this parser could not read.
+    crashed = code != 0 and not (saw_summary and failed)
     return {
         "exe": artifact["exe"],
         "cmd": cmd,
@@ -876,7 +878,7 @@ def evaluate_test_check(spec, artifacts, exe_runs, log):
     if crashed_runs:
         r = crashed_runs[0]
         tail = [l for l in r["out"].splitlines() if "panicked" in l or "FAILED" in l or l.startswith("error")]
-        return "FAIL", (tail[0] if tail else f"test binary exited {r['code']} without summary")[:300], total_secs
+        return "FAIL", (tail[0] if tail else f"test binary exited {r['code']} without naming a failed test")[:300], total_secs
     if matched_fail:
         first_name, first_block = fail_details[0]
         tail = [l for l in first_block.splitlines() if "panicked" in l or "FAILED" in l or "assertion" in l or l.startswith("error")]

@@ -113,6 +113,7 @@ To run only the unit tests, or one integration suite:
 | `tests/hub_phase2.rs` | The activity stream, usage-limit park and resume, composer send modes, per-turn checkpoints, and diff comments. |
 | `tests/hub_phase3.rs` | Start fresh and the worker cap (project, Loom default, app-wide ceiling). |
 | `tests/hub_phase3b.rs` | The prompt library, safeguards and their landing guard, safeguards from comments, and coordinator safeguard receipts. |
+| `tests/agent_eval_env.rs` | `evals/agent-failures` uses the same worker brief and coordinator prompt that Loom sends. |
 | `tests/audit_pr_host.rs` | Open PR takes its host and repository from `origin`, not from the `gh` defaults. |
 | `tests/audit_signing.rs` | Loom merge commits never start an x509 or GPG commit-signing prompt. |
 | `tests/audit_skills.rs` | Quoted YAML descriptions in `SKILL.md` frontmatter. |

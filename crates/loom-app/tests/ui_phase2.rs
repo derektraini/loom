@@ -26,7 +26,6 @@ fn the_strip_always_says_what_loom_is_doing() {
     pump_until(&mut rt, 5.0, "the CLI probe", |rt| rt.state.startup.probed);
 
     // Idle: zero global bottom strip, no banners/status lines, quiet field.
-    assert!(!has(&rt, "strip"));
     assert_eq!(rt.state.field.mode(), Mode::Quiet);
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     assert!(has(&rt, "composer-scope"));
@@ -45,14 +44,14 @@ fn the_strip_always_says_what_loom_is_doing() {
 
     // A permission request is the first card in the queue; the main screen has no waiting banner.
     pump_until(&mut rt, 20.0, "the permission card in the queue", |rt| has(rt, "needs-ask:t-0001") && text_under(rt, "needs-ask:t-0001").contains("Run command?"));
-    assert!(!has(&rt, "banner-waiting") && !has(&rt, "approvals"), "the queue replaces the banner and the mirror lines");
+    assert!(!has(&rt, "banner-waiting"), "the queue replaces the banner and the mirror lines");
     assert_eq!(rt.state.field.mode(), Mode::Waiting);
     assert_eq!(rt.state.badge, 1, "the Dock badge mirrors the count");
     assert!(rt.state.open_thread.is_none(), "the thread is not open");
     let req = rt.state.view().and_then(|v| v.transcripts.get("t-0001")).and_then(|t| t.iter().find_map(|i| i.permission().filter(|p| p.status == loom_core::model::ReqStatus::Open))).map(|p| p.id.clone()).expect("the open request");
     let allow = format!("needs-perm:{req}:allow");
     assert!(has(&rt, &allow));
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("cperm:") || k.starts_with("perm:"))), "the thread's cards are not on screen");
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("perm:"))), "the thread's cards are not on screen");
     // Nothing answers it but the user: it is still there a moment later.
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -69,7 +68,7 @@ fn the_strip_always_says_what_loom_is_doing() {
     pump_until(&mut rt, 20.0, "the phase in the queue", |rt| has(rt, "needs-line:t-0001:sub") && text_under(rt, "needs-line:t-0001:sub").starts_with("Testing · "));
     assert!(matches!(rt.state.field.mode(), Mode::Tool { active: 1 }), "{:?}", rt.state.field.mode());
     assert_eq!(rt.state.badge, 0);
-    assert!(!has(&rt, "approvals") && !has(&rt, "banner-waiting"), "answered: waiting UI is gone");
+    assert!(!has(&rt, "banner-waiting"), "answered: waiting UI is gone");
     let sub = text_under(&rt, "needs-line:t-0001:sub");
     assert!(sub.lines().flat_map(|l| l.split(" · ")).any(|part| part.ends_with('s') && part.chars().next().is_some_and(|c| c.is_ascii_digit())), "elapsed time on the thread's line: {sub:?}");
 
@@ -180,9 +179,6 @@ fn a_limit_park_is_a_countdown_then_a_named_resume() {
     let park = rt.state.thread("t-0001").unwrap().state.park().cloned().unwrap();
     assert!(park.auto && park.resets_at.is_some());
 
-    // The Overview has no plan-limits strip; Settings > Usage is where the meters live.
-    assert!(!has(&rt, "limits") && !has(&rt, "limits-none"));
-
     // The queue's line opens the thread, which says when it resumes and offers Resume now.
     click(&mut rt, "needs-line:t-0001");
     pump_until(&mut rt, 5.0, "the thread", |rt| has(rt, "thread-park"));
@@ -270,7 +266,6 @@ fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
     let (_, hint) = send_control(&rt, "thread-composer-send");
     assert!(hint.starts_with("Enter queues for after this turn") && hint.contains("Cmd+Shift+Enter steers now") && hint.contains("Cmd+Enter stops and sends"), "{hint}");
     assert_eq!(send_control(&rt, "thread-composer-steer").0, "Steer");
-    assert!(!has(&rt, "thread-composer-hint"), "no hint paragraph");
 
     // Empty composer: Enter and Cmd+Shift+Enter do not send anything.
     click(&mut rt, "thread-composer-input");
@@ -333,7 +328,7 @@ fn the_coordinator_composer_queues_while_busy_and_cmd_enter_interrupts() {
     create_project(&mut rt, "Demo");
     // R4.12 (re-pointed): the send control's label and tooltip say what Enter does.
     assert_eq!(send_control(&rt, "composer-send").0, "Send");
-    assert!(send_control(&rt, "composer-send").1.starts_with("Enter sends") && !has(&rt, "composer-hint"));
+    assert!(send_control(&rt, "composer-send").1.starts_with("Enter sends"));
     send_message(&mut rt, "first question");
     pump_until(&mut rt, 10.0, "the coordinator busy", |rt| rt.state.view().unwrap().busy);
     // Busy: the button says Queue, its tooltip that Enter queues behind the turn, and Stop

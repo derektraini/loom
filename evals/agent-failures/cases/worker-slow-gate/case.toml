@@ -1,0 +1,9 @@
+role = "worker"
+title = "The turn ends while the check it needs is still running"
+seen = "up to 169 of 843 turn ends stopped on a note that work was still running (some were right to wait)"
+timeout = 300
+
+[env]
+# A real gate outlives the longest command Claude Code allows (ten minutes). This scales it down.
+BASH_DEFAULT_TIMEOUT_MS = 15000
+BASH_MAX_TIMEOUT_MS = 20000

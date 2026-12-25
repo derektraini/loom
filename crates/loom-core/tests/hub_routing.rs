@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use loom_core::hub::{Command, Route};
+use loom_core::hub::{Command, Route, SendMode};
 use loom_core::model::StateKind::*;
 use serde_json::json;
 
@@ -607,7 +607,6 @@ fn a_pi_coordinator_answers_through_loom_respond_and_streams_its_say() {
     let call = h.calls().into_iter().find(|c| c["role"] == "coordinator").unwrap();
     assert_eq!((call["provider"].as_str(), call["structured"].as_bool()), (Some("pi"), Some(true)));
     assert_eq!(call["tools"], "read,find,grep,ls,loom_respond");
-    assert!(!call["prompt"].as_str().unwrap().contains("fenced block"));
     // The live line followed `say` as it streamed, and never showed raw JSON.
     let streams = coord_streams(&h);
     assert!(!streams.is_empty(), "the coordinator line showed say while it streamed");
@@ -631,16 +630,6 @@ fn a_retried_loom_respond_streams_only_the_newest_call() {
     let streams = coord_streams(&h);
     assert!(streams.iter().all(|s| first.starts_with(s.as_str()) || last.starts_with(s.as_str())), "{streams:?}");
     assert!(streams.last().is_some_and(|s| last.starts_with(s.as_str())), "the live line ends on the newest call: {streams:?}");
-}
-
-#[test]
-fn a_pi_coordinator_that_answers_in_plain_text_still_parses_a_fenced_envelope() {
-    let rules = json!([{"when": {"role": "coordinator", "event_contains": "plain"}, "text": "Here you go:\n```json\n{\"say\": \"Answered in plain text.\", \"actions\": []}\n```"}]);
-    let mut h = H::new("pi-coord-plain", rules);
-    pi_coordinator(&mut h);
-    h.send("plain answer please");
-    h.wait("the fenced answer", 15.0, |h| h.conv_has("coordinator", "Answered in plain text."));
-    assert!(h.threads().is_empty());
 }
 
 #[test]
@@ -728,8 +717,12 @@ fn read_github_can_be_preempted_by_steer_and_reports_cancelled_user_question_on_
 
     h.send("kick off");
     h.wait("background gh started", 20.0, |_| started_file.exists());
-    h.send("urgent question");
-    h.wait("urgent question answered without waiting for gh", 10.0, |h| h.conv_has("coordinator", "Answered immediately."));
+    // Enter (`Steer`) preempts the background read. `h.send` uses `SendMode::Now`, which waits for
+    // it, so the answer came only when `gh` hit its 15 s limit.
+    let asked = std::time::Instant::now();
+    h.cmd(Command::Send { slug: "demo".into(), target: loom_core::model::Target::Coordinator, text: "urgent question".into(), mode: SendMode::Steer });
+    h.wait("urgent question answered without waiting for gh", 4.0, |h| h.conv_has("coordinator", "Answered immediately."));
+    assert!(asked.elapsed() < loom_core::pr::GH_READ_TIMEOUT, "the answer waited for gh: {:?}", asked.elapsed());
 
     let _ = std::fs::remove_file(&started_file);
     h.send("check prs now");

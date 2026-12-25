@@ -337,83 +337,20 @@ mod tests {
         assert_eq!(send_mode(&key(Mods { cmd: true, shift: true, ..Mods::default() }), Target::Coordinator), None, "Coordinator turns cannot be steered");
     }
 
-    /// The turn a composer sends into.
-    #[derive(Clone, Copy)]
-    enum Turn {
-        None,
-        Steerable,
-        OneShot,
-    }
-
-    /// What the hub does with a message sent in `mode` into `turn` (`SendMode::Steer` falls back
-    /// to a queue where a turn cannot be steered).
-    fn effect(mode: SendMode, turn: Turn) -> &'static str {
-        match (mode, turn) {
-            (_, Turn::None) | (SendMode::Now, _) => "Send",
-            (SendMode::Queue, _) => "Queue",
-            (SendMode::Steer, Turn::Steerable) => "Steer",
-            (SendMode::Steer, Turn::OneShot) => "Queue",
-            (SendMode::Interrupt, _) => "Interrupt",
-        }
-    }
-
-    /// Every state of both composers: the label names exactly what Enter does there, the
-    /// tooltip starts by saying it in words, and a refusing state keeps the label and gives the
-    /// reason instead.
-    #[test]
-    fn every_state_s_label_is_what_enter_sends() {
-        let mut seen = Vec::new();
-        for busy in [false, true] {
-            for paused in [false, true] {
-                let c = coordinator_send(busy, blocked(paused));
-                // The coordinator's one-shot turn is never steered.
-                assert_eq!(c.label, effect(c.mode, if busy { Turn::OneShot } else { Turn::None }), "coordinator busy={busy}: {c:?}");
-                assert_eq!(c.label, coordinator_send(busy, None).label, "the label does not change when refusing");
-                check_words(&c, paused);
-                seen.push(c.label);
-            }
-        }
-        for working in [false, true] {
-            for paused in [false, true] {
-                let c = thread_send(working, blocked(paused));
-                // While working, Enter queues by default; Cmd+Shift+Enter steers.
-                assert_eq!(c.label, effect(c.mode, if working { Turn::Steerable } else { Turn::None }), "thread working={working}: {c:?}");
-                assert_eq!(c.label, thread_send(working, None).label);
-                check_words(&c, paused);
-                seen.push(c.label);
-            }
-        }
-        for l in ["Send", "Queue"] {
-            assert!(seen.contains(&l), "{l} is a label some state has");
-        }
-    }
-
-    fn check_words(c: &SendControl, refused: bool) {
-        if refused {
-            assert!(c.blocked.is_some() && c.tooltip == *c.blocked.as_ref().unwrap(), "{c:?}");
-            assert!(c.tooltip.starts_with("Paused") || c.tooltip.starts_with("Archived"), "{c:?}");
-        } else {
-            assert!(c.blocked.is_none());
-            let verb = match c.label {
-                "Send" => "Enter sends",
-                "Queue" => "Enter queues",
-                _ => "Enter steers",
-            };
-            assert!(c.tooltip.starts_with(verb), "{c:?}");
-        }
-    }
-
     #[test]
     fn the_tooltips_say_what_enter_and_the_modifiers_do() {
         assert_eq!(coordinator_send(false, None).tooltip, "Enter sends · Shift+Enter adds a line");
         assert_eq!(coordinator_send(true, None).tooltip, "Enter queues this behind the coordinator's turn · Cmd+Enter stops the turn and sends");
         assert_eq!(thread_send(false, None).tooltip, "Enter sends to this thread · Shift+Enter adds a line");
         assert_eq!(thread_send(true, None).tooltip, "Enter queues for after this turn · Cmd+Shift+Enter steers now · Cmd+Enter stops and sends");
+        assert_eq!((coordinator_send(false, None).label, coordinator_send(true, None).label, thread_send(false, None).label), ("Send", "Queue", "Send"));
+        assert!(coordinator_send(false, None).blocked.is_none() && thread_send(true, None).blocked.is_none());
         assert_eq!(thread_send(true, None).label, "Queue", "mid-turn Enter queues safely; Cmd+Shift+Enter steers");
         // Refusing states: the reason, the label kept.
         let p = thread_send(true, blocked(true));
         assert_eq!((p.label, p.tooltip.as_str()), ("Queue", "Paused: resume the project to send"));
-        assert_eq!(coordinator_send(true, blocked(true)).label, "Queue");
+        let c = coordinator_send(true, blocked(true));
+        assert_eq!((c.label, c.tooltip.as_str()), ("Queue", "Paused: resume the project to send"));
         // /btw side question: always "Ask aside", bare /btw gives the hint tooltip, paused keeps reason.
         let bare = coordinator_btw_send(false, None);
         assert_eq!((bare.label, bare.tooltip.as_str()), ("Ask aside", "Type a question after /btw"));

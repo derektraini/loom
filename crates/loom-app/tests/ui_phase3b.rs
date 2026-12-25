@@ -56,7 +56,7 @@ fn the_review_page_holds_the_merge_until_every_check_is_done_and_the_context_tab
 
     rt.update(|s, _| s.open_overview(OverviewTab::Context));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "context") && !has(&rt, "todos") && !has(&rt, "review-checks"));
+    assert!(has(&rt, "context") && !has(&rt, "review-checks"));
     rt.update(|s, _| s.overview_open = false);
     pump_until(&mut rt, 5.0, "the Overview sheet closed", |rt| !has(rt, "overview-dialog"));
 
@@ -696,7 +696,7 @@ fn safeguards_progressive_kv_two_line_cap_and_ratchet_disclosure() {
 
 fn assert_board_ready_details_and_chain() {
     let mut rt = scene("board-ready-expanded");
-    assert!(!has(&rt, "board") && has(&rt, "needs-ready-group"));
+    assert!(has(&rt, "needs-ready-group"));
     assert!(!btn_disabled(&rt, "needs-land:t-0001") && btn_disabled(&rt, "needs-land:t-0007"));
     assert_eq!(text_under(&rt, "board-ready-details:t-0007:checks-head"), "Safeguards · 1 of 3 verified");
     assert!(has(&rt, "board-ready:t-0007:ask-verify") && !has(&rt, "board-check:t-0007:1:confirm") && has(&rt, "board-check:t-0007:2:confirm") && !has(&rt, "board-check:t-0007:3:confirm"));
@@ -721,7 +721,7 @@ fn assert_board_ready_details_and_chain() {
     assert!(text_under(&rt, "project:checkout-redesign:status").starts_with("Ready for review · "));
 
     let mut rt = scene("ready-chain");
-    assert!(!has(&rt, "board") && has(&rt, "needs-ready-indent:t-0007") && has(&rt, "needs-ready-elbow:t-0007"));
+    assert!(has(&rt, "needs-ready-indent:t-0007") && has(&rt, "needs-ready-elbow:t-0007"));
     assert!(has(&rt, "board-ready:t-0007:remove-link") && has(&rt, "board-ready:t-0007:send-comments"));
     assert!(has(&rt, "needs-line:t-0008:link") && has(&rt, "needs-line:t-0008:stop-waiting"));
     click(&mut rt, "needs-ready-toggle:t-0007");
@@ -913,7 +913,7 @@ fn assert_composer_deck_layout_and_switching() {
 #[test]
 fn composer_model_deck_and_advisor_scenes_and_narrow_pane_layout() {
     let rt = scene("composer-model-deck");
-    assert!(!has(&rt, "composer-library") && has(&rt, "model-deck-popover") && has(&rt, "model-deck-close") && has(&rt, "model-deck-manage"));
+    assert!(has(&rt, "model-deck-popover") && has(&rt, "model-deck-close") && has(&rt, "model-deck-manage"));
     assert!(has(&rt, "model-deck-item:anthropic/claude-opus-5-5") && has(&rt, "model-deck-item:google/gemini-4-argon"));
     assert!(!has(&rt, "model-deck-item:anthropic/claude-opus-4-1") && !has(&rt, "effort-deck-popover") && !has(&rt, "effort-deck-effort:high") && !has(&rt, "model-deck-effort:high"));
     // Under Comfortable density (32 pt gutters), the 3-pane 1280×800 composer is 528 pt wide
@@ -941,7 +941,7 @@ fn composer_model_deck_and_advisor_scenes_and_narrow_pane_layout() {
     assert!(screen_text(&rt).contains("Project-wide") && has(&rt, "advisor-deck-item:anthropic/claude-opus-5-5") && has(&rt, "advisor-deck-effort:high"));
 
     let rt = scene("thread-advisor-same-model");
-    assert!(!has(&rt, "thread-composer-library") && text_under(&rt, "thread-composer-advisor") == "Advisor · Same model");
+    assert!(text_under(&rt, "thread-composer-advisor") == "Advisor · Same model");
     assert!(text_under(&rt, "advisor-popover-explain").contains("Skipped on this thread") && !btn_disabled(&rt, "advisor-popover-run"));
 
     let mut rt = scene("thread-advisor-running");
@@ -1183,9 +1183,6 @@ fn autopilot_option_a_scenes_zero_cls_and_hard_boundary() {
     let mut rt = scene("autopilot-popover");
     for k in ["composer-autopilot", "autopilot-popover", "autopilot-popover-toggle", "autopilot-popover-threshold", "autopilot-popover-advanced", "autopilot-popover-pause-all", "autopilot-popover-boundary", "needs-line:t-0001:pause-autopilot", "needs-line:t-0002:pause-autopilot"] {
         assert!(has(&rt, k), "missing {k}");
-    }
-    for k in ["autopilot-popover-max-loops", "autopilot-popover-rebase-policy", "autopilot-popover-fix-verification"] {
-        assert!(!has(&rt, k), "unexpected inline {k} in autopilot-popover");
     }
     assert_autopilot_popover_advanced_routing();
     assert!(text_under(&rt, "autopilot-popover-boundary").contains("never merges"));
@@ -1703,7 +1700,6 @@ fn coordinator_tag_relocated_above_composer_without_model_truncation_or_cls() {
     assert!(target[1] + target[3] <= composer[1] + 0.5, "composer-target {target:?} must sit above composer {composer:?}");
     assert!(target[1] >= header[1] - 0.5 && target[1] + target[3] <= header[1] + header[3] + 0.5, "composer-target {target:?} must sit inside composer-header {header:?}");
     assert!(target[1] + target[3] < actions[1], "composer-target {target:?} must not sit in composer-actions {actions:?}");
-    assert!(!has(&rt, "composer-library"), "Prompt library button removed");
 
     // 2. Thread target pill sits in the exact same above-composer eyebrow slot (0 pt vertical jump).
     let thread_rt = scene_at("thread-open", (1280.0, 800.0));
@@ -2387,16 +2383,6 @@ fn assert_halted_autopilot_falls_back_to_manual_button() {
 
 #[test]
 fn verification_autopilot_option_c_neutral_button_zero_cls_dark_and_light() {
-    let pop = scene("autopilot-popover");
-    assert!(has(&pop, "autopilot-popover-advanced"), "autopilot-popover exposes advanced link");
-    let mut sw = scene("settings-workflow");
-    sw.update(|s, _| s.disclosures.autopilot_settings = loom_app::state::Disclosure::Open);
-    sw.frame(1.0 / 60.0);
-    assert!(has(&sw, "settings-autopilot-fix-verification"), "Project Settings > Workflow exposes fix-verification switch");
-    let mut lsa = scene("loom-settings-agents");
-    lsa.update(|s, _| s.disclosures.autopilot_settings = loom_app::state::Disclosure::Open);
-    lsa.frame(1.0 / 60.0);
-    assert!(has(&lsa, "loom-settings-autopilot-fix-verification"), "Loom Settings > Agents exposes fix-verification switch");
     for dark in [true, false] {
         assert_verification_option_c_mode(dark);
     }

@@ -491,6 +491,10 @@ fn run_with_options(opts: UpdateOptions) -> Result<i32> {
         UpdateMode::StageTo(dest) => Some(dest.as_path()),
         UpdateMode::CheckOnly | UpdateMode::Install { .. } => None,
     };
+    if let Some(dest) = stage_to {
+        // Staging replaces what is there, so only another Loom bundle may be there.
+        inspect_installed_app(dest)?;
+    }
     let emit_stage = stage_to.is_some();
 
     // 2. Resolve target release metadata from github.com/derektraini/loom.

@@ -134,7 +134,7 @@ Brief: t-0069 (terminal pane).
 
 **Product**
 
-- Shell scope guard (Wave 1, track 3A): a word the guard cannot resolve statically (`rm -rf $UNSET/x`, `cat "$(echo /etc/passwd)"`, `> "$OUT"`) is still skipped, so it reads as inside. Failing closed on every dynamic word would prompt on routine commands, so only unreadable commands fail closed.
+- Shell scope guard (Wave 1, track 3A): a word the guard cannot resolve statically (`rm -rf $UNSET/x`, `cat "$(echo /etc/passwd)"`, `> "$OUT"`) is still skipped, so it reads as inside. Failing closed on every dynamic word would prompt on routine commands, so only unreadable commands fail closed. Text that another program runs is not checked either: `python -c`, a script file, or a shell fed by a pipe or here-document (`echo … | sh`).
 
 - Dot scope bars: moving bars paint from `scope::LiveClock` (`canvas_with_live`) at 30 fps without rebuilding the view. Still bars stay cached (`SEEN`). A GPU `El::shader` version would move dot painting off the CPU, but scenes and the visual review could not see it. The sidebar's active row and the Strip pill from the prototype (`.scratch/brand-review/dot-scope-loom.html`) are not built.
 
@@ -184,8 +184,9 @@ Brief: t-0069 (terminal pane).
 - `scripts/release.sh` automates releases without notarization (`--no-notarize`). It checks
   clean `main` and `gate`, builds the signed DMG, checks SHA-256, tags `vX.Y.Z`, and publishes the
   GitHub Release. Pass `--dry-run` to preview ([docs/releasing.md](docs/releasing.md)).
-- Plain `cargo test --workspace` also runs on Linux, where the macOS-only keep-awake and
-  process-signal tests fail.
+- `main` does not compile on Linux: `builds.rs`, `hub/away.rs` and `loom-term/src/session.rs` call
+  macOS-only APIs with no fallback. With those three stubbed, 27 tests still fail there (app
+  bundles, code signing, process listing). Judge those tests on a Mac.
 - Running every test binary at once (16 jobs) still shows about 4 scattered failures. Wait
   deadlines in the driven tests scale by `LOOM_TEST_TIMEOUT_SCALE` (default 3).
 - Known heavy-load races: a message sent right after a worker crash can hit the dying process
