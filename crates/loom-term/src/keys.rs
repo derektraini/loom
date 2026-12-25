@@ -73,13 +73,6 @@ impl Mods {
     }
 }
 
-impl std::ops::BitOr for Mods {
-    type Output = Self;
-    fn bitor(self, rhs: Self) -> Self {
-        self.union(rhs)
-    }
-}
-
 const ESC: u8 = 0x1b;
 
 /// Bytes for one key press. `app_cursor` is the terminal's DECCKM mode (`TermMode::APP_CURSOR`).
@@ -354,7 +347,7 @@ mod tests {
             ("wheel up", Wheel(1), Mods::NONE, (0, 0), sgr, Some(b"\x1b[<64;1;1M")),
             ("wheel down, three notches", Wheel(-3), Mods::NONE, (0, 0), sgr, Some(b"\x1b[<65;1;1M\x1b[<65;1;1M\x1b[<65;1;1M")),
             ("wheel needs a mouse mode", Wheel(1), Mods::NONE, (0, 0), TermMode::ALT_SCREEN, None),
-            ("ctrl adds 16 and alt 8", Press(Left), Mods::CTRL | Mods::ALT, (0, 0), sgr, Some(b"\x1b[<24;1;1M")),
+            ("ctrl adds 16 and alt 8", Press(Left), Mods::CTRL.union(Mods::ALT), (0, 0), sgr, Some(b"\x1b[<24;1;1M")),
         ];
         let mut bad = Vec::new();
         for &(name, ev, mods, (c, r), mode, want) in table {
