@@ -988,7 +988,7 @@ fn check_simple_cmd(cx: &mut Ctx, base: &mut PathBuf, name: &str, args: &[String
 
 fn check_download_output(cx: &mut Ctx, base: &Path, name: &str, args: &[String]) {
     // curl's `-O` takes no value: it names the file after the URL.
-    let (short, long): (&[char], &[&str]) = if name == "curl" { (&['o'], &["--output", "--output-dir"]) } else { (&['O', 'P'], &["--output-document", "--directory-prefix"]) };
+    let (short, long): (&[char], &[&str]) = if name == "curl" { (&['o'], &["--output", "--output-dir"]) } else { (&['O', 'P', 'o', 'a'], &["--output-document", "--directory-prefix", "--output-file", "--append-output"]) };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let value = if a.starts_with("--") {
@@ -1567,7 +1567,7 @@ mod tests {
     #[test]
     fn downloads_are_judged_by_where_they_write_however_the_flag_is_spelled() {
         let f = fx();
-        for cmd in ["curl https://x --output=/etc/hosts", "curl https://x -o/etc/hosts", "curl -sSLo /etc/hosts https://x", "curl --output /etc/hosts https://x", "wget -O/etc/hosts https://x", "wget --output-document=/etc/hosts https://x", "wget -qO /etc/hosts https://x", "wget -P /etc https://x"] {
+        for cmd in ["curl https://x --output=/etc/hosts", "curl https://x -o/etc/hosts", "curl -sSLo /etc/hosts https://x", "curl --output /etc/hosts https://x", "wget -O/etc/hosts https://x", "wget --output-document=/etc/hosts https://x", "wget -qO /etc/hosts https://x", "wget -P /etc https://x", "wget -o /etc/hosts https://x", "wget -qa/etc/hosts https://x", "wget --output-file=/etc/hosts https://x"] {
             assert!(bash(&f, cmd).is_always_ask(), "{cmd}");
         }
         for cmd in ["curl -o out.html https://x", "curl -sSLO https://x/y", "curl -Hfoo https://x", "wget -qO- https://x", "wget -o log.txt https://x"] {
