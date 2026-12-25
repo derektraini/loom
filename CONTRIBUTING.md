@@ -120,6 +120,7 @@ it instead of plain `cargo test`.
 | A headless command | `loomctl` | One module per subcommand under `src/cmd/`. |
 | Bottom terminal PTY engine | `loom-term` | Headless PTY and `alacritty_terminal` screen model. |
 | Generative UI (`openui`) | `loom-genui` | Pure parser, evaluator, and catalog (no `loom-core`/`loom-app` imports). |
+| A prompt, skill or hook for agents | see [evals/agent-failures](evals/agent-failures/README.md) | Score it before and after. Real model calls, never in the gate. |
 | A new behaviour of the fake CLI | `loom-fakeagent` | Scenario files in `fixtures/scenarios/`. |
 
 Each crate has a README with its main modules and tests.

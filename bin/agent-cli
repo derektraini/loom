@@ -76,6 +76,9 @@ def emit(args, data):
             parts.append(f"{k}={v}")
         if parts:
             print(" ".join(parts))
+    # Last, so that `| tail` cannot cut a failure off.
+    if data.get("ok") is False:
+        print("result=FAILED")
 
 
 def _scrub_worker_build_env(env, root=ROOT):
