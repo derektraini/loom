@@ -897,32 +897,46 @@ def _private_dir(path):
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
 
 
-def _record_shared_pass(env, started, model_checked=False):
-    """Let other checkouts of this exact tree reuse a full gate pass. Best effort. `started` is from
-    `_shared_pass_start`: a tree that was dirty then, or written since, proves nothing.
-    `model_checked` says that TLC ran and passed on this tree."""
-    if started is None or _tree_dirty() or (_shared_pass_path(env), _tree_stamp()) != started:
-        return
-    path = started[0]
+def _write_shared(path, scope, model_checked=False):
     try:
         path.parent.mkdir(mode=0o700, exist_ok=True)
         if not _private_dir(path.parent):
             return
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"scope": "all", "model_checked": model_checked, "checkout": ROOT.name,
+        tmp.write_text(json.dumps({"scope": scope, "model_checked": model_checked, "checkout": ROOT.name,
                                    "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
         os.replace(tmp, path)
     except OSError:
         pass
 
 
+def _read_shared(env):
+    """The machine-wide record for this tree and compiler, or {}."""
+    path = _shared_pass_path(env)
+    try:
+        rec = json.loads(path.read_text()) if path and _private_dir(path.parent) else {}
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _record_shared_pass(env, started, model_checked=False):
+    """Let other checkouts of this exact tree reuse a full gate pass. Best effort. `started` is from
+    `_shared_pass_start`: a tree that was dirty then, or written since, proves nothing.
+    `model_checked` says that TLC ran and passed on this tree."""
+    if started is None or _tree_dirty() or (_shared_pass_path(env), _tree_stamp()) != started:
+        return
+    _write_shared(started[0], "all", model_checked)
+
+
 def _forget_passes(started):
-    """A full gate failed on a clean tree, so an older pass, here or shared, is no longer proof."""
-    for path in (PASS_RECORD, started[0]):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    """A full gate failed on a clean tree, so an older pass is no longer proof, in any checkout. The
+    shared record says so until a full gate passes on the same tree."""
+    try:
+        PASS_RECORD.unlink(missing_ok=True)
+    except OSError:
+        pass
+    _write_shared(started[0], "failed")
 
 
 def _shared_pass_hit(env, needs_model_check=False):
@@ -930,12 +944,8 @@ def _shared_pass_hit(env, needs_model_check=False):
     diff against the base decides if a gate runs TLC, so the other checkout may have skipped it."""
     if os.environ.get("LOOM_GATE_NO_CACHE") == "1" or _tree_dirty():
         return None
-    path = _shared_pass_path(env)
-    try:
-        rec = json.loads(path.read_text()) if path and _private_dir(path.parent) else None
-    except (OSError, ValueError):
-        return None
-    if not isinstance(rec, dict) or rec.get("scope") != "all" or (needs_model_check and rec.get("model_checked") is not True):
+    rec = _read_shared(env)
+    if rec.get("scope") != "all" or (needs_model_check and rec.get("model_checked") is not True):
         return None
     return rec
 
@@ -1291,7 +1301,10 @@ def _cmd_gate(a):
         scope, selected_ids = _select_gate_ids(verify_mod, changed, a.scenes_only, env, old_ref) if (a.changed or a.scenes_only) else ("all", None)
 
     if scope == "all" and a.milestone == "all" and not getattr(a, "no_cache", False):
-        cached_rec = _gate_cache_hit(base_ref) or _shared_pass_hit(env, bool(_tla_trigger_files(_gate_tla_candidates([], False, base_ref))))
+        cached_rec = _gate_cache_hit(base_ref)
+        if cached_rec and _read_shared(env).get("scope") == "failed":
+            cached_rec = None
+        cached_rec = cached_rec or _shared_pass_hit(env, bool(_tla_trigger_files(_gate_tla_candidates([], False, base_ref))))
         if cached_rec is not None:
             emit(a, {
                 "ok": True,
@@ -1387,7 +1400,12 @@ def _cmd_gate(a):
     records = OK and not (a.only or a.failed or a.scenes_only)
     if records:
         # One milestone's checks are not a full pass, so no later gate may reuse them.
-        pass_note = _record_pass(base_ref, scope) if a.milestone == "all" else f"milestone:{a.milestone}"
+        if a.milestone != "all":
+            pass_note = f"milestone:{a.milestone}"
+        elif (tla_status or "").startswith("tla_tlc: skipped"):
+            pass_note = "model_check_skipped"  # LOOM_ALLOW_MISSING_TLC allowed it for this run only.
+        else:
+            pass_note = _record_pass(base_ref, scope)
         _record_shared_pass(env, shared_pass, (tla_status or "").startswith("tla_tlc: ok"))
     elif shared_pass:
         _forget_passes(shared_pass)
