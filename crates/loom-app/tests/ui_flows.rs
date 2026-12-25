@@ -1534,7 +1534,7 @@ const PHASE2_FORM_REPLY: &str = r#"Configure the release.
 ```openui
 root = Card([Form([
   Input("Service", bind: $service, required: true, pattern: "^[a-z0-9-]+$"),
-  Select("Environment", ["staging", "production"], bind: $env, value: "staging"),
+  Select("Environment", [{label: "Staging", value: "staging"}, {label: "Live", value: "production"}], bind: $env, value: "staging"),
   Stepper("Replicas", bind: $replicas, min: 1, max: 5, value: 1),
   Toggle("Dry run", bind: $dry_run, value: false),
   Submit("Deploy", message: "Deploy $service to $env x$replicas dry=$dry_run", variant: "contrast")
@@ -1565,6 +1565,7 @@ fn assert_phase2_form_validation_and_submit(rt: &mut rune::Runtime<loom_app::sta
     click(rt, "entry:2:openui:0:field:env");
     pump_until(rt, 5.0, "select options", |rt| has(rt, "entry:2:openui:0:field:env:opt:1"));
     click(rt, "entry:2:openui:0:field:env:opt:1");
+    pump_until(rt, 5.0, "the option's label shown", |rt| text_under(rt, "entry:2:openui:0:field:env").contains("Live"));
     click(rt, "entry:2:openui:0:field:replicas:inc");
     click(rt, "entry:2:openui:0:field:dry_run");
     reveal(rt, "entry:2:openui:0:btn:0");
