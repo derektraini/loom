@@ -25,7 +25,8 @@ pub struct Out {
     pub stderr: String,
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
+/// A git command in `dir`, without hooks, prompts or optional locks.
+pub(crate) fn git_cmd(dir: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
     let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
@@ -33,8 +34,12 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
     // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
-    let out = loom_engine::proc::output_locked(&mut cmd)
+    let out = loom_engine::proc::output_locked(&mut git_cmd(dir, args))
         .with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
