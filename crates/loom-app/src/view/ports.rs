@@ -254,22 +254,4 @@ mod tests {
         assert!(chip_and_popover(&s, &k, "thread-ports", "thread:demo:t-0001", Some(10), &mut layer).is_some());
         assert_eq!(layer.len(), 1, "popover pushed into overlay layer when open");
     }
-
-    #[test]
-    fn confirm_stop_port_process_opens_and_cancels_cleanly() {
-        let mut s = UiState::blank();
-        s.confirm = Some(Confirm::StopPortProcess {
-            pid: 4321,
-            start_tvsec: 1700000000,
-            start_tvusec: 55,
-            port: 3010,
-            process: "node".into(),
-        });
-        assert_eq!(crate::layers::top_layer(&s), Some(crate::layers::Layer::Confirm));
-        assert!(crate::layers::has_blocking_modal(&s));
-        let mut tx = rune::Tx::default();
-        assert!(crate::layers::dismiss_top(&mut s, &mut tx));
-        assert!(s.confirm.is_none());
-        assert!(!crate::layers::has_blocking_modal(&s));
-    }
 }

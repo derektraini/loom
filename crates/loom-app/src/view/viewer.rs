@@ -101,6 +101,17 @@ pub fn open_with_hint(s: &mut UiState, path: &Path, tid_hint: Option<&str>) {
     s.viewer = Some(v);
 }
 
+/// The draft for a composer under the viewer. The viewer's chat drawer edits the same `TextEdit`,
+/// and rune gives focus to the first field that holds a focused edit. So the covered composer
+/// would take the focus from the drawer after each key: show it a copy with its own identity.
+pub fn covered_draft<'a>(s: &UiState, draft: &'a rune::TextEdit) -> std::borrow::Cow<'a, rune::TextEdit> {
+    if s.viewer.as_ref().is_some_and(|v| v.chat_open) {
+        std::borrow::Cow::Owned(rune::TextEdit::new(draft.text.clone()))
+    } else {
+        std::borrow::Cow::Borrowed(draft)
+    }
+}
+
 pub const INLINE_ARTIFACT_CAP: usize = 4;
 
 pub fn is_open_on(s: &UiState, path: &Path) -> bool {

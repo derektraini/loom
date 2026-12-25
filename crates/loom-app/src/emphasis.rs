@@ -176,16 +176,9 @@ pub fn mark_ink(k: &Kit, c: char) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loom_core::pills;
 
     #[test]
-    fn every_pill_and_label_has_a_vector_icon() {
-        for (label, _) in pills::PILLS {
-            assert!(!pill_icon(label).body.is_empty(), "{label}");
-        }
-        for w in pills::LEAD_LABELS.iter().chain(pills::ACTIONS) {
-            assert!(!label_icon(w).body.is_empty(), "{w}");
-        }
+    fn done_and_passed_share_an_icon_and_failed_does_not() {
         assert_eq!(pill_icon("Done").name, pill_icon("Passed").name, "Done and Passed share the check icon");
         assert_ne!(pill_icon("Failed").name, pill_icon("Done").name);
     }

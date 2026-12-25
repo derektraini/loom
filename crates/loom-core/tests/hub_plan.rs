@@ -439,8 +439,8 @@ fn ideas_cold_start_and_dismiss_persists_caps_at_50_injects_into_digest_filters_
 
     // Dismiss one idea and verify persistence in ideas_dismissed.json.
     h.hub.send(Command::DismissIdea { slug: "demo".into(), title: "Audit checkout retries".into(), undo: false });
-    h.settle();
-    assert_eq!(h.store.ideas_dismissed("demo"), vec!["Audit checkout retries".to_owned()]);
+    // A dismissal emits no event, so `settle` can return before the hub has read the command.
+    h.wait("the dismissal saved", 5.0, |h| h.store.ideas_dismissed("demo") == ["Audit checkout retries"]);
 
     // Steered synthesis runs even on 0-thread project: digest includes Recently dismissed, and post-filter rejects the dismissed title.
     let mark = h.events.len();
@@ -460,8 +460,7 @@ fn ideas_cold_start_and_dismiss_persists_caps_at_50_injects_into_digest_filters_
 
     // Undo dismissal: removes entry from ideas_dismissed.json and allows the idea again.
     h.hub.send(Command::DismissIdea { slug: "demo".into(), title: "Audit checkout retries".into(), undo: true });
-    h.settle();
-    assert!(h.store.ideas_dismissed("demo").is_empty());
+    h.wait("the dismissal undone", 5.0, |h| h.store.ideas_dismissed("demo").is_empty());
 
     let mark2 = h.events.len();
     h.hub.send(Command::ProactiveIdeas { slug: "demo".into(), mode: SynthMode::Steered("checkout ergonomics".into()) });
@@ -478,10 +477,9 @@ fn ideas_cold_start_and_dismiss_persists_caps_at_50_injects_into_digest_filters_
     for i in 0..55 {
         h.hub.send(Command::DismissIdea { slug: "demo".into(), title: format!("Dismissed item {i:02}"), undo: false });
     }
-    h.settle();
+    h.wait("the last dismissal saved", 10.0, |h| h.store.ideas_dismissed("demo").first().is_some_and(|t| t == "Dismissed item 54"));
     let capped = h.store.ideas_dismissed("demo");
     assert_eq!(capped.len(), 50);
-    assert_eq!(capped[0], "Dismissed item 54");
     assert_eq!(capped[49], "Dismissed item 05");
 }
 

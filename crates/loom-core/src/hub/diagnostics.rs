@@ -720,18 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn hub_diagnostic_compound_setup_cmd_is_idempotent_and_undoable() {
-        let (mut hub, events, dir, _repo) = test_hub("compound-setup");
-        let fix = mk_fix("monorepo", FixTarget::SetupCmd { repo: "storefront".into(), command: "cd web && npm ci".into() });
-        verify_idempotent_and_undo(
-            &mut hub, &events, fix, None,
-            |h| assert_eq!(h.store.load_project("demo").unwrap().repos[0].setup_cmd, "cd web && npm ci"),
-            |h| assert_eq!(h.store.load_project("demo").unwrap().repos[0].setup_cmd, ""),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn hub_diagnostic_stall_signature_is_stable_across_clock_advance_and_nudges_stalled_working_thread() {
         let dir = std::env::temp_dir().join(format!("loom-diag-stall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

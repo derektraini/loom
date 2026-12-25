@@ -1,0 +1,3 @@
+role = "dev"
+title = "zsh drops a command when a glob matches nothing"
+seen = "246 of 8,485 Bash calls: 122 on an unquoted --include=*.ext, 124 on a path"

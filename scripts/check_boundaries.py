@@ -44,6 +44,9 @@ PROD_TEST_IMPORT_RES = (
     (re.compile(r"\buse\s+(?:loom_engine|crate|super)::\{[^}]*\btesting\b"), "the test-support `testing` module"),
 )
 ALLOWED_PROD_TEST_IMPORTS = set()
+# Every PROD_TEST_IMPORT_RES match contains one of these words. A file with none of them is skipped
+# without reading it line by line, and most files have none.
+PROD_TEST_IMPORT_WORDS = ("loom_fakeagent", "testing")
 # The harness crate is test support by definition; its own sources may name themselves.
 PROD_TEST_IMPORT_EXEMPT_CRATES = {"loom-fakeagent"}
 
@@ -188,8 +191,11 @@ def _scan_prod_test_imports(root):
             files.extend(p for p in sorted(src.rglob("*.rs")) if p.name != "tests.rs")
     violations = []
     for path in files:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if not any(word in text for word in PROD_TEST_IMPORT_WORDS):
+            continue
         rel = path.relative_to(root).as_posix()
-        prod = _prod_only(path.read_text(encoding="utf-8", errors="ignore"))
+        prod = _prod_only(text)
         test_only_next = False
         for lineno, line in enumerate(prod.splitlines(), 1):
             code = _strip_comment(line)

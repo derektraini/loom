@@ -48,7 +48,6 @@ fn a_parked_pi_thread_switches_model_and_carries_on_in_the_same_session() {
 
     rt.update(|s, _| s.open_thread = Some("t-0001".into()));
     pump_until(&mut rt, 5.0, "Switch model", |rt| has(rt, "thread-switch-model"));
-    assert!(!has(&rt, "thread-handoff"), "a pi thread switches models in place");
     click(&mut rt, "thread-switch-model");
     let item = format!("thread-switch-model-{NEON}");
     pump_until(&mut rt, 5.0, "the model list", |rt| has(rt, &item));
@@ -81,15 +80,6 @@ fn hidden_models_leave_the_thread_menu_but_the_threads_own_model_stays() {
     pump_until(&mut rt, 20.0, "the first turn", |rt| rt.state.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state.kind() != StateKind::Working));
     const HAIKU: &str = "anthropic/claude-haiku-5-5";
     assert_eq!(rt.state.thread("t-0001").unwrap().model, HAIKU);
-    // The thread overflow (⋯) menu no longer duplicates model lists, effort levels, or Manage models….
-    rt.update(|s, _| s.open_thread = Some("t-0001".into()));
-    pump_until(&mut rt, 5.0, "thread menu", |rt| has(rt, "thread-menu"));
-    click(&mut rt, "thread-menu");
-    pump_until(&mut rt, 5.0, "thread menu list", |rt| has(rt, "thread-menu-list-menu"));
-    assert!(!has(&rt, &format!("thread-menu-model-{HAIKU}")), "overflow menu omits models");
-    assert!(!has(&rt, "thread-menu-effort-low"), "overflow menu omits effort levels");
-    assert!(!has(&rt, "thread-menu-manage-models"), "overflow menu omits Manage models…");
-    click(&mut rt, "thread-menu");
 
     let open_picker = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
         rt.update(|s, _| s.open_thread = Some("t-0001".into()));

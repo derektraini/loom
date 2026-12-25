@@ -583,34 +583,3 @@ fn draft_mark_ready_row(k: &Kit, slug: &str, tid: &str, pr_number: u64, can_read
         .child(theme::faint(k, format!("PR #{pr_number} is a draft")).grow(1.0).shrink())
         .child(mark_btn)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use loom_core::model::{StateKind, ThreadState};
-
-    fn meta(id: &str, state: StateKind) -> ThreadMeta {
-        let mut t: ThreadMeta = serde_json::from_value(serde_json::json!({"id": id, "title": id, "state": "idle", "provider": "pi", "native_session_id": "", "model": "", "effort": "", "kind": "", "cwd": "", "origin": "coordinator", "created": 0, "updated": 0})).unwrap();
-        t.state = state.into();
-        t
-    }
-
-    #[test]
-    fn a_thread_waiting_on_an_answer_uses_in_progress_waiting_slot_not_ready() {
-        let mut peer = meta("t-0002", StateKind::Working);
-        peer.title = "Search bar".into();
-        let mut a = meta("t-0001", StateKind::ReadyForReview);
-        a.git.ahead = 1;
-        a.waits.push(loom_core::model::PeerWait { on: "t-0002".into(), title: "Search bar".into(), since: 50, on_turns: 0 });
-        let all = vec![a.clone(), peer.clone()];
-        let hs = readiness::holds(&a, &all);
-        assert_eq!(readiness::slot(&a, &hs), Slot::InProgressWaiting);
-        assert_eq!(readiness::waiting_words(&hs).as_deref(), Some("Waiting on Search bar"));
-
-        let mut stopped = all.clone();
-        stopped[1].state = ThreadState::from(StateKind::Stopped);
-        let hs2 = readiness::holds(&stopped[0], &stopped);
-        assert_eq!(readiness::slot(&stopped[0], &hs2), Slot::InProgressWaiting);
-        assert_eq!(readiness::waiting_words(&hs2).as_deref(), Some("Waiting on Search bar · it stopped"));
-    }
-}

@@ -434,7 +434,7 @@ impl Snapshots {
     pub fn private(git_dir: &Path, work_tree: &Path) -> Result<Snapshots> {
         if !git_dir.join("HEAD").exists() {
             std::fs::create_dir_all(git_dir)?;
-            let out = loom_engine::proc::output_locked(Command::new("git").args(["init", "-q", "--bare"]).arg(git_dir)).context("run git init")?;
+            let out = loom_engine::proc::output_locked(Command::new(loom_engine::resolve::git_program()).args(["init", "-q", "--bare"]).arg(git_dir)).context("run git init")?;
             if !out.status.success() {
                 bail!("git init: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
@@ -443,7 +443,7 @@ impl Snapshots {
     }
 
     fn git(&self, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
-        let mut c = Command::new("git");
+        let mut c = Command::new(loom_engine::resolve::git_program());
         if let Some(dir) = &self.git_dir {
             c.arg("--git-dir").arg(dir).arg("--work-tree").arg(&self.work_tree);
         }
@@ -598,7 +598,7 @@ pub fn delete_ref(repo: &Path, bare: bool, refname: &str) -> bool {
 
 fn run_git(repo: &Path, bare: bool, args: &[&str], input: &str) -> Option<String> {
     use std::{io::Write, process::Stdio};
-    let mut c = Command::new("git");
+    let mut c = Command::new(loom_engine::resolve::git_program());
     if bare { c.arg("--git-dir").arg(repo) } else { c.arg("-C").arg(repo) };
     c.args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = loom_engine::proc::spawn_locked(&mut c).ok()?;
@@ -608,7 +608,7 @@ fn run_git(repo: &Path, bare: bool, args: &[&str], input: &str) -> Option<String
 
 /// The refs under `prefix` in a repository (tests, and "are the checkpoints gone?").
 pub fn list_refs(repo: &Path, prefix: &str) -> Vec<String> {
-    loom_engine::proc::output_locked(Command::new("git").arg("-C").arg(repo).args(["for-each-ref", "--format=%(refname)", prefix])).ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
+    loom_engine::proc::output_locked(Command::new(loom_engine::resolve::git_program()).arg("-C").arg(repo).args(["for-each-ref", "--format=%(refname)", prefix])).ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// A plain explanation of why a files revert was stopped.
@@ -628,7 +628,7 @@ mod tests {
     use crate::git::git;
 
     fn test_commit(dir: &Path, msg: &str) {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", msg])

@@ -153,11 +153,13 @@ fn a_sent_message_shows_at_once_and_a_refused_one_comes_back() {
     click(&mut rt, "composer-input");
     type_text(&mut rt, "hello there");
     enter(&mut rt);
-    // Frame 1: the composer is empty and the message is on screen, marked as sending.
+    // Frame 1: the composer is empty and the message is on screen, once. It is marked as sending,
+    // unless the hub's copy came in with this same frame.
     assert!(rt.state.draft.text.is_empty());
-    assert_eq!(local_entries(&rt), vec!["hello there".to_owned()]);
-    let n = rt.state.view().unwrap().conv.iter().find(|e| loom_app::state::is_local_entry(e)).unwrap().n;
-    assert!(has(&rt, &format!("entry:{n}:sending")));
+    let sent: Vec<_> = rt.state.view().unwrap().conv.iter().filter(|e| e.text() == "hello there").cloned().collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(has(&rt, &format!("entry:{}", sent[0].n)));
+    assert_eq!(has(&rt, &format!("entry:{}:sending", sent[0].n)), loom_app::state::is_local_entry(&sent[0]));
     // The hub's copy replaces it: one bubble, never two.
     pump_until(&mut rt, 10.0, "the hub's copy", |rt| local_entries(rt).is_empty() && rt.state.view().unwrap().conv.iter().any(|e| matches!(e.body, loom_core::model::ConvBody::User { .. }) && e.text() == "hello there"));
     assert_eq!(rt.state.view().unwrap().conv.iter().filter(|e| matches!(e.body, loom_core::model::ConvBody::User { .. }) && e.text() == "hello there").count(), 1);

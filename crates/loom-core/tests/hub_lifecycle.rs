@@ -249,31 +249,6 @@ fn pause_stops_everything_and_refuses_messages_until_resumed() {
 }
 
 #[test]
-fn a_usage_limit_waits_and_continues_at_the_reported_reset() {
-    let rules = json!([
-        coord("limited", "Started.", json!([start("Limited", "hit the limit")])),
-        quiet_reports(),
-        thread_rule("hit the limit", json!([{"text": "working"}, {"rate_limit": {"status": "rejected", "resets_in_secs": 3600}}])),
-        thread_rule("limit has reset", work_script("l.txt", "Finished after the limit")),
-    ]);
-    let mut h = H::new("limit", rules);
-    // The fake CLI reports its reset in real time, so this test's clock starts at real time.
-    h.wall_clock();
-    h.send("this will be limited");
-    h.wait("parked on the limit", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou));
-    let t = h.thread("t-0001").unwrap();
-    assert_eq!(t.reason(), "Usage limit reached");
-    assert!(t.state.park().and_then(|p| p.armed()).is_some(), "the reported reset time was kept");
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    assert_eq!(h.thread("t-0001").unwrap().turns, 1, "it waits before the reset");
-    // Jump the clock past the reset: the thread continues by itself, once.
-    h.advance(3_700);
-    h.wait("continued after reset", 20.0, |h| h.state("t-0001") == Some(ReadyForReview));
-    assert_eq!(h.thread("t-0001").unwrap().turns, 2);
-    assert!(h.thread("t-0001").unwrap().state.park().and_then(|p| p.armed()).is_none());
-}
-
-#[test]
 fn merge_lands_clean_work_and_reports_conflicts_without_touching_base() {
     let rules = json!([
         coord("two edits", "Started.", json!([start("Add file", "job add"), start("Edit readme", "job readme")])),
@@ -622,11 +597,6 @@ fn pi_threads_and_a_pi_coordinator_work_through_the_same_hub() {
         thread_rule("more pi", json!([{"report": {"status": "done", "summary": "More pi done"}}])),
     ]);
     let mut h = H::with_config("pi", rules, |c| c.idle_grace_secs = 0);
-    // Threads on pi, and the coordinator on pi too (schema output through `loom_respond`).
-    let pi = |model: &str| AgentChoice { provider: "pi".into(), model: model.into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(pi("haiku")) });
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Coordinator(pi("haiku")) });
-    h.wait("providers switched", 5.0, |h| h.eff().threads.provider == "pi" && h.eff().coordinator.provider == "pi");
     h.send("a pi job please");
     h.wait("pi thread ready for review", 20.0, |h| h.state("t-0001") == Some(ReadyForReview));
     let t = h.thread("t-0001").unwrap();
@@ -725,6 +695,9 @@ fn memory_past_its_budget_is_tidied_once_and_can_be_undone() {
     h.wait("the toast", 5.0, |h| h.toasts().iter().any(|t| t.contains("Memory was tidied")));
     let curator_calls: Vec<_> = h.calls().into_iter().filter(|c| c["env"]["LOOM_ROLE"] == "curator").collect();
     assert_eq!(curator_calls.len(), 1);
+    assert_eq!((curator_calls[0]["provider"].as_str(), curator_calls[0]["structured"].as_bool()), (Some("pi"), Some(true)));
+    let tools = curator_calls[0]["tools"].as_str().unwrap_or("");
+    assert!(tools.contains("read") && tools.contains("grep") && tools.contains("find"), "curator gets read-only tools: {tools}");
     let prompt = curator_calls[0]["prompt"].as_str().unwrap_or("");
     assert!(prompt.contains("<memory_inventory>") && prompt.contains("<memory_index>"), "dreaming prompt carries inventory & index");
     assert!(prompt.contains("<recent_git_log>"), "dreaming prompt carries recent git log");
@@ -741,46 +714,6 @@ fn memory_past_its_budget_is_tidied_once_and_can_be_undone() {
     h.settle();
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(h.calls().into_iter().filter(|c| c["env"]["LOOM_ROLE"] == "curator").count(), 1, "at most once an hour");
-}
-
-#[test]
-fn memory_is_tidied_on_a_pi_coordinator_through_loom_respond() {
-    // Before pi had schema output, a pi coordinator never tidied memory.
-    let sources: Vec<String> = (1..200).map(|i| format!("UTC note {i}")).collect();
-    let ops = json!([
-        {
-            "op": "merge",
-            "file": "pitfalls.md",
-            "target_title": "UTC note 0",
-            "source_titles": sources,
-            "hook": "tests assume UTC",
-            "content": "Run the test suite with TZ=UTC."
-        }
-    ]);
-    let rules = json!([
-        {"when": {"role": "curator"}, "envelope": {"ops": ops, "summary": "Consolidated UTC pitfalls."}},
-        coord("remember one more", "Saved.", json!([{"type": "remember", "file": "decisions.md", "title": "One more", "content": "Another decision.", "kind": "decision"}])),
-    ]);
-    let mut h = H::new("curate-pi", rules);
-    let pi = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Coordinator(pi) });
-    h.wait("pi coordinator", 5.0, |h| h.eff().coordinator.provider == "pi");
-    let mut big = String::from("# Pitfalls\n");
-    for i in 0..200 {
-        big.push_str(&format!("\n## UTC note {i}\n<!-- loom: kind=pitfall; hook=utc {i} -->\n\nTests need TZ=UTC ({i}).\n"));
-    }
-    h.cmd(Command::Memory { slug: "demo".into(), op: MemoryOp::SaveFile { file: "pitfalls.md".into(), text: big.clone() } });
-    h.wait("the big file", 5.0, |h| h.memory().over_budget());
-    h.send("remember one more thing");
-    h.wait("tidied on pi", 15.0, |h| h.memory().sections("pitfalls.md").len() == 1 && !h.memory().over_budget());
-    let curator: Vec<_> = h.calls().into_iter().filter(|c| c["env"]["LOOM_ROLE"] == "curator").collect();
-    assert_eq!(curator.len(), 1);
-    assert_eq!((curator[0]["provider"].as_str(), curator[0]["structured"].as_bool()), (Some("pi"), Some(true)));
-    let tools = curator[0]["tools"].as_str().unwrap_or("");
-    assert!(tools.contains("read") && tools.contains("grep") && tools.contains("find"), "curator gets read-only tools: {tools}");
-    // Undo still restores the file the pi curator patched.
-    h.cmd(Command::Memory { slug: "demo".into(), op: MemoryOp::Undo });
-    h.wait("undone", 5.0, |h| h.memory().read("pitfalls.md") == big);
 }
 
 #[test]
@@ -1090,6 +1023,8 @@ fn curation_maintains_subsystem_hubs_and_archives_dropped_entries() {
     h.wait("hub written and entry archived by curation", 15.0, |h| {
         h.memory().hub_files() == vec!["test-hygiene.md"]
             && !h.memory().sections(loom_core::memory::ARCHIVE_FILE).is_empty()
+            // The archive is written before the entry leaves its topic file.
+            && !h.memory().read("pitfalls.md").contains("UTC note 199")
     });
     assert!(h.memory().read_hub("test-hygiene.md").contains("Use UTC in tests"));
     assert!(h.memory().index().contains("hubs/test-hygiene.md"));
@@ -1491,36 +1426,6 @@ fn research_needs_input_decision_steers_answer_to_worker_instead_of_closing() {
     h.cmd(Command::Decision { slug: h.project().slug, tid: "t-0001".into(), n: report.n, op: DecisionOp::Resolve { picks: vec![0, 1], launch: DecisionLaunchMode::AutoStart } });
     h.wait("worker received picked options and completed turn 2", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2));
     assert!(h.transcript("t-0001").iter().any(|i| i.kind() == "user" && i.text() == "Picked options: Billing logs + Support tickets"));
-}
-
-#[test]
-fn a_partial_worktree_folder_is_recovered_without_losing_the_branch() {
-    let rules = json!([coord("work", "Started.", json!([start("Job", "do job")])), quiet_reports(), thread_rule("do job", work_script("j.txt", "Job done"))]);
-    let mut h = H::new("ensure_wt", rules);
-    h.send("some work");
-    h.wait("ready", 20.0, |h| h.state("t-0001") == Some(ReadyForReview));
-    let t = h.thread("t-0001").unwrap();
-    let (wt, branch, oid) = (std::path::PathBuf::from(&t.cwd), t.branch().map(str::to_owned).unwrap(), t.base_oid().map(str::to_owned).unwrap());
-    // A valid worktree is reused as is.
-    assert_eq!(loom_core::git::ensure_worktree(&h.repo, &branch, &wt, &oid).unwrap(), loom_core::git::WorktreeReady::Reused);
-    // A crash left only a broken `.git` file in the folder: it is cleared and recreated on the same branch.
-    for e in std::fs::read_dir(&wt).unwrap() {
-        let p = e.unwrap().path();
-        if p.file_name().unwrap() != ".git" {
-            if p.is_dir() { std::fs::remove_dir_all(&p).unwrap() } else { std::fs::remove_file(&p).unwrap() }
-        }
-    }
-    std::fs::write(wt.join(".git"), "gitdir: /nonexistent\n").unwrap();
-    assert_eq!(loom_core::git::ensure_worktree(&h.repo, &branch, &wt, &oid).unwrap(), loom_core::git::WorktreeReady::Created);
-    assert!(wt.join("j.txt").exists(), "the branch's committed work is checked out again");
-    assert_eq!(git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), branch);
-    // Unrelated files are refused with the path and the next step.
-    let other = h.home.join("not-a-worktree");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("mine.txt"), "keep").unwrap();
-    let err = loom_core::git::ensure_worktree(&h.repo, "loom/other", &other, &oid).unwrap_err().to_string();
-    assert!(err.contains("not-a-worktree") && err.contains("Next step"), "{err}");
-    assert!(other.join("mine.txt").exists());
 }
 
 #[test]

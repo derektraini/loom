@@ -22,6 +22,18 @@ else
   export CARGO_TARGET_DIR="$_loom_root/target"
 fi
 
+# macOS `/usr/bin/git` is a shim: each call asks xcrun where the real git is, which costs more than
+# git itself (about 10 ms against 3 ms). The tests start git thousands of times, so put the folder
+# that holds the real binary first. It contains only git programs, so it hides no other tool. A git
+# from Homebrew or elsewhere is not a shim and stays as it is. Set LOOM_GIT_SHIM=1 to opt out.
+if [ "${LOOM_GIT_SHIM:-0}" != 1 ] && [ "$(command -v git)" = /usr/bin/git ]; then
+  _loom_git_dir="$(git --exec-path 2>/dev/null)"
+  if [ "$(uname -s)" = Darwin ] && [ -x "$_loom_git_dir/git" ]; then
+    export PATH="$_loom_git_dir:$PATH"
+  fi
+  unset _loom_git_dir
+fi
+
 if ! command -v cargo >/dev/null 2>&1; then
   echo "env.sh: no cargo on PATH. Install Rust (Homebrew or rustup), then source this again." >&2
 fi

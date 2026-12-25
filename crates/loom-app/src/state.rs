@@ -4001,6 +4001,13 @@ impl UiState {
             self.commit_setting(f);
         }
         self.commit_setups();
+        // The next visit starts from what is saved then: kept drafts would undo changes made since.
+        // Text that was refused stays, to be corrected (`update_projects` keeps the rest fresh).
+        let path = self.pre_tool_edit.text.trim();
+        let refused = self.instr_edit.text.chars().count() > INSTRUCTIONS_LIMIT || (!path.is_empty() && loom_core::model::check_pre_tool(path).is_err());
+        if !refused {
+            self.instr_loaded_for = None;
+        }
         self.writes.clear_prefix("settings-");
         self.screen = Screen::Main;
     }
@@ -4517,10 +4524,12 @@ impl UiState {
         for (slug, f) in flags {
             self.views.entry(slug).or_default().flags = f;
         }
-        self.projects = active;
-        if let Some(tp) = kept_tour && !self.projects.iter().any(|p| p.slug == tp.slug) {
-            self.projects.insert(0, tp);
-        }
+        self.update_projects(|projects| {
+            *projects = active;
+            if let Some(tp) = kept_tour && !projects.iter().any(|p| p.slug == tp.slug) {
+                projects.insert(0, tp);
+            }
+        });
         self.archived = archived;
         for p in &self.projects {
             self.views.entry(p.slug.clone()).or_default();
@@ -4549,9 +4558,29 @@ impl UiState {
 
     fn apply_project(&mut self, p: Project) {
         self.views.entry(p.slug.clone()).or_default();
-        match self.projects.iter_mut().find(|x| x.slug == p.slug) {
+        self.update_projects(|projects| match projects.iter_mut().find(|x| x.slug == p.slug) {
             Some(x) => *x = p,
-            None => self.projects.insert(0, p),
+            None => projects.insert(0, p),
+        });
+    }
+
+    /// Change the saved projects while Project Settings may be open. A field the user has not
+    /// edited follows its new saved value: left as it was, it would count as an edit and undo the
+    /// change on leaving.
+    fn update_projects(&mut self, change: impl FnOnce(&mut Vec<Project>)) {
+        let clean: Vec<SettingField> = SettingField::ALL.into_iter().filter(|f| !self.setting_dirty(*f)).collect();
+        let repos = self.project().map(|p| p.repos.clone()).unwrap_or_default();
+        let clean_setups: Vec<String> = repos.into_iter().enumerate().filter(|(i, _)| !self.setting_dirty(SettingField::Setup(*i))).map(|(_, r)| r.name).collect();
+        change(&mut self.projects);
+        if self.instr_loaded_for.is_none() || self.instr_loaded_for != self.current {
+            return;
+        }
+        for f in clean {
+            self.restore_setting(f);
+        }
+        let setups = self.project().map(|p| p.repos.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        for (i, _) in setups.iter().enumerate().filter(|(_, name)| clean_setups.contains(name)) {
+            self.restore_setting(SettingField::Setup(i));
         }
     }
 
@@ -4920,9 +4949,11 @@ impl UiState {
 
     fn apply_plan(&mut self, slug: String, text: String, meta: loom_core::plan::PlanMeta, applied_op: Option<u64>) {
         if let Some(u) = self.plan_undo.as_mut() && u.slug == slug {
+            // An older revision is the hub answering an edit made before this one: its Undo stands.
+            let shown = self.views.get(&slug).map_or(0, |v| v.plan_meta.revision);
             if applied_op == Some(u.op_id) {
                 u.confirmed_revision = Some(meta.revision);
-            } else {
+            } else if meta.revision >= shown {
                 self.plan_undo = None;
             }
         }

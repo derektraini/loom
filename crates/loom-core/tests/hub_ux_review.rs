@@ -5,7 +5,6 @@ use common::*;
 use loom_core::hub::{Command, SendMode, Target, UiEvent};
 use loom_core::model::StateKind::*;
 use serde_json::json;
-use std::time::Instant;
 
 #[test]
 fn f1_resolved_manually_keeps_landed_false_while_real_and_external_merges_mark_landed() {
@@ -48,10 +47,11 @@ fn f1_resolved_manually_keeps_landed_false_while_real_and_external_merges_mark_l
 
 #[test]
 fn f2_enter_preempts_background_thread_reports_without_dropping_them() {
+    let report = Gate::new("ux-f2-report");
     let rules = json!([
         coord("start worker", "Started.", json!([start("Worker", "do work")])),
-        // Slow background report turn (8s) that would otherwise stall the user.
-        {"when": {"role": "coordinator", "event": "thread_reports"}, "delay_ms": 8000, "envelope": {"say": "Report processed.", "actions": []}},
+        // A background report turn that does not end until the gate opens: it would stall the user.
+        {"when": {"role": "coordinator", "event": "thread_reports"}, "wait_for": report.path(), "envelope": {"say": "Report processed.", "actions": []}},
         coord("urgent question", "Immediate answer.", json!([])),
         thread_rule("do work", json!([{"report": {"status": "done", "summary": "finished"}}])),
     ]);
@@ -62,14 +62,13 @@ fn f2_enter_preempts_background_thread_reports_without_dropping_them() {
         h.state("t-0001") == Some(Idle) && busy
     });
 
-    // Send a user message with default SendMode::Steer (Enter): must preempt the 8s background
-    // report turn rather than waiting 8s behind it.
-    let t0 = Instant::now();
+    // Send a user message with default SendMode::Steer (Enter): must preempt the background
+    // report turn. That turn cannot end by itself here, so an answer proves the preemption.
     h.cmd(Command::Send { slug: "demo".into(), target: Target::Coordinator, text: "urgent question".into(), mode: SendMode::Steer });
     h.wait("immediate answer lands", 6.0, |h| {
         h.conv().iter().any(|e| e.kind() == "coordinator" && e.text().contains("Immediate answer."))
     });
-    assert!(t0.elapsed().as_secs_f64() < 5.0, "user message waited behind background report turn ({:?})", t0.elapsed());
+    report.open();
 
     // And the preempted thread_reports turn must be re-queued and still complete afterwards.
     h.wait("re-queued report still finishes", 20.0, |h| {

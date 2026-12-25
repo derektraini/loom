@@ -1051,12 +1051,6 @@ fn the_thread_panel_holds_about_45_characters_per_line() {
     eprintln!("1280x800 at the panel's minimum: panel {} pt, prose {w} pt, characters per full line {narrow:?}", el(&rt, "inspector-pane").rect[2]);
     let mean = narrow.iter().sum::<usize>() as f32 / narrow.len() as f32;
     assert!(mean >= 38.0 && narrow.iter().all(|&n| n >= 34), "{narrow:?} characters per line at the minimum");
-    // Before R6 the panel opened at 380 points.
-    rt.update(|s, _| s.inspector.set_width(380.0));
-    frames(&mut rt, 60);
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    eprintln!("before R6 (380 pt panel): characters per full line {:?}", chars_per_line(KNOWN, prose_width(&rt, "item:5")));
 }
 
 #[test]

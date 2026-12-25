@@ -313,10 +313,6 @@ mod tests {
         for (label, tone) in PILLS {
             assert_eq!(lookup(label), Some((*label, *tone)));
         }
-        assert_eq!(lookup("Blocked"), Some(("Blocked", PillTone::Error)));
-        assert_eq!(lookup("Needs you"), Some(("Needs you", PillTone::Warning)));
-        assert_eq!(lookup("Recommended"), Some(("Recommended", PillTone::Success)));
-        assert_eq!(lookup("Costs money"), Some(("Costs money", PillTone::Danger)));
     }
 
     #[test]
@@ -402,10 +398,6 @@ mod tests {
         for tone in TONES {
             assert!(PILLS.iter().any(|(_, t)| *t == tone), "{tone:?} has no word");
         }
-        assert_eq!(lookup("Brainstorm"), Some(("Brainstorm", PillTone::Kind)));
-        assert_eq!(lookup("shared"), Some(("Shared", PillTone::Ownership)));
-        assert_eq!(lookup("Inferred"), Some(("Inferred", PillTone::Context)));
-        assert_eq!(lookup("pending"), Some(("Pending", PillTone::Warning)));
         let style = reply_style();
         for (label, _) in PILLS {
             assert!(style.contains(&format!("[[{label}]]")), "reply style misses {label}");

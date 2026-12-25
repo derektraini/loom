@@ -11,6 +11,8 @@
 - Use `./bin/agent-cli` first for repo state, builds, tests, static checks, gates, scenes, playground, PRs, rules, maps, Blaze checks/tests (`blaze`), and queries (`query`). Pass `--json` for machine output.
 - Run tests through `./bin/agent-cli test` (fake CLI, isolated git config). Never run a real CLI to provoke a usage limit.
 - Run `./bin/agent-cli gate --changed` while working and `./bin/agent-cli gate` before opening a PR. Every enforced rule (repo hygiene, design drift/lints, import boundaries, dep and surface budgets, docs/CLI sync, TLA+ sync, clippy) lives in `./bin/agent-cli checks`.
+- Quote every glob you pass to a command (`--include='*.rs'`). For files that may not exist, use `git ls-files` or `find`. zsh drops the whole command when a bare glob matches nothing.
+- Do not pipe a build, test or gate into `tail`, `head` or `grep`: the pipe hides its exit code. Write the output to a file in `.scratch/`, print `$?`, then read the file.
 - Before merging changes to `crates/loom-core/src/hub/{threads,maint,mod,checkpoints,pr}.rs` or `thread_fsm.rs`, run the `verify-hub-protocol` skill.
 - Update `CHANGELOG.md` for user-visible changes and `STATUS.md` for decisions and known gaps.
 

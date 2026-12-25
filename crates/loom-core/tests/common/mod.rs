@@ -132,6 +132,25 @@ pub fn init_repo(dir: &Path) {
     copy_dir(template_repo(), dir);
 }
 
+/// Holds a fake CLI turn open until the test says so, instead of for a guessed time: a passing test
+/// waits only as long as it needs, and a loaded machine cannot end the turn early. Give
+/// [`Gate::path`] to a `wait_for` rule or step, or to a tool's `run_until`.
+pub struct Gate(PathBuf);
+
+impl Gate {
+    pub fn new(tag: &str) -> Gate {
+        Gate(temp_dir(tag).join("open"))
+    }
+
+    pub fn path(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+
+    pub fn open(&self) {
+        std::fs::write(&self.0, "").expect("open the gate");
+    }
+}
+
 /// A thread turn that edits, commits and reports done.
 pub fn work_script(file: &str, summary: &str) -> Value {
     serde_json::json!([

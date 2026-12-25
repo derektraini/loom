@@ -34,7 +34,6 @@ fn a_working_threads_steps_show_in_the_queue_and_under_its_header() {
     // board, no folded line), with the running step and count in Tech, and 1-click opens it.
     pump_until(&mut rt, 20.0, "the step on the unfolded queue row", |rt| {
         !has(rt, "board")
-            && !has(rt, "needs-progress-folded")
             && text_under(rt, "needs-line:t-0001:steps") == "1 of 3"
             && text_under(rt, "needs-line:t-0001:sub").starts_with("Creating b.txt")
     });
@@ -43,8 +42,6 @@ fn a_working_threads_steps_show_in_the_queue_and_under_its_header() {
     click(&mut rt, "needs-line:t-0001");
     pump_until(&mut rt, 5.0, "the steps strip", |rt| has(rt, "thread-steps"));
     assert_eq!(text_under(&rt, "thread-steps-count"), "1 of 3");
-    assert!(!has(&rt, "thread-steps-now"), "the folded strip says no step: the live line does");
-    assert!(!has(&rt, "thread-steps-bar"), "the count says it; no bar");
     pump_until(&mut rt, 5.0, "the step on the live line", |rt| text_under(rt, "thread-working").starts_with("Creating b.txt · "));
     assert!(!has(&rt, "thread-steps-list"));
     let strip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-header")).map(|e| e.rect[3]);

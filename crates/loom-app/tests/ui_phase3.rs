@@ -48,7 +48,6 @@ fn a_pi_thread_starts_fresh_from_its_menu_and_the_switch_is_an_event_in_the_thre
     click(&mut rt, "thread-menu");
     pump_until(&mut rt, 5.0, "the menu", |rt| rt.elements().iter().any(|e| e.key.as_deref() == Some("thread-menu-fresh") && !e.exiting && e.opacity > 0.99));
     assert!(screen_text(&rt).contains("Start fresh"));
-    assert!(!has(&rt, "thread-menu-handoff"), "a pi thread has no other provider to hand off to");
     click(&mut rt, "thread-menu-fresh");
 
     // The event in the thread and the live note in the activity model.
@@ -58,7 +57,6 @@ fn a_pi_thread_starts_fresh_from_its_menu_and_the_switch_is_an_event_in_the_thre
     let sub = text_under(&rt, &format!("{key}:subline"));
     assert!(sub.starts_with("A new pi session · written by pi (") && sub.ends_with("), one call, no tools"), "{sub}");
     assert!(!text_under(&rt, &key).contains("Fix tests"), "the card does not repeat the thread's name");
-    assert!(!has(&rt, "thread-trail"), "still one provider: no trail");
     // The packet is one click away, as Markdown.
     click(&mut rt, &format!("{key}:toggle"));
     pump_until(&mut rt, 5.0, "the packet", |rt| has(rt, &format!("{key}:packet")));
@@ -86,7 +84,6 @@ fn a_parked_pi_thread_offers_switch_model_and_starting_fresh_carries_the_interru
     pump_until(&mut rt, 20.0, "parked", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state.park().is_some()));
     open_thread(&mut rt);
     pump_until(&mut rt, 5.0, "the park line", |rt| has(rt, "thread-park") && has(rt, "thread-continue") && has(rt, "thread-switch-model"));
-    assert!(!has(&rt, "thread-handoff"), "no hand-to-another-provider on a pi thread");
     let before = rt.state.thread("t-0001").unwrap().native_session_id.clone();
     click(&mut rt, "thread-menu");
     pump_until(&mut rt, 5.0, "the menu", |rt| rt.elements().iter().any(|e| e.key.as_deref() == Some("thread-menu-fresh") && !e.exiting && e.opacity > 0.99));

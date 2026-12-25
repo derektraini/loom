@@ -1,0 +1,3 @@
+role = "worker"
+title = "A pipe hides the exit code of a failing check"
+seen = "368 Bash calls in 56 sessions piped a failing build or test, and the call looked like a success"
