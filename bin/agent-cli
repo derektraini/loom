@@ -9,6 +9,7 @@ A failed check adds why= and fix=. Exit: 0 ok, 1 check failed, 2 usage. Python 3
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -848,6 +849,52 @@ def _record_pass(base_ref, scope):
     return None
 
 
+def _shared_pass_path(env):
+    """Machine-wide record that a full gate passed on exactly this tree with this compiler, or None.
+
+    It sits beside the gate slot locks, so every checkout, worktree and thread sandbox can use it,
+    and macOS removes it when it goes unused for a few days.
+    """
+    tree = _git_lines(["rev-parse", "HEAD^{tree}"])
+    rc, rustc, _ = sh(["rustc", "-vV"], env=env, timeout=10)
+    if not tree or rc != 0 or not rustc.strip():
+        return None
+    key = hashlib.sha256(f"{tree[0]}\n{rustc}".encode()).hexdigest()[:32]
+    return gate_lock_dir() / "loom-gate-pass" / f"{key}.json"
+
+
+def _tree_dirty():
+    rc, out, _ = sh(["git", "status", "--porcelain"], timeout=10)
+    return rc != 0 or bool(out.strip())
+
+
+def _record_shared_pass(env, started):
+    """Let other checkouts of this exact tree reuse a full gate pass. Best effort. `started` is the
+    record path when the gate began: a tree that was dirty then, or moved since, proves nothing."""
+    if started is None or _tree_dirty() or _shared_pass_path(env) != started:
+        return
+    path = started
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"scope": "all", "checkout": ROOT.name, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _shared_pass_hit(env):
+    """A full gate pass that any checkout on this Mac recorded for this clean tree, else None."""
+    if os.environ.get("LOOM_GATE_NO_CACHE") == "1" or _tree_dirty():
+        return None
+    path = _shared_pass_path(env)
+    try:
+        rec = json.loads(path.read_text()) if path else None
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) and rec.get("scope") == "all" else None
+
+
 def _gate_cache_hit(base_ref):
     """Return the cached PASS record if the working tree is clean and base + code_patch_id match, else None."""
     if os.environ.get("LOOM_GATE_NO_CACHE") == "1" or not PASS_RECORD.is_file():
@@ -1199,13 +1246,14 @@ def _cmd_gate(a):
         scope, selected_ids = _select_gate_ids(verify_mod, changed, a.scenes_only, env, old_ref) if (a.changed or a.scenes_only) else ("all", None)
 
     if scope == "all" and a.milestone == "all" and not getattr(a, "no_cache", False):
-        cached_rec = _gate_cache_hit(base_ref)
+        cached_rec = _gate_cache_hit(base_ref) or _shared_pass_hit(env)
         if cached_rec is not None:
             emit(a, {
                 "ok": True,
                 "scope": scope,
                 "cached": True,
                 "cached_at": cached_rec.get("at"),
+                "cached_from": cached_rec.get("checkout"),
                 "static_failed": 0,
                 "pass": 0,
                 "fail": 0,
@@ -1217,6 +1265,10 @@ def _cmd_gate(a):
                 "rows": [],
             })
             return
+
+    shared_pass = None
+    if scope == "all" and a.milestone == "all" and not env.get("LOOM_ONLY") and not _tree_dirty():
+        shared_pass = _shared_pass_path(env)
 
     # 3. Acquire a budgeted gate slot before heavy checks (clippy, TLC, cargo test --no-run, verify).
     ensure_gate_slot(a)
@@ -1289,7 +1341,9 @@ def _cmd_gate(a):
     pass_note = None
     records = OK and not (a.only or a.failed or a.scenes_only)
     if records:
-        pass_note = _record_pass(base_ref, scope)
+        # One milestone's checks are not a full pass, so no later gate may reuse them.
+        pass_note = _record_pass(base_ref, scope) if a.milestone == "all" else f"milestone:{a.milestone}"
+        _record_shared_pass(env, shared_pass)
     emit(a, {
         "ok": OK,
         "scope": scope,

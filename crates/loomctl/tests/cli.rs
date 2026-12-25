@@ -557,7 +557,17 @@ fn update_reverts_same_version_tot_to_release_and_stages_with_sha256() {
     assert_eq!(sv["sha256"], expected_sha);
     assert_eq!(loom_core::build_identity::BuildIdentity::from_app_bundle(&staged).unwrap().channel, loom_core::build_identity::BuildChannel::Release);
     assert_eq!(loom_core::build_identity::BuildIdentity::from_app_bundle(&app).unwrap().channel, loom_core::build_identity::BuildChannel::Tot);
+    // An earlier staged bundle is replaced. Any other folder is refused, and keeps its files.
+    let again = fx.cmd(&["update", "--force", "--stage-to", staged.to_str().unwrap(), "--app", app.to_str().unwrap()]).env("PATH", &path_env).output().unwrap();
+    assert_eq!(again.status.code(), Some(0), "{}", String::from_utf8_lossy(&again.stderr));
     let _ = std::fs::remove_dir_all(&staged);
+    let papers = fx.dir.join("papers");
+    std::fs::create_dir_all(&papers).unwrap();
+    std::fs::write(papers.join("thesis.txt"), "three years").unwrap();
+    let refused = fx.cmd(&["update", "--force", "--stage-to", papers.to_str().unwrap(), "--app", app.to_str().unwrap()]).env("PATH", &path_env).output().unwrap();
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Refusing to overwrite"), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(std::fs::read_to_string(papers.join("thesis.txt")).unwrap(), "three years");
 
     // 2. Direct `loomctl update` from ToT 0.10.0 -> Release 0.10.0 restores Channel::Release.
     let out = fx.cmd(&["update", "--json", "--app", app.to_str().unwrap()]).env("PATH", &path_env).output().unwrap();

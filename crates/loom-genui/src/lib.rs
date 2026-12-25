@@ -425,6 +425,14 @@ pub struct ChoiceOption {
     pub confirm: Option<String>,
 }
 
+/// One option of a `Select`, `Segmented`, or `Radio`: `label` is shown, `value` is submitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldOption {
+    pub label: String,
+    pub value: String,
+    pub description: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuggestionItem {
     pub label: String,
@@ -538,15 +546,15 @@ pub enum Node {
     Select {
         label: String,
         bind: String,
-        options: Vec<String>,
+        options: Vec<FieldOption>,
         value: String,
         required: bool,
     },
-    Segmented { label: String, bind: String, options: Vec<String>, value: String },
+    Segmented { label: String, bind: String, options: Vec<FieldOption>, value: String },
     Radio {
         label: String,
         bind: String,
-        options: Vec<String>,
+        options: Vec<FieldOption>,
         value: String,
         required: bool,
     },
@@ -1123,6 +1131,19 @@ root = Form([
                 "Submit",
             ]
         );
+    }
+
+    #[test]
+    fn pickers_take_strings_and_the_documented_label_value_options() {
+        for name in ["Select", "Radio", "Segmented"] {
+            let doc = parse(&format!(r#"root = {name}("Env", [{{label: "Production", value: "prod", description: "Live"}}, {{label: "Staging"}}, "dev"], value: "Production")"#), false).unwrap();
+            let (Node::Select { options, value, .. } | Node::Radio { options, value, .. } | Node::Segmented { options, value, .. }) = &doc.root else { panic!("{:?}", doc.root) };
+            let pairs: Vec<(&str, &str)> = options.iter().map(|o| (o.label.as_str(), o.value.as_str())).collect();
+            assert_eq!(pairs, [("Production", "prod"), ("Staging", "Staging"), ("dev", "dev")], "{name}");
+            assert_eq!(options[0].description.as_deref(), Some("Live"));
+            assert_eq!(value, "prod", "{name}: a label also names the starting value");
+            assert!(bad(&format!(r#"root = {name}("Env", [{{color: "red"}}, "b"])"#)).contains("label"), "{name}");
+        }
     }
 
     #[test]

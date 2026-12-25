@@ -310,18 +310,18 @@ impl Hub {
         if p.meta.status != ProjectStatus::Active || p.meta.freeze_new_threads {
             return;
         }
-        if self.scheduled_slot_busy(slug) || self.has_queued_interactive(slug) || !self.has_slot_for(slug, "") {
-            return;
-        }
-        let next_idx = p
+        let Some(idx) = p
             .schedules
             .jobs
             .iter()
             .enumerate()
             .filter(|(_, j)| (!j.paused || j.pending_manual) && j.active_tid.is_none() && j.queued_due_at.is_some())
             .min_by_key(|(_, j)| (!j.pending_manual, j.queued_due_at.unwrap_or(i64::MAX)))
-            .map(|(i, _)| i);
-        let Some(idx) = next_idx else { return };
+            .map(|(i, _)| i) else { return };
+        // The slot checks read every thread of every project on each tick: run them only for a due job.
+        if self.scheduled_slot_busy(slug) || self.has_queued_interactive(slug) || !self.has_slot_for(slug, "") {
+            return;
+        }
         self.launch_scheduled_job(slug, idx);
     }
 

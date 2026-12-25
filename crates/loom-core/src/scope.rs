@@ -228,11 +228,7 @@ impl<'a> Ctx<'a> {
         if raw.is_empty() || raw.contains("$(") || raw.contains('`') || raw.contains("://") {
             return None;
         }
-        let expanded = if raw == "~" {
-            self.home.display().to_string()
-        } else if let Some(rest) = raw.strip_prefix("~/") {
-            format!("{}/{rest}", self.home.display())
-        } else if let Some(user) = raw.strip_prefix('~') {
+        let expanded = if let Some(user) = raw.strip_prefix('~').filter(|u| !u.is_empty() && !u.starts_with('/')) {
             // `~user`: another user's home folder.
             format!("/Users/{user}")
         } else {
@@ -252,9 +248,17 @@ impl<'a> Ctx<'a> {
         if expanded.contains('$') {
             return None;
         }
-        let p = PathBuf::from(&expanded);
-        let abs = if p.is_absolute() { p } else { base.join(p) };
-        Some(canon(&normalize(&abs)))
+        Some(self.resolve_literal(&expanded, base))
+    }
+
+    /// Resolve a file tool's path. No shell reads it, so `$`, backticks and `$(` are ordinary
+    /// characters in a file name (`routes/$id.tsx`); only a leading `~` is expanded.
+    fn resolve_literal(&self, raw: &str, base: &Path) -> PathBuf {
+        let expanded = match raw.trim().strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", self.home.display()),
+            _ => raw.trim().to_owned(),
+        };
+        canon(&normalize(&base.join(expanded)))
     }
 
     /// Record what touching `p` means, if anything.
@@ -309,7 +313,8 @@ impl<'a> Ctx<'a> {
         if raw.trim().is_empty() {
             self.out.push(Finding::AlwaysAsk("The call names no file path Loom can check.".into()));
         } else {
-            self.touch_word(raw, base, access, Kind::File);
+            let p = self.resolve_literal(raw, base);
+            self.touch(&p, access, Kind::File);
         }
     }
 
@@ -333,7 +338,7 @@ fn findings(tool: &str, input: &serde_json::Value, cwd: &Path, home: &Path, read
         let p = field("file_path");
         if !p.is_empty() { p } else { field("path") }
     };
-    let base = cx.cwd.clone();
+    let mut base = cx.cwd.clone();
     match tool.to_ascii_lowercase().as_str() {
         "read" | "notebookread" => {
             let f = if tool.eq_ignore_ascii_case("read") { path_field() } else { field("notebook_path") };
@@ -344,19 +349,21 @@ fn findings(tool: &str, input: &serde_json::Value, cwd: &Path, home: &Path, read
         "glob" | "grep" | "find" | "ls" => {
             let path = field("path");
             if !path.is_empty() {
-                let kind = if cx.resolve(&path, &base).is_some_and(|p| p.is_file()) { Kind::File } else { Kind::Dir };
-                cx.touch_word(&path, &base, Access::Read, kind);
+                let p = cx.resolve_literal(&path, &base);
+                let kind = if p.is_file() { Kind::File } else { Kind::Dir };
+                cx.touch(&p, Access::Read, kind);
             }
             let pattern = field("pattern");
             if (tool.eq_ignore_ascii_case("glob") || tool.eq_ignore_ascii_case("find")) && (pattern.starts_with('/') || pattern.starts_with('~')) {
                 // The fixed part of the pattern, before its first wildcard.
                 let fixed: Vec<&str> = pattern.split('/').take_while(|c| !c.contains(['*', '?', '[', '{'])).collect();
                 let fixed = fixed.join("/");
-                cx.touch_word(if fixed.is_empty() { "/" } else { &fixed }, &base, Access::Read, Kind::Dir);
+                let p = cx.resolve_literal(if fixed.is_empty() { "/" } else { &fixed }, &base);
+                cx.touch(&p, Access::Read, Kind::Dir);
             }
         }
         "bash" => match input.get("command").and_then(|v| v.as_str()) {
-            Some(command) => bash(&mut cx, command),
+            Some(command) => bash(&mut cx, command, &mut base, 0),
             None => cx.out.push(Finding::AlwaysAsk("The call has no command Loom can read.".into())),
         },
         low if INERT_TOOLS.contains(&low) || crate::steps::is_list_tool(tool) => {}
@@ -379,13 +386,23 @@ pub(crate) enum Tok {
 /// Split a command line into words, separators and redirections. Quotes group; substitutions
 /// (`$(...)`, backticks) stay inside their word; here-document bodies are skipped.
 pub(crate) fn tokenize(src: &str) -> Vec<Tok> {
-    lex(src).0
+    lex(src).toks
+}
+
+/// What [`lex`] read: the tokens, the commands inside substitutions, and why the command could not
+/// be read to its end, if it could not.
+struct Lexed {
+    toks: Vec<Tok>,
+    /// The text inside each `$(...)`, `<(...)` and backtick pair, which a shell also runs.
+    subs: Vec<String>,
+    incomplete: Option<&'static str>,
 }
 
 struct Lexer {
     c: Vec<char>,
     i: usize,
     out: Vec<Tok>,
+    subs: Vec<String>,
     word: String,
     in_word: bool,
     heredocs: Vec<String>,
@@ -423,10 +440,15 @@ impl Lexer {
         self.in_word = true;
         self.i += 1;
         while self.i < self.c.len() && self.c[self.i] != '"' {
-            if self.c[self.i] == '\\' && self.i + 1 < self.c.len() {
-                self.i += 1;
+            match self.c[self.i] {
+                '$' if self.c.get(self.i + 1) == Some(&'(') => self.scan_subst(),
+                '`' => self.scan_backtick(),
+                '\\' if self.i + 1 < self.c.len() => {
+                    self.i += 1;
+                    self.word.push(self.c[self.i]);
+                }
+                ch => self.word.push(ch),
             }
-            self.word.push(self.c[self.i]);
             self.i += 1;
         }
         if self.i >= self.c.len() {
@@ -437,6 +459,7 @@ impl Lexer {
     fn scan_subst(&mut self) {
         self.in_word = true;
         let (mut depth, mut closed) = (0usize, false);
+        let body = self.i + 2;
         while self.i < self.c.len() {
             self.word.push(self.c[self.i]);
             match self.c[self.i] {
@@ -476,7 +499,13 @@ impl Lexer {
             }
             self.i += 1;
         }
-        if !closed && self.incomplete.is_none() {
+        if closed {
+            let inner = &self.c[body..self.i];
+            // `$((1 << 3))` is arithmetic, not a command.
+            if !(inner.first() == Some(&'(') && inner.last() == Some(&')')) {
+                self.subs.push(inner.iter().collect());
+            }
+        } else if self.incomplete.is_none() {
             self.incomplete = Some("a $( is never closed");
         }
     }
@@ -536,10 +565,11 @@ impl Lexer {
             self.i += 1;
             op.push(self.c[self.i]);
         }
-        if op.ends_with("<<") || op.ends_with("<<-") {
-            self.want_delim = true;
-        } else if op.ends_with("<<<") {
+        // A here-string (`<<<`) also ends with `<<`, so it is tested first.
+        if op.ends_with("<<<") {
             self.out.push(Tok::Redir("<<<".into()));
+        } else if op.ends_with("<<") {
+            self.want_delim = true;
         } else {
             self.out.push(Tok::Redir(op));
         }
@@ -548,12 +578,21 @@ impl Lexer {
         self.in_word = true;
         self.word.push('`');
         self.i += 1;
+        let mut inner = String::new();
         while self.i < self.c.len() && self.c[self.i] != '`' {
+            // Inside backticks a backslash escapes a backtick, `$` or another backslash.
+            if self.c[self.i] == '\\' && self.c.get(self.i + 1).is_some_and(|n| matches!(n, '`' | '$' | '\\')) {
+                self.word.push('\\');
+                self.i += 1;
+            }
             self.word.push(self.c[self.i]);
+            inner.push(self.c[self.i]);
             self.i += 1;
         }
         if self.i >= self.c.len() {
             self.incomplete = Some("a backtick is never closed");
+        } else {
+            self.subs.push(inner);
         }
         self.word.push('`');
     }
@@ -572,17 +611,19 @@ impl Lexer {
     }
 }
 
-/// [`tokenize`], plus why the command could not be read to its end, if it could not: an open
-/// quote, an open `$(` or backtick, a trailing backslash, a here-document that never closes, or
-/// a command past the size bounds. Whatever was read is still returned.
-fn lex(src: &str) -> (Vec<Tok>, Option<&'static str>) {
+/// [`tokenize`], plus the commands inside substitutions, and why the command could not be read to
+/// its end, if it could not: an open quote, an open `$(` or backtick, a trailing backslash, a
+/// here-document that never closes, or a command past the size bounds. Whatever was read is still
+/// returned.
+fn lex(src: &str) -> Lexed {
     if src.len() > MAX_SHELL_BYTES {
-        return (Vec::new(), Some("it is too long to check"));
+        return Lexed { toks: Vec::new(), subs: Vec::new(), incomplete: Some("it is too long to check") };
     }
     let mut lx = Lexer {
         c: src.chars().collect(),
         i: 0,
         out: Vec::new(),
+        subs: Vec::new(),
         word: String::new(),
         in_word: false,
         heredocs: Vec::new(),
@@ -625,7 +666,7 @@ fn lex(src: &str) -> (Vec<Tok>, Option<&'static str>) {
     if lx.want_delim || !lx.heredocs.is_empty() {
         lx.incomplete = Some("a here-document is never closed");
     }
-    (lx.out, lx.incomplete)
+    Lexed { toks: lx.out, subs: lx.subs, incomplete: lx.incomplete }
 }
 
 /// One simple command: its words, its redirections, and the separator that ended it.
@@ -660,8 +701,25 @@ pub(crate) fn split(toks: Vec<Tok>) -> Vec<Simple> {
     out
 }
 
+/// The options of a command that runs another command, which take the next word as their value.
+/// `None` for a word that is not such a wrapper.
+fn wrapper_value_options(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "sudo" | "doas" => &["-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t"],
+        "env" => &["-u", "-C", "--unset", "--chdir"],
+        "nice" => &["-n"],
+        "timeout" | "gtimeout" => &["-k", "-s", "--kill-after", "--signal"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        "caffeinate" => &["-t", "-w"],
+        "xcrun" => &["--sdk", "--toolchain", "-sdk", "-toolchain"],
+        "xargs" => &["-I", "-L", "-n", "-P", "-d", "-E", "-J", "-R", "-S", "-s"],
+        "setsid" => &[],
+        _ => return None,
+    })
+}
+
 /// The command's own words: shell keywords, variable assignments and wrappers (`env`, `time`,
-/// `nohup`, `command`, `exec`, `nice`) stripped. Returns whether `sudo` was among them.
+/// `nohup`, `nice`, `timeout`, `xargs`, `xcrun`…) stripped. Returns whether `sudo` was among them.
 pub(crate) fn strip_prefix(words: &[String]) -> (bool, &[String]) {
     let mut sudo = false;
     let mut i = 0;
@@ -670,26 +728,54 @@ pub(crate) fn strip_prefix(words: &[String]) -> (bool, &[String]) {
         let assignment = w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
         if ["if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "fi", "done", "esac", "time", "nohup", "command", "exec", "builtin"].contains(&w) || assignment {
             i += 1;
-        } else if w == "sudo" || w == "doas" {
-            sudo = true;
+        } else if let Some(takes_value) = wrapper_value_options(name_of(w)) {
+            let name = name_of(w);
+            sudo |= name == "sudo" || name == "doas";
             i += 1;
             while i < words.len() && words[i].starts_with('-') {
-                // `-u user` takes a value.
-                if ["-u", "-g", "-C"].contains(&words[i].as_str()) {
-                    i += 1;
-                }
-                i += 1;
+                i += if takes_value.contains(&words[i].as_str()) { 2 } else { 1 };
             }
-        } else if w == "env" || w == "nice" {
-            i += 1;
-            while i < words.len() && words[i].starts_with('-') {
+            if name.ends_with("timeout") {
+                // The duration.
                 i += 1;
             }
         } else {
             break;
         }
     }
-    (sudo, &words[i..])
+    (sudo, words.get(i..).unwrap_or(&[]))
+}
+
+/// The script that `sh -c`, `bash -lc`, `env -S` or `eval` runs, if `name` is one of them and has
+/// one.
+pub(crate) fn inline_script(name: &str, args: &[String]) -> Option<String> {
+    if name == "eval" {
+        return Some(args.join(" "));
+    }
+    if name == "env" {
+        let i = args.iter().position(|a| a == "--split-string" || a.starts_with("--split-string=") || a.starts_with("-S"))?;
+        // A command before it means that the `-S` belongs to that command.
+        let before: Vec<String> = std::iter::once(name.to_owned()).chain(args[..i].iter().cloned()).collect();
+        if !strip_prefix(&before).1.is_empty() {
+            return None;
+        }
+        let glued = args[i].strip_prefix("--split-string").or_else(|| args[i].strip_prefix("-S")).unwrap_or_default();
+        return Some(format!("{} {}", glued.trim_start_matches('='), args[i + 1..].join(" ")));
+    }
+    if !["sh", "bash", "zsh", "dash", "ksh", "fish"].contains(&name) {
+        return None;
+    }
+    let mut it = args.iter().skip_while(|a| !(a.starts_with('-') && !a.starts_with("--") && a.contains('c')));
+    it.next()?;
+    // More options may stand between `-c` and the script (`bash -c -o pipefail '…'`).
+    while let Some(a) = it.next() {
+        if a == "-o" || a == "+o" {
+            it.next();
+        } else if !a.starts_with(['-', '+']) {
+            return Some(a.clone());
+        }
+    }
+    None
 }
 
 pub(crate) fn name_of(w: &str) -> &str {
@@ -813,6 +899,35 @@ fn check_git(cx: &mut Ctx, args: &[String]) {
     cx.out.push(Finding::AlwaysAsk(reason.into()));
 }
 
+/// One command's words, wrappers and all: what it is, and what it touches.
+fn check_words(cx: &mut Ctx, base: &mut PathBuf, words: &[String], depth: usize) {
+    if let Some(script) = words.iter().enumerate().find_map(|(i, w)| (name_of(w) == "env").then(|| inline_script("env", &words[i + 1..]))?) {
+        bash(cx, &script, &mut base.clone(), depth + 1);
+    }
+    let (sudo, words) = strip_prefix(words);
+    if sudo {
+        cx.out.push(Finding::AlwaysAsk("It runs a command with sudo.".into()));
+    }
+    let Some((first, args)) = words.split_first() else { return };
+    let name = name_of(first);
+    if let Some(script) = inline_script(name, args) {
+        if name == "eval" {
+            bash(cx, &script, base, depth + 1);
+        } else {
+            // A child shell: its `cd` does not move this one.
+            bash(cx, &script, &mut base.clone(), depth + 1);
+        }
+        return;
+    }
+    check_simple_cmd(cx, base, name, args);
+    if ["find", "bfs", "gfind"].contains(&name) {
+        for (i, _) in args.iter().enumerate().filter(|(_, a)| ["-exec", "-execdir", "-ok", "-okdir"].contains(&a.as_str())) {
+            let run: Vec<String> = args[i + 1..].iter().take_while(|a| *a != ";" && *a != "+").cloned().collect();
+            check_words(cx, &mut base.clone(), &run, depth);
+        }
+    }
+}
+
 fn check_simple_cmd(cx: &mut Ctx, base: &mut PathBuf, name: &str, args: &[String]) {
     let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
     if check_pkg_manager(cx, name, args, &plain) {
@@ -872,19 +987,31 @@ fn check_simple_cmd(cx: &mut Ctx, base: &mut PathBuf, name: &str, args: &[String
 }
 
 fn check_download_output(cx: &mut Ctx, base: &Path, name: &str, args: &[String]) {
+    // curl's `-O` takes no value: it names the file after the URL.
+    let (short, long): (&[char], &[&str]) = if name == "curl" { (&['o'], &["--output", "--output-dir"]) } else { (&['O', 'P', 'o', 'a'], &["--output-document", "--directory-prefix", "--output-file", "--append-output"]) };
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if ["-o", "--output", "-O", "--output-document", "-P", "--directory-prefix"].contains(&a.as_str())
-            && !(name == "curl" && a == "-O")
-            && let Some(p) = it.next()
-        {
+        let value = if a.starts_with("--") {
+            let (flag, v) = a.split_once('=').unwrap_or((a, ""));
+            long.contains(&flag).then_some(v)
+        } else {
+            // `-o file`, `-ofile`, or the last flag of a cluster (`-sSLo file`). After a flag that
+            // takes a value of its own (`-Hfoo`), an `o` belongs to that value.
+            let cluster = a.strip_prefix('-').and_then(|c| c.split_once(short));
+            cluster.filter(|(before, _)| before.chars().all(|c| c.is_ascii_alphabetic() && !"AbcCdDeEFHKmQrtTuUwxXyYz".contains(c))).map(|(_, v)| v)
+        };
+        if let Some(p) = if value == Some("") { it.next().map(String::as_str) } else { value } {
             cx.touch_word(p, base, Access::Write, Kind::File);
         }
     }
 }
 
-fn bash(cx: &mut Ctx, command: &str) {
-    let (toks, incomplete) = lex(command);
+fn bash(cx: &mut Ctx, command: &str, base: &mut PathBuf, depth: usize) {
+    if depth > MAX_SUBST_DEPTH {
+        cx.out.push(Finding::AlwaysAsk("Loom could not read the whole command (its commands are nested too deep to check), so it always asks.".into()));
+        return;
+    }
+    let Lexed { toks, subs, incomplete } = lex(command);
     if let Some(why) = incomplete {
         cx.out.push(Finding::AlwaysAsk(format!("Loom could not read the whole command ({why}), so it always asks.")));
     }
@@ -899,22 +1026,18 @@ fn bash(cx: &mut Ctx, command: &str) {
     if substituted && names.iter().any(|n| SHELLS.contains(&n.as_str())) {
         cx.out.push(Finding::AlwaysAsk("It runs a downloaded script in a shell.".into()));
     }
-    let mut base = cx.cwd.clone();
+    for sub in &subs {
+        bash(cx, sub, &mut base.clone(), depth + 1);
+    }
     for c in &cmds {
         for (op, target) in &c.redirs {
             if (op.contains('&') && !op.starts_with('&') && (target.chars().all(|d| d.is_ascii_digit()) || target == "-")) || op == "<<<" {
                 continue;
             }
             let access = if op.contains('>') { Access::Write } else { Access::Read };
-            cx.touch_word(target, &base, access, Kind::File);
+            cx.touch_word(target, base, access, Kind::File);
         }
-        let (sudo, words) = strip_prefix(&c.words);
-        if sudo {
-            cx.out.push(Finding::AlwaysAsk("It runs a command with sudo.".into()));
-        }
-        if let Some(first) = words.first() {
-            check_simple_cmd(cx, &mut base, name_of(first), &words[1..]);
-        }
+        check_words(cx, base, &c.words, depth);
     }
 }
 
@@ -1328,7 +1451,7 @@ mod tests {
             "cat <(echo x)",
             "echo hi # a comment with 'an apostrophe",
         ] {
-            let (_, incomplete) = lex(cmd);
+            let incomplete = lex(cmd).incomplete;
             assert_eq!(incomplete, None, "{cmd}");
             assert!(bash(&f, cmd).is_inside(), "{cmd}: {:?}", bash(&f, cmd));
         }
@@ -1364,6 +1487,91 @@ mod tests {
             "git stash push -m x",
         ] {
             assert!(!bash(&f, cmd).is_always_ask(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn file_tools_read_dollar_and_backtick_in_a_path_as_ordinary_characters() {
+        let f = fx();
+        for (tool, path) in [("Write", "/etc/a$b"), ("Edit", "/etc/a`b"), ("Write", "/Volumes/X/$(x).txt"), ("Read", "/etc/$x"), ("Grep", "/etc/$x")] {
+            let r = reach(&f, tool, json!({"file_path": path, "path": path}));
+            assert!(r.is_always_ask(), "{tool} {path}: {r:?}");
+        }
+        for path in ["~/other/routes/$id.tsx", "../other/$id.tsx", "~/a://b/c.txt"] {
+            let r = reach(&f, "Write", json!({"file_path": path}));
+            assert!(r.grant().is_some(), "{path}: {r:?}");
+        }
+        for path in ["src/routes/$id.tsx", "src/$(x).ts", "src/a`b.ts", "$HOME/x.ts"] {
+            assert!(reach(&f, "Write", json!({"file_path": path})).is_inside(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_command_inside_a_shell_wrapper_or_substitution_is_judged_like_the_bare_command() {
+        let f = fx();
+        let push = "git push origin main";
+        for cmd in [
+            format!("bash -c '{push}'"),
+            format!("sh -c \"{push}\""),
+            format!("/bin/zsh -lc '{push}'"),
+            format!("bash -o pipefail -c '{push}'"),
+            format!("bash -c -o pipefail '{push}'"),
+            format!("bash -c \"sh -c '{push}'\""),
+            format!("eval '{push}'"),
+            format!("eval {push}"),
+            format!("echo $({push})"),
+            format!("echo \"$({push})\""),
+            format!("echo `{push}`"),
+            format!("echo \"`{push}`\""),
+            format!("cat <({push})"),
+            format!("x=$({push}) ls"),
+            format!("nice -n 10 {push}"),
+            format!("env -u FOO A=1 {push}"),
+            format!("timeout -k 5 60 {push}"),
+            format!("/usr/bin/env {push}"),
+            format!("xcrun bash -c '{push}'"),
+            format!("env -S '{push}'"),
+            format!("env -i -u FOO -S'{push}' --force"),
+            format!("caffeinate -i {push}"),
+            format!("echo x | xargs -n 1 {push}"),
+            format!("find . -name x -exec sh -c '{push}' \\;"),
+            format!("cat <<< hi\n{push}\nhi"),
+        ] {
+            let r = bash(&f, &cmd);
+            assert!(r.is_always_ask() && r.reason() == "It pushes to a remote.", "{cmd}: {r:?}");
+        }
+        let bare = bash(&f, "rm -rf ~/Documents/x").grant().unwrap().clone();
+        assert_eq!(bash(&f, "sh -c 'rm -rf ~/Documents/x'").grant(), Some(&bare));
+        // `cd` in a child shell does not move the parent; `eval` does.
+        assert!(bash(&f, "sh -c 'cd /tmp' && touch x").is_inside());
+        assert_eq!(bash(&f, "eval 'cd ~/other' && touch x"), bash(&f, "cd ~/other && touch x"));
+        // Still inside: the same forms around ordinary commands.
+        for cmd in [
+            "bash -c 'cargo test'",
+            "bash scripts/check.sh -c",
+            "sh -c 'echo \"$1\"' _ /x",
+            "echo $((1 << 3)) \"$((2 > 1))\"",
+            "cat <<< hi",
+            "echo \"$(git rev-parse HEAD)\" 'not $(git push) run'",
+            "nice -n 10 cargo build",
+            "timeout 60 cargo test",
+            "env A=1 sort -S 'git push origin main'",
+            "find . -name '*.rs' -exec grep -l foo {} +",
+        ] {
+            assert!(bash(&f, cmd).is_inside(), "{cmd}: {:?}", bash(&f, cmd));
+        }
+        let deep = (0..=MAX_SUBST_DEPTH).fold(push.to_owned(), |c, _| format!("eval {c}"));
+        assert!(bash(&f, &deep).is_always_ask());
+    }
+
+    #[test]
+    fn downloads_are_judged_by_where_they_write_however_the_flag_is_spelled() {
+        let f = fx();
+        for cmd in ["curl https://x --output=/etc/hosts", "curl https://x -o/etc/hosts", "curl -sSLo /etc/hosts https://x", "curl --output /etc/hosts https://x", "wget -O/etc/hosts https://x", "wget --output-document=/etc/hosts https://x", "wget -qO /etc/hosts https://x", "wget -P /etc https://x", "wget -o /etc/hosts https://x", "wget -qa/etc/hosts https://x", "wget --output-file=/etc/hosts https://x"] {
+            assert!(bash(&f, cmd).is_always_ask(), "{cmd}");
+        }
+        for cmd in ["curl -o out.html https://x", "curl -sSLO https://x/y", "curl -Hfoo https://x", "wget -qO- https://x", "wget -o log.txt https://x"] {
+            assert!(bash(&f, cmd).is_inside(), "{cmd}: {:?}", bash(&f, cmd));
         }
     }
 

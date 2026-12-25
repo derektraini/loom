@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use loom_core::hub::{Command, Route};
+use loom_core::hub::{Command, Route, SendMode};
 use loom_core::model::StateKind::*;
 use serde_json::json;
 
@@ -728,8 +728,12 @@ fn read_github_can_be_preempted_by_steer_and_reports_cancelled_user_question_on_
 
     h.send("kick off");
     h.wait("background gh started", 20.0, |_| started_file.exists());
-    h.send("urgent question");
-    h.wait("urgent question answered without waiting for gh", 10.0, |h| h.conv_has("coordinator", "Answered immediately."));
+    // Enter (`Steer`) preempts the background read. `h.send` uses `SendMode::Now`, which waits for
+    // it, so the answer came only when `gh` hit its 15 s limit.
+    let asked = std::time::Instant::now();
+    h.cmd(Command::Send { slug: "demo".into(), target: loom_core::model::Target::Coordinator, text: "urgent question".into(), mode: SendMode::Steer });
+    h.wait("urgent question answered without waiting for gh", 4.0, |h| h.conv_has("coordinator", "Answered immediately."));
+    assert!(asked.elapsed() < loom_core::pr::GH_READ_TIMEOUT, "the answer waited for gh: {:?}", asked.elapsed());
 
     let _ = std::fs::remove_file(&started_file);
     h.send("check prs now");

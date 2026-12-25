@@ -347,7 +347,7 @@ fn wait_bounded(child: &mut std::process::Child, args: &[&str], timeout: Duratio
 
 /// Run a non-interactive git command with a bounded timeout and process-group kill on timeout.
 pub fn run_git_bounded(dir: &Path, args: &[&str], timeout: Duration) -> Result<git::Out> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(loom_engine::resolve::git_program());
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -705,7 +705,7 @@ mod tests {
     use std::fs;
 
     fn test_git(dir: &Path, args: &[&str]) -> git::Out {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
