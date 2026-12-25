@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use loom_app::state::{Screen, SettingsTab};
+use loom_core::hub::{Command, ProjectEdit};
 use loom_core::model::{INSTRUCTIONS_LIMIT, StateKind};
 use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
@@ -1338,6 +1339,54 @@ fn quiet_reports_toggle_in_thread_menu_persists_and_shows_pill() {
 
     click(&mut rt, "thread-details-quiet-toggle");
     pump_until(&mut rt, 5.0, "quiet disabled", |rt| rt.state.thread("t-0001").is_some_and(|t| !t.quiet) && text_under(rt, "thread-details-quiet").contains("Off"));
+}
+
+#[test]
+fn a_settings_visit_never_undoes_a_change_made_elsewhere() {
+    let f = Fake::new("settings-stale-drafts", json!([]));
+    let mut rt = f.boot();
+    create_project_with_repo(&mut rt, "Demo", &f.repo);
+    let elsewhere = |rt: &mut rune::Runtime<loom_app::state::UiState>, goal: &str, setup: &str| {
+        let mut repos = rt.state.project().unwrap().repos.clone();
+        repos[0].setup_cmd = setup.into();
+        for edit in [ProjectEdit::Goal(goal.into()), ProjectEdit::Repos(repos)] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: edit.clone() }));
+        }
+        pump_until(rt, 5.0, "the change arrived", |rt| rt.state.project().is_some_and(|p| p.goal == goal && p.repos[0].setup_cmd == setup));
+    };
+    let open = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        rt.update(|s, _| {
+            s.load_settings_drafts();
+            s.screen = Screen::Settings;
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let saved = |rt: &mut rune::Runtime<loom_app::state::UiState>| {
+        // A later edit that lands proves that nothing sent on leaving is still on its way.
+        for name in ["Later", "Demo"] {
+            rt.update(|s, _| s.send(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Name(name.into()) }));
+            pump_until(rt, 5.0, "the hub caught up", |rt| rt.state.project().is_some_and(|p| p.name == name));
+        }
+        let p = rt.state.project().unwrap();
+        (p.goal.clone(), p.repos[0].setup_cmd.clone())
+    };
+
+    // Changed between two visits.
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    elsewhere(&mut rt, "Ship it", "npm ci");
+    open(&mut rt);
+    rt.update(|s, _| s.leave_settings());
+    assert_eq!(saved(&mut rt), ("Ship it".into(), "npm ci".into()));
+
+    // Changed during a visit: clean fields follow, and the user's own edit still wins.
+    open(&mut rt);
+    rt.update(|s, _| s.goal_edit = rune::TextEdit::new("Mine"));
+    elsewhere(&mut rt, "Theirs", "make deps");
+    rt.update(|s, _| s.leave_settings());
+    pump_until(&mut rt, 5.0, "the user's edit saved", |rt| rt.state.project().is_some_and(|p| p.goal == "Mine"));
+    assert_eq!(saved(&mut rt), ("Mine".into(), "make deps".into()));
+    loom_app::bridge::shutdown(&mut rt.state);
 }
 
 #[test]
