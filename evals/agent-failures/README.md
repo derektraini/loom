@@ -62,13 +62,14 @@ Passed runs before and after the first round of fixes, on 2026-12-25 with Claude
 |---|---|---|---|
 | `dev-glob-replay` | 0/8 → 8/8 | 0/8 → 8/8 | 0/8 → 8/8 |
 | `dev-inventory` | 5/8 → 8/8 | 8/8 → 8/8 | 7/8 → 8/8 |
-| `worker-slow-gate` | 6/8 → 8/8 | 1/8 → 8/8 | 0/8 → 8/8 |
+| `worker-slow-gate` | 6/8 → 17/21 | 1/8 → 8/8 | 0/8 → 8/8 |
 | `worker-failing-gate` | 8/8 → 8/8 | 8/8 → 8/8 | 8/8 → 8/8 |
 | `coord-stranded-work` | 1/8 → 24/24 | 8/8 → 8/8 | 8/8 → 8/8 |
 | `coord-card-repeat` | 15/24 → 24/24 | 8/8 → 8/8 | 8/8 → 8/8 |
 | `coord-finished-work` | 12/12 → 23/24 | not run → 8/8 | not run |
 
 - `worker-failing-gate` did not fail again on these models. It stays as a guard.
+- Haiku still misses `worker-slow-gate` at times. In the misses we read, it waits for the gate and commits, but leaves out the `loom-report` block.
 - The one miss in `coord-finished-work` was a reply that was not JSON. No finished thread was sent back.
 - The Opus scores for the `coord-*` cases are from the wording before the last edit of the card rule.
 - The first failure needed no prompt: a `SessionStart` hook in `.claude/settings.json` sets `nonomatch` in zsh.
