@@ -213,3 +213,71 @@ fn expanding_a_large_tool_run_stays_anchored_and_opens_within_doherty_threshold(
     }
     assert!(find_rect(&rt, &first_call_key).is_none(), "collapsed run should unmount child calls");
 }
+
+/// Median and best frame time with the Tooling notes list open, in milliseconds.
+#[cfg(test)]
+fn tooling_notes_frame(root: &std::path::Path, notes: usize, repos: usize) -> (f64, f64) {
+    let mut paths = Vec::new();
+    for i in 0..repos {
+        let dir = root.join(format!("r{i}"));
+        std::fs::create_dir_all(dir.join("docs")).expect("repo folder");
+        for doc in ["AGENTS.md", "CLAUDE.md", "docs/DESIGN.md"] {
+            std::fs::write(dir.join(doc), "# Rules\n\nUse tabs.\n").expect("repo document");
+        }
+        paths.push(dir.to_string_lossy().into_owned());
+    }
+    let init = move || {
+        let mut s = initial_state(Boot { home: None, providers: None, hub: false });
+        (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "overview-groups").expect("overview-groups scene").1)(&mut s);
+        let slug = s.current.clone().expect("current project");
+        let p = s.projects.iter_mut().find(|p| p.slug == slug).expect("project");
+        let proto = p.repos[0].clone();
+        p.repos = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let mut r = proto.clone();
+                r.name = format!("r{i}");
+                r.path.clone_from(path);
+                r
+            })
+            .collect();
+        s.view_mut().expect("project view").friction = (0..notes)
+            .map(|i| loom_core::model::FrictionEntry {
+                ts: i as i64,
+                thread: "t-1003".into(),
+                turn: 1,
+                what: format!("The browser helper lost its window on attempt {i}"),
+                evidence: "A retry worked after a restart".into(),
+            })
+            .collect();
+        s.open_menu = Some(loom_app::view::overview::FRICTION_MENU.to_owned());
+        s
+    };
+    let mut rt = App::new(loom_app::spec()).init(init).headless_runtime(loom_app::SIZE, Env::new(false, 2.0));
+    for i in 0..30 {
+        rt.frame(if i == 0 { 0.0 } else { 1.0 / 60.0 });
+    }
+    assert!(rt.find("overview-friction-item:0").is_some(), "the Tooling notes list is open");
+    let mut ms: Vec<f64> = (0..60)
+        .map(|i| {
+            let t0 = Instant::now();
+            rt.update(move |s, _| s.view_mut().unwrap().stream = format!("streaming {i}"));
+            rt.frame(1.0 / 60.0);
+            t0.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    (ms[ms.len() / 2], ms[0])
+}
+
+#[test]
+#[ignore = "Tooling notes frame benchmark, run on demand with --profile bench-ui"]
+fn bench_tooling_notes_frame() {
+    let root = std::env::temp_dir().join(format!("loom-notes-bench-{}", std::process::id()));
+    for (notes, repos) in [(5, 1), (20, 1), (20, 5), (200, 1), (200, 5)] {
+        let (median, min) = tooling_notes_frame(&root, notes, repos);
+        println!("TOOLING_NOTES notes={notes} repos={repos} median={median:.2} min={min:.2}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
