@@ -13,7 +13,7 @@ python3 run.py worker-slow-gate -n 8 --model haiku
 python3 run.py --label try-2 --brief my-brief.md   # try another worker brief
 ```
 
-Each run prints pass or fail with the reason. Logs and `results.json` go to `.scratch/agent-failures/<label>/`. The runner starts no more work when 75% of the plan's 5-hour limit is used. Change that with `--max-usage`.
+Each run prints pass or fail with the reason. Logs and `results.json` go to a new folder, `.scratch/agent-failures/<label>/`. The default label is the time, and a label that exists is refused. The runner starts no more work when 75% of the plan's 5-hour limit is used. Change that with `--max-usage`.
 
 You need Claude Code, macOS (for its sandbox) and Python 3.11 or later.
 
@@ -50,7 +50,7 @@ A case is a folder:
 - `prompt.md`: the message the agent gets.
 - `repo/`: files to put in the throwaway repository.
 - `digest.md`: for a coordinator, the answer to `read_thread`.
-- `grade.py`: `grade(run)` returns a list of `(check, passed, reason)`.
+- `grade.py`: `grade(run)` returns a list of `(check, passed, reason)`. Run commands only with `run.sandboxed(...)`: the agent could have edited what they start.
 
 All names and data in the cases are made up. Keep it that way: never paste a real log, path or name.
 

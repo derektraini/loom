@@ -544,13 +544,13 @@ impl Hub {
         }
         let target: Vec<TranscriptItem> = self.store.read_rows(&self.transcript_copy(slug, tid, cp.id));
         self.close_session(slug, tid);
-        let _ = self.store.write_rows(&self.store.transcript_path(slug, tid), &target);
         if let Some(rt) = self.rt(slug, tid) {
             rt.outbox.clear();
             rt.after_interrupt = false;
             rt.held = target.iter().filter(|i| i.delivery() == Some(Delivery::Queued)).map(|i| (i.n, i.text().to_owned())).collect();
             rt.items = target.clone();
         }
+        self.save_transcript(slug, tid);
         let last_of_session = rows.iter().filter(|c| c.native_session_id == cp.native_session_id).map(|c| c.session_turns).max().unwrap_or(cp.session_turns);
         let reuse = cp.session_turns == last_of_session;
         let restored_model = (reuse && !cp.provider.is_empty())

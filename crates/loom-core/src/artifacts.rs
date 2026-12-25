@@ -581,7 +581,8 @@ fn pipeline_confirms_pass(clean: &str) -> bool {
 }
 
 fn collect_transcript_failures(thread_dir: &Path, by_key: &mut HashMap<(String, String), (usize, TestFailure)>, order: &mut usize) {
-    let items: Vec<TranscriptItem> = crate::store::read_rows(&thread_dir.join("transcript.jsonl"));
+    let Ok(raw) = fs::read(thread_dir.join("transcript.jsonl")) else { return };
+    let items: Vec<TranscriptItem> = crate::store::read_rows_from_str(&crate::store::fold_transcript(&raw).0);
     let mut turn: u32 = 0;
     for item in items {
         match item.body {
