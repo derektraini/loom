@@ -545,6 +545,24 @@ class FlakyRetryTests(unittest.TestCase):
 
     def test_checked_in_list_names_real_targets(self):
         for crate, target, test in verify.load_flaky_list():
+    def test_a_failure_is_never_read_as_a_pass(self):
+        def run(out, code):
+            with tempfile.TemporaryDirectory() as d:
+                exe = Path(d) / "t"
+                exe.write_text(f"#!/bin/sh\ncat <<'EOF'\n{out}\nEOF\nexit {code}\n")
+                exe.chmod(0o755)
+                art = dict(self.ART, exe=str(exe), cwd=d, kinds=["test"])
+                r = verify.run_test_executable(art, None, Path(d) / "log")
+                return r, verify.evaluate_test_check(("loom-term", "test", "pty", []), [art], {str(exe): r}, Path(d) / "check")[0]
+        summary = "test result: FAILED. 1 passed; 1 failed;"
+        r, status = run(f"test a ... ok\ntest b - should panic ... FAILED\n{summary}", 101)
+        self.assertEqual((r["failed"], r["crashed"], status), ({"b"}, False, "FAIL"))
+        # A line this parser does not know still fails, by the exit code.
+        r, status = run(f"test a ... ok\ntest b (new wording) ... FAILED\n{summary}", 101)
+        self.assertEqual((r["failed"], r["crashed"], status), (set(), True, "FAIL"))
+        r, status = run("test a ... ok\ntest b - should panic ... ok\ntest result: ok. 2 passed;", 0)
+        self.assertEqual((r["passed"], status), ({"a", "b"}, "PASS"))
+
             src = ROOT / "crates" / crate / "tests" / f"{target}.rs"
             self.assertTrue(src.is_file(), src)
             self.assertIn(f"fn {test}(", src.read_text())
