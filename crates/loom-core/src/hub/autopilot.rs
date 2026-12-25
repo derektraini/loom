@@ -1028,7 +1028,7 @@ mod tests {
             for i in 0..8 {
                 let id = format!("t-000{i}");
                 let wt = dir.join(&id);
-                git::worktree_add(&repo, &format!("loom/{id}"), &wt, &run(&repo, &["rev-parse", "main"])).unwrap();
+                run(&repo, &["worktree", "add", "-q", "-b", &format!("loom/{id}"), wt.to_str().unwrap(), "main"]);
                 // Sibling 1 conflicts with what lands below; the others add their own file.
                 let head = if i == 1 { commit(&wt, "README.md", "mine\n") } else { commit(&wt, &format!("f{i}.txt"), "x\n") };
                 heads.push((wt, head));
