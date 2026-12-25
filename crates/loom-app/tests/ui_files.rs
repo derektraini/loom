@@ -159,3 +159,171 @@ fn library_artifact_with_multiple_turn_versions_shows_version_count_in_files_tab
     assert!(!single_sub.contains("version"), "single-version item should stay quiet: {single_sub:?}");
 }
 
+/// The open Files tab over one idle thread whose work folder is `dir`, scanning for real.
+fn one_idle_thread(dir: &std::path::Path) -> rune::Runtime<loom_app::state::UiState> {
+    use loom_app::bridge::{Boot, initial_state};
+    use loom_core::model::{StateKind, ThreadState, Workspace};
+
+    let cwd = dir.to_string_lossy().into_owned();
+    rune::App::new(loom_app::spec()).chrome(loom_app::chrome())
+        .init(move || {
+            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
+            loom_app::scenes::SCENES.iter().filter(|(n, _)| *n == "overview-files").for_each(|(_, build)| build(&mut s));
+            s.harness.fixture = false;
+            s.files.by_project.clear();
+            if let Some(v) = s.view_mut() {
+                v.threads.truncate(1);
+                let t = &mut v.threads[0];
+                (t.id, t.cwd, t.workspace, t.state) = ("t-0001".into(), cwd, Workspace::Research, ThreadState::from(StateKind::Idle));
+            }
+            s
+        })
+        .headless_runtime(loom_app::SIZE, rune::Env::new(true, 2.0))
+}
+
+/// An idle thread's folder is not read again and again, but what someone else changes in it shows
+/// at the next tick, also after the tab closed and opened, and after another project was shown.
+#[test]
+fn an_idle_threads_files_stay_right_while_the_tab_rests() {
+    let dir = std::env::temp_dir().join(format!("loom-files-rest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let mut rt = one_idle_thread(&dir);
+    let slug = rt.state.current.clone().unwrap();
+    let names = |rt: &rune::Runtime<loom_app::state::UiState>| -> Vec<String> {
+        let mut v: Vec<String> = rt.state.files.by_project.get(&slug).into_iter().flatten().flat_map(|(_, f)| f.iter().map(|e| e.rel.clone())).collect();
+        v.sort();
+        v
+    };
+    // Each frame is one tick of the tab; the pause lets the scan's thread and the events come.
+    let ticks = |rt: &mut rune::Runtime<loom_app::state::UiState>, n: usize| {
+        for _ in 0..n {
+            rt.frame(loom_app::view::files::RESCAN_SECS + 0.1);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            rt.frame(0.01);
+        }
+    };
+    let until = |rt: &mut rune::Runtime<loom_app::state::UiState>, want: &[&str]| {
+        for _ in 0..40 {
+            if names(rt) == want {
+                return;
+            }
+            ticks(rt, 1);
+        }
+        panic!("{:?} is not {want:?}", names(rt));
+    };
+    until(&mut rt, &["a.txt"]);
+    ticks(&mut rt, 4);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    until(&mut rt, &["a.txt", "b.txt"]);
+    ticks(&mut rt, 4);
+
+    rt.update(|s, _| s.overview_open = false);
+    ticks(&mut rt, 2);
+    std::fs::write(dir.join("c.txt"), "c").unwrap();
+    std::fs::remove_file(dir.join("a.txt")).unwrap();
+    rt.update(|s, _| s.open_overview(OverviewTab::Context));
+    until(&mut rt, &["b.txt", "c.txt"]);
+    ticks(&mut rt, 4);
+
+    rt.update(|s, _| s.current = None);
+    ticks(&mut rt, 1);
+    std::fs::rename(dir.join("b.txt"), dir.join("d.txt")).unwrap();
+    let back = slug.clone();
+    rt.update(move |s, _| {
+        s.current = Some(back);
+        s.open_overview(OverviewTab::Context);
+    });
+    until(&mut rt, &["c.txt", "d.txt"]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    until(&mut rt, &[]);
+}
+
+mod bench {
+    use loom_app::bridge::{Boot, initial_state};
+    use loom_app::state::{OverviewTab, UiState};
+    use loom_core::model::{StateKind, ThreadState, Workspace};
+    use std::time::{Duration, Instant};
+
+    fn cpu_secs(who: libc::c_int) -> f64 {
+        // SAFETY: `getrusage` fills the zeroed struct it is given, which plain integers make valid.
+        let u = unsafe {
+            let mut u = std::mem::zeroed::<libc::rusage>();
+            libc::getrusage(who, &raw mut u);
+            u
+        };
+        let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        secs(u.ru_utime) + secs(u.ru_stime)
+    }
+
+    /// CPU used while the Files tab stays open, and the time from opening it until the files show.
+    /// Ignored: it needs a folder of worktrees (`CTX_DIR`, with `w0`, `w1`, … and the base commit in
+    /// `base`) and runs in real time. `CTX_N` worktrees, `CTX_SECS` seconds measured after `CTX_WARM`
+    /// seconds with the tab open, `CTX_MODE` = `idle`, `busy` (one thread in four is Working and writes a file each second) or `closed` (tab shut).
+    #[test]
+    #[ignore = "a measurement: needs CTX_DIR and a minute"]
+    fn context_tab_cpu() {
+        let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
+        let dir = std::path::PathBuf::from(var("CTX_DIR", ""));
+        let (n, secs, mode) = (var("CTX_N", "20").parse::<usize>().unwrap(), var("CTX_SECS", "60").parse::<f64>().unwrap(), var("CTX_MODE", "idle"));
+        let base = std::fs::read_to_string(dir.join("base")).unwrap().trim().to_owned();
+        let build = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "overview-files").unwrap().1;
+        let (d, m) = (dir.clone(), mode.clone());
+        let mut rt = rune::App::new(loom_app::spec())
+            .chrome(loom_app::chrome())
+            .init(move || {
+                let mut s: UiState = initial_state(Boot { home: None, providers: None, hub: false });
+                build(&mut s);
+                s.harness.fixture = false;
+                s.files.by_project.clear();
+                let v = s.view_mut().unwrap();
+                let t = v.threads[0].clone();
+                v.threads = (0..n)
+                    .map(|i| {
+                        let mut t = t.clone();
+                        t.id = format!("t-{i:04}");
+                        t.cwd = d.join(format!("w{i}")).to_string_lossy().into_owned();
+                        t.workspace = Workspace::Worktree { repo: "main".into(), branch: format!("b{i}"), base: "main".into(), base_oid: Some(base.clone()) };
+                        t.state = if m == "busy" && i % 4 == 0 { ThreadState::Working } else { ThreadState::from(StateKind::Idle) };
+                        t
+                    })
+                    .collect();
+                s.overview_open = m != "closed";
+                s.tab = OverviewTab::Context;
+                s
+            })
+            .headless_runtime(loom_app::SIZE, rune::Env::new(false, 2.0));
+        let (start, mut last) = (Instant::now(), Instant::now());
+        let mut frame = |rt: &mut rune::Runtime<UiState>| {
+            std::thread::sleep(Duration::from_millis(20));
+            let now = Instant::now();
+            rt.frame((now - last).as_secs_f64());
+            last = now;
+        };
+        let slug = rt.state.current.clone().unwrap();
+        let mut shown = None;
+        while shown.is_none() && mode != "closed" {
+            frame(&mut rt);
+            shown = rt.state.files.by_project.get(&slug).map(|f| (start.elapsed().as_secs_f64(), f.len(), rt.state.files.count(&slug)));
+        }
+        let warm = Instant::now() + Duration::from_secs(var("CTX_WARM", "0").parse().unwrap());
+        while Instant::now() < warm {
+            frame(&mut rt);
+        }
+        let (t0, me, kids) = (Instant::now(), cpu_secs(libc::RUSAGE_SELF), cpu_secs(libc::RUSAGE_CHILDREN));
+        let mut wrote = 0;
+        while t0.elapsed().as_secs_f64() < secs {
+            frame(&mut rt);
+            if mode == "busy" && t0.elapsed().as_secs() > wrote {
+                wrote += 1;
+                (0..n).step_by(4).for_each(|i| std::fs::write(dir.join(format!("w{i}/busy.txt")), format!("{wrote}")).unwrap());
+            }
+        }
+        let wall = t0.elapsed().as_secs_f64();
+        let (me, kids) = (cpu_secs(libc::RUSAGE_SELF) - me, cpu_secs(libc::RUSAGE_CHILDREN) - kids);
+        let (open, threads, files) = shown.unwrap_or_default();
+        println!("n={n} mode={mode} open_ms={:.0} threads={threads} files={files} app_cpu={me:.2}s git_cpu={kids:.2}s wall={wall:.1}s core={:.2}%", open * 1e3, (me + kids) / wall * 100.0);
+    }
+}

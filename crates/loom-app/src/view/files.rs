@@ -2,6 +2,7 @@
 //! thread's work folder, a code thread's changed and new files), with a search over names and
 //! titles. The library (files you added) is the tab's first section (`context.rs`).
 
+use crate::fswatch::Watch;
 use crate::state::{ProjectView, UiState};
 use crate::theme;
 use crate::trunc;
@@ -13,6 +14,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Estimated row height in points for virtualizing the Files tab (`context-list`).
 pub(super) const FILES_ROW_ESTIMATE: f32 = 48.0;
@@ -47,6 +49,9 @@ impl FilesRow {
 
 /// How often the tab reads the threads' files again while it shows.
 pub const RESCAN_SECS: f64 = 10.0;
+/// How often a thread is read even when nothing says it changed, for what [`Watch`] cannot see:
+/// a write through a memory map, or a change to git's own settings.
+pub const RESCAN_QUIET_SECS: u64 = 120;
 /// Rows a thread's section shows before "Show all N".
 pub const SHOWN: usize = 5;
 
@@ -68,6 +73,8 @@ pub struct Files {
     answer: Handoff<Vec<ThreadFiles>>,
     /// Titles and excerpts already read, kept across scans.
     cache: Arc<Mutex<HeadCache>>,
+    /// What the last scans read, while the tab shows.
+    kept: Arc<Mutex<Kept>>,
     /// When the last scan started (UI clock), and whether one is running.
     scanned_at: Option<f64>,
     scanning: bool,
@@ -106,26 +113,50 @@ pub fn showing(s: &UiState) -> bool { s.overview_open && s.tab == crate::state::
 
 type ScanJob = (String, PathBuf, Option<String>);
 
+/// One thread's last scan: when, for which job, what it gave, and whether the scan before it gave
+/// the same. One scan alone is not trusted: git may have failed.
+struct Read { at: Instant, job: ScanJob, files: Vec<FileEntry>, settled: bool }
+
+/// What the threads' folders held when last read, and the watch that says which changed since.
+#[derive(Default)]
+struct Kept { paths: Vec<PathBuf>, watch: Option<Watch>, read: HashMap<String, Read> }
+
+impl Kept {
+    /// The files of each thread that has some, in the jobs' order. Reads only the folders that may
+    /// have changed.
+    fn scan(&mut self, jobs: Vec<ScanJob>, heads: &mut HeadCache) -> Vec<ThreadFiles> {
+        let paths: Vec<PathBuf> = jobs.iter().map(|(_, p, _)| p.clone()).collect();
+        // Taken before the scan, so a change during it counts for the next one.
+        let changed = self.watch.as_ref().filter(|_| self.paths == paths).map(Watch::take_changed);
+        if self.paths != paths {
+            self.watch = Watch::new(&paths);
+            self.paths = paths;
+        }
+        let at = Instant::now();
+        let quiet = |i: usize, job: &ScanJob, r: &Read| changed.as_ref().is_some_and(|c| !c[i]) && r.settled && r.job == *job && r.at.elapsed().as_secs() < RESCAN_QUIET_SECS && r.files.iter().all(|f| crate::fswatch::stamp(&f.abs) == (f.size, f.modified));
+        let due: Vec<ScanJob> = jobs.iter().enumerate().filter(|(i, j)| !self.read.get(&j.0).is_some_and(|r| quiet(*i, j, r))).map(|(_, j)| j.clone()).collect();
+        let mut found = scan_jobs(&due, heads);
+        for job in due {
+            let files = found.remove(&job.0).unwrap_or_default();
+            let settled = self.read.get(&job.0).is_some_and(|r| r.job == job && r.files == files);
+            self.read.insert(job.0.clone(), Read { at, job, files, settled });
+        }
+        self.read.retain(|tid, _| jobs.iter().any(|(t, ..)| t == tid));
+        jobs.into_iter().filter_map(|(tid, ..)| self.read.get(&tid).filter(|r| !r.files.is_empty()).map(|r| (tid, r.files.clone()))).collect()
+    }
+}
+
 fn scan_one(path: &std::path::Path, base: Option<&str>, heads: &mut HeadCache) -> Vec<FileEntry> {
     match base { Some(b) => loom_core::files::scan_worktree(path, b, heads), None => loom_core::files::scan_folder(path, heads) }
 }
 
-fn scan_jobs(jobs: &[ScanJob], heads: &mut HeadCache) -> Vec<ThreadFiles> {
-    if jobs.len() <= 1 {
-        let mut out = Vec::new();
-        for (tid, path, base) in jobs {
-            let files = scan_one(path, base.as_deref(), heads);
-            if !files.is_empty() {
-                out.push((tid.clone(), files));
-            }
-        }
-        return out;
-    }
+/// Each job's files by its thread, none included.
+fn scan_jobs(jobs: &[ScanJob], heads: &mut HeadCache) -> HashMap<String, Vec<FileEntry>> {
     let workers = jobs.len().min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let existing = &*heads;
     let new_heads: std::sync::Mutex<HeadCache> = std::sync::Mutex::new(HeadCache::new());
-    let results: std::sync::Mutex<Vec<(usize, ThreadFiles)>> = std::sync::Mutex::new(Vec::new());
+    let results = std::sync::Mutex::new(HashMap::new());
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| {
@@ -134,28 +165,25 @@ fn scan_jobs(jobs: &[ScanJob], heads: &mut HeadCache) -> Vec<ThreadFiles> {
                     let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((tid, path, base)) = jobs.get(idx) else { break };
                     let files = scan_one(path, base.as_deref(), &mut local_cache);
-                    if !files.is_empty() {
-                        results.lock().unwrap_or_else(|e| e.into_inner()).push((idx, (tid.clone(), files)));
-                    }
+                    results.lock().unwrap_or_else(|e| e.into_inner()).insert(tid.clone(), files);
                 }
-                let mut dst = new_heads.lock().unwrap_or_else(|e| e.into_inner());
-                for (k, v) in local_cache {
-                    if !existing.contains_key(&k) {
-                        dst.insert(k, v);
-                    }
-                }
+                new_heads.lock().unwrap_or_else(|e| e.into_inner()).extend(local_cache.into_iter().filter(|(k, _)| !existing.contains_key(k)));
             });
         }
     });
     heads.extend(new_heads.into_inner().unwrap_or_else(|e| e.into_inner()));
-    let mut ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
-    ordered.sort_by_key(|(idx, _)| *idx);
-    ordered.into_iter().map(|(_, tf)| tf).collect()
+    results.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Run every frame. While the tab shows, read the threads' files when it opens and every
-/// [`RESCAN_SECS`] after, on a thread of its own; show the answer when it comes. True when what
-/// the tab draws changed. A fixture scene sets the files itself and never scans.
+fn wake(waker: &Mutex<Option<rune::Waker>>) {
+    let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    w.into_iter().for_each(|w| w());
+}
+
+/// Run every frame. While the tab shows, read the threads' files when it opens and those that may
+/// have changed every [`RESCAN_SECS`] after, on a thread of its own; show the answer when it
+/// comes. True when what the tab draws changed. A fixture scene sets the files itself and never
+/// scans.
 pub fn tick(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some((slug, threads)) = s.files.answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -166,6 +194,8 @@ pub fn tick(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
     if !showing(s) || s.harness.fixture {
         if !showing(s) {
             s.files.scanned_at = None;
+            // Never waits for a scan: the frame after it clears this.
+            if let Ok(mut kept) = s.files.kept.try_lock() { *kept = Kept::default(); }
         }
         return changed;
     }
@@ -177,18 +207,15 @@ pub fn tick(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
         let jobs: Vec<ScanJob> = s.view().map(|v| v.threads.iter().filter_map(|t| source(t, &repo_roots).map(|(p, b)| (t.id.clone(), p, b))).collect()).unwrap_or_default();
         s.files.scanned_at = Some(clock);
         s.files.scanning = true;
-        let (answer, cache, waker) = (s.files.answer.clone(), s.files.cache.clone(), s.waker.clone());
+        let (answer, cache, kept, waker) = (s.files.answer.clone(), s.files.cache.clone(), s.files.kept.clone(), s.waker.clone());
         if std::thread::Builder::new()
             .name("loom-files".into())
             .spawn(move || {
                 let mut heads = std::mem::take(&mut *cache.lock().unwrap_or_else(|e| e.into_inner()));
-                let out = scan_jobs(&jobs, &mut heads);
+                let out = kept.lock().unwrap_or_else(|e| e.into_inner()).scan(jobs, &mut heads);
                 *cache.lock().unwrap_or_else(|e| e.into_inner()) = heads;
                 *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((slug, out));
-                let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some(w) = w {
-                    w();
-                }
+                wake(&waker);
             })
             .is_err()
         {
@@ -246,10 +273,7 @@ fn content_tick(s: &mut UiState, slug: &str, clock: f64, tx: &mut Tx) -> bool {
         .spawn(move || {
             let hits = loom_core::files::content_hits(&paths, &query);
             *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((query, hits));
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            wake(&waker);
         })
         .is_err()
     {
@@ -503,4 +527,246 @@ fn thread_file(s: &UiState, k: &Kit, tid: &str, f: &FileEntry, inside: Option<St
         remove: None,
         tid_hint: Some(tid.to_owned()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A repository, three worktrees of it and a plain folder, scanned both ways after each step.
+    struct Bench {
+        root: PathBuf,
+        jobs: Vec<ScanJob>,
+        kept: Kept,
+        heads: HeadCache,
+        old_heads: HeadCache,
+    }
+
+    impl Bench {
+        fn new(tag: &str) -> Bench {
+            let root = std::env::temp_dir().join(format!("loom-context-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let main = root.join("main");
+            std::fs::create_dir_all(main.join("src")).unwrap();
+            for i in 0..20 {
+                std::fs::write(main.join(format!("src/f{i}.rs")), format!("fn f{i}() {{}}\n")).unwrap();
+            }
+            std::fs::write(main.join(".gitignore"), "*.log\n").unwrap();
+            git(&main, &["init", "-q", "-b", "main"]);
+            git(&main, &["add", "-A"]);
+            git(&main, &["commit", "-qm", "base"]);
+            let base = git(&main, &["rev-parse", "HEAD"]);
+            let mut jobs = Vec::new();
+            for i in 0..3 {
+                let w = root.join(format!("w{i}"));
+                git(&main, &["worktree", "add", "-q", "-b", &format!("b{i}"), w.to_str().unwrap()]);
+                jobs.push((format!("t{i}"), w, Some(base.clone())));
+            }
+            let plain = root.join("plain");
+            std::fs::create_dir_all(plain.join("notes")).unwrap();
+            std::fs::write(plain.join("notes/a.md"), "# A\n\nText.\n").unwrap();
+            jobs.push(("plain".into(), plain, None));
+            let mut b = Bench { root, jobs, kept: Kept::default(), heads: HeadCache::new(), old_heads: HeadCache::new() };
+            b.settle();
+            b
+        }
+        fn scan(&mut self) -> Vec<ThreadFiles> {
+            self.kept.scan(self.jobs.clone(), &mut self.heads)
+        }
+        /// The new scan says what reading every folder, as before, says. An event takes some
+        /// milliseconds to come, so a scan right after a write may be one too early.
+        fn same(&mut self, step: &str) {
+            let mut all = scan_jobs(&self.jobs, &mut self.old_heads);
+            let old: Vec<ThreadFiles> = self.jobs.iter().filter_map(|(t, ..)| all.remove(t).filter(|f| !f.is_empty()).map(|f| (t.clone(), f))).collect();
+            let started = Instant::now();
+            loop {
+                let new = self.scan();
+                if new == old {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "after {step}: {new:#?}\nis not\n{old:#?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        /// Scans until no thread is read any more, so that only a new event can show a change.
+        fn settle(&mut self) {
+            self.same("nothing");
+            if cfg!(target_os = "macos") {
+                self.until_reads(&[]);
+                std::thread::sleep(Duration::from_millis(100));
+                self.until_reads(&[]);
+            }
+        }
+        fn until_reads(&mut self, want: &[&str]) {
+            let started = Instant::now();
+            while self.reads() != want {
+                assert!(started.elapsed() < Duration::from_secs(20), "{want:?} was never what a scan read");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        /// Which threads the next scan reads.
+        fn reads(&mut self) -> Vec<String> {
+            let before: HashMap<String, Instant> = self.kept.read.iter().map(|(t, r)| (t.clone(), r.at)).collect();
+            self.scan();
+            let mut out: Vec<String> = self.kept.read.iter().filter(|(t, r)| before.get(*t) != Some(&r.at)).map(|(t, _)| t.clone()).collect();
+            out.sort();
+            out
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn every_change_shows_in_the_next_scan() {
+        let mut b = Bench::new("cases");
+        let (main, w, plain) = (b.root.join("main"), b.root.join("w0"), b.root.join("plain"));
+        type Step<'a> = (&'a str, Box<dyn Fn() + 'a>);
+        let put = |p: PathBuf, s: &'static str| move || std::fs::write(&p, s).unwrap();
+        let run = |d: PathBuf, a: &'static [&'static str]| move || drop(git(&d, a));
+        let steps: Vec<Step<'_>> = vec![
+            ("an edit", Box::new(put(w.join("src/f1.rs"), "fn changed() {}\n"))),
+            ("an edit that keeps the size", Box::new(put(w.join("src/f2.rs"), "fn g2() {}\n"))),
+            ("the same file, edited again at the same size", Box::new(put(w.join("src/f2.rs"), "fn h2() {}\n"))),
+            ("an edit undone", Box::new(put(w.join("src/f2.rs"), "fn f2() {}\n"))),
+            ("an untracked file", Box::new(put(w.join("note.md"), "# Note\n\nText.\n"))),
+            ("an ignored file", Box::new(put(w.join("x.log"), "x"))),
+            ("a file saved by rename, as editors do", Box::new(|| { std::fs::write(w.join("src/.f3.tmp"), "fn e() {}\n").unwrap(); std::fs::rename(w.join("src/.f3.tmp"), w.join("src/f3.rs")).unwrap(); })),
+            ("a tracked file renamed", Box::new(|| std::fs::rename(w.join("src/f4.rs"), w.join("src/g4.rs")).unwrap())),
+            ("a tracked file deleted", Box::new(|| std::fs::remove_file(w.join("src/f5.rs")).unwrap())),
+            ("a new folder", Box::new(|| { std::fs::create_dir_all(w.join("a/b")).unwrap(); std::fs::write(w.join("a/b/c.rs"), "x").unwrap(); })),
+            ("a folder moved", Box::new(|| std::fs::rename(w.join("a"), w.join("z")).unwrap())),
+            ("a new ignore rule", Box::new(put(w.join(".gitignore"), "*.log\nz/\n"))),
+            ("an exclude rule for the repository", Box::new(put(main.join(".git/info/exclude"), "note.md\n"))),
+            ("no exclude rule", Box::new(put(main.join(".git/info/exclude"), ""))),
+            ("an ignored file added by force", Box::new(run(w.clone(), &["add", "-f", "x.log"]))),
+            ("a commit", Box::new(run(w.clone(), &["commit", "-qam", "work"]))),
+            ("a file taken out of the index", Box::new(run(w.clone(), &["rm", "-q", "--cached", "src/f6.rs"]))),
+            ("a hard reset", Box::new(run(w.clone(), &["reset", "-q", "--hard"]))),
+            ("a branch switch", Box::new(run(w.clone(), &["switch", "-q", "-c", "other", "main"]))),
+            ("the branch again", Box::new(run(w.clone(), &["switch", "-q", "b0"]))),
+            ("a new file in a plain folder", Box::new(put(plain.join("b.txt"), "b"))),
+            ("an edit in a plain folder", Box::new(put(plain.join("b.txt"), "longer"))),
+            ("a deleted file in a plain folder", Box::new(|| std::fs::remove_file(plain.join("b.txt")).unwrap())),
+            ("a plain folder made a repository", Box::new(run(plain.clone(), &["init", "-q"]))),
+        ];
+        for (name, step) in &steps {
+            step();
+            b.same(name);
+            b.settle();
+        }
+    }
+
+    #[test]
+    fn threads_bases_and_folders_that_come_and_go() {
+        let mut b = Bench::new("jobs");
+        let main = b.root.join("main");
+        std::fs::write(b.root.join("w1/src/f1.rs"), "fn w1() {}\n").unwrap();
+        b.settle();
+        // The base moves: the job names another commit.
+        git(&b.root.join("w1"), &["commit", "-qam", "w1"]);
+        b.settle();
+        b.jobs[1].2 = Some(git(&b.root.join("w1"), &["rev-parse", "HEAD"]));
+        b.same("a base that moved");
+        assert!(!b.kept.read["t1"].files.iter().any(|f| f.rel == "src/f1.rs"));
+        // A thread leaves, another comes, the order turns round.
+        let gone = b.jobs.remove(0);
+        b.same("a deleted thread");
+        assert!(!b.kept.read.contains_key("t0"));
+        b.jobs.push(gone);
+        b.same("a new thread");
+        b.jobs.reverse();
+        b.same("another order");
+        // Another project, and back.
+        let here = std::mem::take(&mut b.jobs);
+        b.same("a project without threads");
+        std::fs::write(b.root.join("w2/away.rs"), "x").unwrap();
+        b.jobs = here;
+        b.same("the first project again");
+        b.settle();
+        // A worktree goes away under the scan, and comes back at the same path.
+        git(&main, &["worktree", "remove", "--force", b.root.join("w2").to_str().unwrap()]);
+        b.same("a worktree that went away");
+        git(&main, &["worktree", "add", "-q", b.root.join("w2").to_str().unwrap(), "b2"]);
+        std::fs::write(b.root.join("w2/back.rs"), "x").unwrap();
+        b.same("a worktree that came back");
+        b.settle();
+        std::fs::write(b.root.join("w2/back2.rs"), "x").unwrap();
+        b.same("an edit in the worktree that came back");
+    }
+
+    #[test]
+    fn random_edits_match_reading_every_folder() {
+        let mut b = Bench::new("random");
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as usize % n
+        };
+        for step in 0..120 {
+            for _ in 0..next(3) {
+                let dir = b.jobs[next(4)].1.clone();
+                let file = dir.join(["src", "deep/er", ""][next(3)]).join(format!("f{}.{}", next(12), ["rs", "txt", "log"][next(3)]));
+                match next(6) {
+                    0 => drop(std::fs::remove_file(&file)),
+                    1 => drop(std::fs::rename(&file, dir.join(format!("moved{}.rs", next(5))))),
+                    2 if dir.join(".git").exists() => drop(git(&dir, &["add", "-A"])),
+                    3 if dir.join(".git").exists() => drop(git(&dir, &["commit", "-q", "--allow-empty", "-am", "step"])),
+                    _ => {
+                        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                        std::fs::write(&file, "x".repeat(next(9))).unwrap();
+                    }
+                }
+            }
+            b.same(&format!("random step {step}"));
+            if next(3) == 0 {
+                b.settle();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_what_may_have_changed_is_read_again() {
+        let mut b = Bench::new("reads");
+        std::fs::write(b.root.join("w1/new.rs"), "x").unwrap();
+        b.until_reads(&["t1"]);
+        assert_eq!(b.reads(), ["t1"], "a new answer is read twice before it is trusted");
+        b.settle();
+        // Nothing is trusted for longer than the quiet limit.
+        if let Some(r) = b.kept.read.get_mut("t0") {
+            r.at = r.at.checked_sub(Duration::from_secs(RESCAN_QUIET_SECS)).unwrap();
+        }
+        assert_eq!(b.reads(), ["t0"]);
+    }
+
+    /// File events come when the writer closes the file, so an open writer counts as a change.
+    #[test]
+    fn a_file_written_through_an_open_handle_shows() {
+        let mut b = Bench::new("open");
+        for file in ["w0/run.txt", "w0/src/f1.rs", "plain/notes/a.md"] {
+            let path = b.root.join(file);
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path).unwrap();
+            for step in ["the first write", "the second write"] {
+                f.write_all(b"more\n").unwrap();
+                b.same(step);
+            }
+            drop(f);
+            b.settle();
+        }
+    }
 }
