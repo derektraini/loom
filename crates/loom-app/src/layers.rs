@@ -185,6 +185,8 @@ mod tests {
         s.confirm = Some(Confirm::Delete { slug: "a".into(), name: "A".into(), worktrees: 0, remove_worktrees: false });
         assert_eq!(top_layer(&s), Some(Layer::Confirm));
         assert!(has_blocking_modal(&s));
+        assert!(dismiss_top(&mut s, &mut rune::Tx::default()));
+        assert!(s.confirm.is_none() && s.palette_open, "Escape closes the dialog and nothing under it");
     }
 
     #[test]

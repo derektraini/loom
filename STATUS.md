@@ -184,8 +184,9 @@ Brief: t-0069 (terminal pane).
 - `scripts/release.sh` automates releases without notarization (`--no-notarize`). It checks
   clean `main` and `gate`, builds the signed DMG, checks SHA-256, tags `vX.Y.Z`, and publishes the
   GitHub Release. Pass `--dry-run` to preview ([docs/releasing.md](docs/releasing.md)).
-- Plain `cargo test --workspace` also runs on Linux, where the macOS-only keep-awake and
-  process-signal tests fail.
+- `main` does not compile on Linux: `builds.rs`, `hub/away.rs` and `loom-term/src/session.rs` call
+  macOS-only APIs with no fallback. With those three stubbed, 27 tests still fail there (app
+  bundles, code signing, process listing). Judge those tests on a Mac.
 - Running every test binary at once (16 jobs) still shows about 4 scattered failures. Wait
   deadlines in the driven tests scale by `LOOM_TEST_TIMEOUT_SCALE` (default 3).
 - Known heavy-load races: a message sent right after a worker crash can hit the dying process

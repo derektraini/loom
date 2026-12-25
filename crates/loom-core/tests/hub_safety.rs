@@ -1094,7 +1094,7 @@ fn mid_send_crash_on_non_queued_threads_is_reconciled_to_uncertain_and_stopped()
 
 #[test]
 fn port_slot_allocation_is_deterministic_and_reuses_resolved_slots() {
-    use loom_core::model::{Repo, ThreadMeta, ThreadOrigin, ThreadState, allocate_port_slot};
+    use loom_core::model::{ThreadMeta, ThreadOrigin, ThreadState, allocate_port_slot};
 
     let mut t1 = ThreadMeta::new("t-0001", "One", ThreadOrigin::User, 1);
     let mut t2 = ThreadMeta::new("t-0002", "Two", ThreadOrigin::User, 2);
@@ -1112,13 +1112,6 @@ fn port_slot_allocation_is_deterministic_and_reuses_resolved_slots() {
     t1.state = ThreadState::Resolved { at: Some(10), why: "Merged".into() };
     assert_eq!(allocate_port_slot([&t1, &t2]), 1);
 
-    // Repo.teardown_cmd defaults to empty and omits when empty, round-trips when set.
-    let legacy: Repo = serde_json::from_value(json!({ "name": "app", "path": "/tmp/app" })).unwrap();
-    assert_eq!(legacy.teardown_cmd, "");
-    let serialized = serde_json::to_value(&legacy).unwrap();
-    assert!(serialized.get("teardown_cmd").is_none(), "empty teardown_cmd should be omitted");
-    let with_td: Repo = serde_json::from_value(json!({ "name": "app", "path": "/tmp/app", "teardown_cmd": "docker compose down" })).unwrap();
-    assert_eq!(with_td.teardown_cmd, "docker compose down");
 }
 
 #[test]

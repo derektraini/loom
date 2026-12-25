@@ -38,4 +38,4 @@ The real-CLI checks run through the hub: `scripts/smoke_real.sh r10`, `r27` to `
 | Target | What it covers |
 |---|---|
 | `--lib` unit tests | `jsonl` framing and truncation, `proc` group termination, `resolve` search order, `archive` rotation, `sessions` parsing, and `pi` parser edge cases. |
-| `tests/fake_pi.rs` | The `Pi` adapter end to end against `fakeagent` (`--mode rpc` and `--mode json`). The `pre_tool` tests run the real `loom-worker.mjs` hook under `node` (`via_extension`) and skip when `node` is not on `PATH`. |
+| `tests/fake_pi.rs` | The `Pi` adapter end to end against `fakeagent` (`--mode rpc` and `--mode json`). The `pre_tool` tests run the real `loom-worker.mjs` hook under `node` (`via_extension`), so they need `node` on `PATH` and fail without it. |

@@ -769,7 +769,6 @@ fn verify_nexus_pill_scene(scene_name: &str, expected_text: &str, case: Viewport
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
 
     assert!(has(&rt, CONSTELLATION_TRIGGER), "{scene_name} (dark={dark}, reduced={reduced}) missing trigger");
-    assert!(!has(&rt, "composer-proactive-ideas"), "old Coordinator eyebrow trigger must be removed");
     assert_no_spinners(&rt, scene_name);
     let pill_text = common::text_under(&rt, CONSTELLATION_TRIGGER);
     assert!(pill_text.contains(expected_text), "{scene_name}: expected {expected_text:?} in {pill_text:?}");

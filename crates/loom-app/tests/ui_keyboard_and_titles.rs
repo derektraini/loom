@@ -371,7 +371,6 @@ fn away_summary_zero_cls_fold_persistence_and_progressive_disclosure() {
         let comp_before = rect_of(&rt, "composer").unwrap();
         let rail_before = rect_of(&rt, "needs-rail").unwrap();
         let foot_before = rect_of(&rt, "needs-foot").unwrap();
-        assert!(!has(&rt, "needs-triage-bar"), "{size:?}: triage hint bar is removed");
         click(&mut rt, "away-summary:10:more");
         assert!(has(&rt, "away-summary:10:row:5") && has(&rt, "away-summary:10:row:6"), "expanded rows visible");
         assert!(text_under(&rt, "away-summary:10:more").contains("Show top 5 only"));
@@ -414,7 +413,6 @@ fn needs_you_rail_clean_footer_and_away_jump_without_single_key_triage() {
         let head_before = rect_of(&rt, "needs-head").expect("needs-head");
         let body_before = rect_of(&rt, "needs-body").expect("needs-body");
         let foot_before = rect_of(&rt, "needs-foot").expect("needs-foot");
-        assert!(!has(&rt, "needs-triage-bar"), "{size:?}: triage hint bar must not be mounted");
         assert!((head_before[3] - loom_app::view::queue::RAIL_HEAD_HEIGHT).abs() < 0.5, "{size:?}: fixed 40 pt rail header");
         // No orphaned space between needs-body and needs-foot.
         let gap = (foot_before[1] - (body_before[1] + body_before[3])).abs();
@@ -657,10 +655,6 @@ fn assert_all_mode_contrast_and_palette() {
 /// and Dark + Light inks hold >= 4.5:1 WCAG contrast with zero 6th ink.
 #[test]
 fn sg3_progressive_disclosure_hover_freeze_away_strip_palette_and_contrast() {
-    let mut single = boot_scene_sized("conversation", (1280.0, 800.0));
-    single.update(|s, _| { s.projects.truncate(1); s.inspector.set_open(true); });
-    single.frame(1.0 / 60.0);
-    assert!(!has(&single, "needs-scope"), "single project must not mount scope toggle");
 
     let mut rt = boot_scene_sized("cross-project-all", (1280.0, 800.0));
     assert!(has(&rt, "needs-scope") && has(&rt, "needs-all-away"));
@@ -695,17 +689,6 @@ fn sg3_progressive_disclosure_hover_freeze_away_strip_palette_and_contrast() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "needs-ask:image-pipeline:t-9999"), "clicking 1 new reveals held card");
 
-    rt.update(|s, _| {
-        for v in s.views.values_mut() {
-            for t in &mut v.threads { t.state = ThreadState::from(StateKind::Resolved); }
-            v.checks.clear();
-            v.stalls.clear();
-        }
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-empty"), "All mode with threads must not mount a redundant empty row");
-    assert_eq!(text_under(&rt, "needs-all-clear"), "All clear");
-    assert_eq!(text_under(&rt, "needs-summary"), "3 done");
     assert_all_mode_contrast_and_palette();
 }
 

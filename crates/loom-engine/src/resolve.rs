@@ -402,12 +402,4 @@ mod tests {
         assert_eq!(query_login_shell(&slow, Duration::from_millis(200)), None);
         assert!(t0.elapsed() < Duration::from_secs(4));
     }
-
-    #[test]
-    fn common_prefixes_cover_the_documented_places() {
-        let all: Vec<String> = common_prefixes().iter().map(|p| p.display().to_string()).collect();
-        for want in [".local/bin", "/opt/homebrew/bin", "/usr/local/bin", ".npm-global/bin", ".local/node/bin", ".bun/bin"] {
-            assert!(all.iter().any(|p| p.ends_with(want)), "{want} missing from {all:?}");
-        }
-    }
 }

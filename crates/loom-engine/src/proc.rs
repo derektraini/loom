@@ -542,7 +542,8 @@ mod tests {
 
     #[test]
     fn sigterm_alone_ends_a_cooperative_child_quickly() {
-        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("echo ready; sleep 600")).unwrap();
+        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("echo ready; exec sleep 600")).unwrap();
+        // `exec`: a forked `sleep` would be orphaned, and how fast init reaps it is not ours to time.
         let (tx, rx) = mpsc::channel();
         let _h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
             let _ = tx.send(e);

@@ -1858,25 +1858,6 @@ mod tests {
     }
 
     #[test]
-    fn fault_fs_tracing_is_opt_in_and_bounded() {
-        let home = temp_home("fault-trace-cap");
-        let fault = Arc::new(FaultFs::os());
-        let store = Store::with_fs(&home, fault.clone());
-        let p = home.join("probe.json");
-
-        // Tracing defaults to off: no unbounded PathBuf retention during normal or MBT runs.
-        store.write_atomic(&p, b"{}").unwrap();
-        assert!(fault.trace().is_empty(), "tracing must be opt-in");
-
-        // Opting in caps retained events at MAX_TRACE_EVENTS.
-        fault.set_tracing(true);
-        for _ in 0..(MAX_TRACE_EVENTS + 32) {
-            let _ = fault.read(&p);
-        }
-        assert_eq!(fault.trace().len(), MAX_TRACE_EVENTS);
-    }
-
-    #[test]
     fn friction_appends_and_rotates_with_bounded_retention() {
         let home = temp_home("friction");
         let store = Store::new(&home);

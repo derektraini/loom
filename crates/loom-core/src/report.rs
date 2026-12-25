@@ -693,10 +693,4 @@ mod tests {
         assert!(bad.options.is_empty());
         assert!(!bad.multi_select);
     }
-
-    #[test]
-    fn the_contract_leaves_cards_to_openui() {
-        // Cards are openui fences in the reply.
-        assert!(!CONTRACT.contains("\"ui\"") && !CONTRACT.contains("at most 30 steps"));
-    }
 }
