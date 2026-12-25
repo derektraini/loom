@@ -158,10 +158,7 @@ pub fn refresh_async(s: &mut UiState) {
     std::thread::spawn(move || {
         let status = probe();
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
-        let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(w) = w {
-            w();
-        }
+        crate::bridge::wake(&waker);
     });
 }
 

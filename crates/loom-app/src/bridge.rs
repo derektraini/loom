@@ -68,11 +68,7 @@ pub fn initial_state(boot: Boot) -> UiState {
     let waker: Arc<Mutex<Option<rune::Waker>>> = s.waker.clone();
     let sink = Box::new(move |ev: UiEvent| {
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push_back(ev);
-        // Clone out of the lock: the waker may re-enter the UI thread.
-        let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(w) = w {
-            w();
-        }
+        wake(&waker);
     });
     let home = boot.home.unwrap_or_else(loom_core::store::default_home);
     s.home = home.clone();
@@ -120,6 +116,14 @@ pub fn on_focus(s: &mut UiState, focused: bool, _tx: &mut Tx) {
     if regained && !s.harness.fixture && s.cli_problem().is_some() && s.clock - s.focus_recheck_at >= FOCUS_RECHECK_COOLDOWN {
         s.focus_recheck_at = s.clock;
         s.send(loom_core::hub::Command::Recheck);
+    }
+}
+
+/// Asks for a frame, from any thread. Clones out of the lock: the waker may re-enter the UI thread.
+pub fn wake(waker: &Mutex<Option<rune::Waker>>) {
+    let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(w) = w {
+        w();
     }
 }
 

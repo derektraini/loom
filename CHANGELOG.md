@@ -10,6 +10,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 - **The feature tour stays open:** If you picked a project and started the tour right away, the project could load late and close the tour.
 - **Existing threads get new rules too:** After an update, a thread that you reopen reads the current instructions. Before, it kept the ones it started with.
 - **The coordinator knows when it already sent a thread back:** A thread's report now quotes the message it answers, so a thread that stops the same way twice reaches you instead of being sent back again.
+- **The Files tab rests when nothing changes:** while it was open, it read every thread's folder again every 10 seconds, which could take most of a core with 20 large worktrees. It now reads again only the folders that changed.
 
 ## 0.14.1 (2026-12-25)
 

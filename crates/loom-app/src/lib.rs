@@ -10,6 +10,7 @@ pub mod devbuild;
 pub mod dither;
 pub mod emphasis;
 pub mod focus_recovery;
+pub mod fswatch;
 pub mod genui;
 pub mod html_review;
 pub mod icons;

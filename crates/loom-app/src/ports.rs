@@ -54,10 +54,7 @@ pub fn thread_scope_key(slug: &str, tid: &str) -> String {
 /// Trigger an immediate off-thread refresh on the next `bridge::poll`.
 pub fn refresh_now(s: &mut UiState) {
     s.ports.probe_at = f64::NEG_INFINITY;
-    let w = s.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(w) = w {
-        w();
-    }
+    crate::bridge::wake(&s.waker);
 }
 
 /// Stop a listening process off-thread after re-verifying `(pid, start_time)` against
@@ -88,10 +85,7 @@ pub fn stop_process(s: &mut UiState, pid: i32, start: (u64, u64), port: u16, pro
                 Err(StopPidError::Unsupported) => "Stopping processes is not supported on this platform".to_owned(),
             };
             let _ = tx.send(StopOutcome { message });
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            crate::bridge::wake(&waker);
         })
         .is_ok()
     {
@@ -180,10 +174,7 @@ fn spawn_probe(s: &mut UiState, target: ProbeTarget) {
         .spawn(move || {
             let ports = run_probe(&target);
             let _ = tx_probe.send((target.scope_key, ports));
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            crate::bridge::wake(&waker);
         })
         .is_ok()
     {

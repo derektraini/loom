@@ -25,6 +25,7 @@ The UI thread never touches project files. A user action sends a `Command` messa
 | `layers.rs` | One ordered overlay stack (`top_layer`, `has_blocking_modal`, `dismiss_top`) that pauses page shortcuts under blocking modals and dismisses only the front-most layer on Escape. |
 | `macos_chrome.rs` | macOS titlebar traffic-light placement (`Horizontal` at `(16, 25)` for Expanded/Hidden/Settings and `Vertical` centered in the 56 pt slim sidebar rail) via a KVO-safe AppKit `-layout` hook. |
 | `focus_recovery.rs` | Focus recovery for dynamic lists (Needs You queue, Overview threads, Settings permission grants, and Settings prompts) when a focused item disappears. |
+| `fswatch.rs` | Which folders changed since they were last read, from macOS file system events, so the Files tab reads only those again. |
 | `genui.rs` | Per-card ephemeral UI state (`GenUiStore`, `CardLock`, local Tabs/Disclosure/DataTable/chart-hover state, reply-once locking, composer-submit retirement, and per-entry memo invalidation). |
 | `html_review.rs` | Ephemeral pure-stdlib `127.0.0.1:0` HTML prototype review server: intercepts thread-owned `.html`/`.htm` opens, injects the Shadow-DOM review bar (`html_review_bar.js`) and Compare split-pane shell, enforces 128-bit token + `Host`/`Origin` checks, sanitizes Unicode bidi/zero-width/tag chars, and queues feedback via `Command::Send` (`SendMode::Queue`). |
 | `rail.rs` | Width allocation for the horizontal panes, and the rules that open and hide the right rail by itself. |
