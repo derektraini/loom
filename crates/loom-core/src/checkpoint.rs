@@ -379,6 +379,56 @@ impl Drop for TempIndex {
     }
 }
 
+/// Below this many tracked files, reading all of them costs no more than the seed's own checks.
+const SEED_MIN_FILES: usize = 2_000;
+
+/// Write the index of the worktree at `work_tree` to `to`, with stat data only for files that are,
+/// to the nanosecond, the ones git saw. Returns the length of each such file, in index order.
+/// `None` unless it is a plain index (version 2, no entry flags) on APFS, which stamps every write
+/// apart and lets no program set a change time.
+fn seed_index(work_tree: &Path, to: &Path, min_files: usize) -> Option<Vec<Option<u32>>> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let dot = work_tree.join(".git");
+    let git_dir = if dot.is_dir() { dot } else { work_tree.join(std::fs::read_to_string(&dot).ok()?.strip_prefix("gitdir:")?.trim()) };
+    let mut index = std::fs::read(git_dir.join("index")).ok()?;
+    let word = |b: &[u8], at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    if index.get(..8)? != b"DIRC\0\0\0\x02" || (word(&index, 8)? as usize) < min_files || !crate::builds::on_apfs(work_tree) {
+        return None;
+    }
+    let (mut entries, mut end) = (Vec::new(), 12);
+    for _ in 0..word(&index, 8)? {
+        let len = index.get(end + 62..)?.iter().position(|b| *b == 0)?;
+        if index[end + 60..end + 62] != (len.min(0xFFF) as u16).to_be_bytes() {
+            return None;
+        }
+        entries.push(end..end + 62 + len);
+        end += (62 + len + 8) & !7;
+    }
+    let dev = std::fs::metadata(work_tree).ok()?.dev();
+    // Git compares whole seconds: it would miss a second change in this one while it works.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let unchanged = |e: &[u8]| {
+        let m = std::fs::symlink_metadata(work_tree.join(std::ffi::OsStr::from_bytes(&e[62..]))).ok()?;
+        let stat = [m.ctime() as u32, m.ctime_nsec() as u32, m.mtime() as u32, m.mtime_nsec() as u32, m.ino() as u32, m.size() as u32];
+        let same = [0, 4, 8, 12, 20, 36].iter().zip(stat).all(|(at, v)| word(e, *at) == Some(v));
+        // A file of 128 bytes is as long as its LFS pointer: the length check could not tell them apart.
+        (same && !m.is_dir() && m.dev() == dev && m.ctime().max(m.mtime()) < now && m.size() != 128).then_some(m.size() as u32)
+    };
+    let lens: Vec<Option<u32>> = std::thread::scope(|s| {
+        let parts: Vec<_> = entries.chunks(entries.len() / 8 + 1).map(|part| s.spawn(|| part.iter().map(|e| unchanged(&index[e.clone()])).collect::<Vec<_>>())).collect();
+        parts.into_iter().map(|p| p.join().ok()).collect::<Option<Vec<_>>>().map(|v| v.concat())
+    })?;
+    for (e, _) in entries.iter().zip(&lens).filter(|(_, len)| len.is_none()) {
+        index[e.start..e.start + 24].fill(0);
+        index[e.start + 28..e.start + 40].fill(0);
+    }
+    // No extension (split index, fsmonitor, caches) is trusted or kept. Git accepts a zero checksum.
+    index.truncate(end);
+    index.extend([0; 20]);
+    std::fs::write(to, index).ok()?;
+    Some(lens)
+}
+
 impl Snapshots {
     /// Snapshots of a git worktree, kept as hidden refs in its repository.
     pub fn for_worktree(worktree: &Path) -> Snapshots {
@@ -425,12 +475,48 @@ impl Snapshots {
     /// The tree of everything in the work folder right now (tracked or not, ignored files
     /// excluded), built in a temporary index. Nothing in the repository changes.
     pub fn current_tree(&self) -> Result<String> {
+        let head = self.head();
+        if let Some(head) = &head && let Ok(Some(tree)) = self.seeded_tree(head, SEED_MIN_FILES) {
+            return Ok(tree);
+        }
+        self.full_tree(head.as_deref())
+    }
+
+    /// [`Snapshots::current_tree`] from an index without stat data: git reads and hashes every file.
+    fn full_tree(&self, head: Option<&str>) -> Result<String> {
         let idx = TempIndex::new();
-        if let Some(head) = self.head() {
-            self.git(Some(&idx), &["read-tree", &head])?;
+        if let Some(head) = head {
+            self.git(Some(&idx), &["read-tree", head])?;
         }
         self.git(Some(&idx), &["add", "-A", "--", "."])?;
         self.git(Some(&idx), &["write-tree"])
+    }
+
+    /// [`Snapshots::full_tree`] without reading the files that the worktree's index proves
+    /// unchanged ([`seed_index`]). The full path stores what git makes of a file now, so `None` if
+    /// git may convert any file now, or did when it made the entry (blob and file differ in length).
+    fn seeded_tree(&self, head: &str, min_files: usize) -> Result<Option<String>> {
+        let idx = TempIndex::new();
+        let Some(lens) = seed_index(&self.work_tree, &idx.0, min_files) else { return Ok(None) };
+        // These may convert files, weaken git's stat comparison or ask for an unusual index. LFS is
+        // common, and needs an attribute to act.
+        let unusual = |key: &str| {
+            ["core.autocrlf", "core.trustctime", "core.checkstat", "core.sparsecheckout", "core.ignorestat", "core.untrackedcache", "core.splitindex", "core.fsmonitor", "index.sparse", "feature.manyfiles", "extensions.objectformat"].contains(&key)
+                || key.ends_with(".promisor")
+                || (key.starts_with("filter.") && !key.starts_with("filter.lfs."))
+        };
+        let same_length = |blobs: String| blobs.lines().zip(&lens).all(|(blob, len)| len.is_none_or(|n| blob.parse() == Ok(n)));
+        if self.git(None, &["config", "--list", "--name-only"])?.lines().any(unusual) || !same_length(self.git(Some(&idx), &["ls-files", "--format=%(objectsize)"])?) {
+            return Ok(None);
+        }
+        // HEAD's paths exactly, with stat data only where the worktree's index agrees with HEAD.
+        self.git(Some(&idx), &["read-tree", "--reset", head])?;
+        let converted = ["ls-files", ".", ":(exclude,attr:!text !crlf !eol !filter !ident !working-tree-encoding)", ":(exclude,attr:-text !filter !ident !working-tree-encoding)"];
+        if !self.git(Some(&idx), &converted)?.is_empty() {
+            return Ok(None);
+        }
+        self.git(Some(&idx), &["add", "-A", "--", "."])?;
+        self.git(Some(&idx), &["write-tree"]).map(Some)
     }
 
     /// Record the work folder's current state as a commit kept by `refname`. Returns its id.
@@ -500,19 +586,29 @@ impl Snapshots {
 
 /// Delete every ref under `prefix` in the repository at `repo` (a work tree, or a bare git dir).
 pub fn delete_refs(repo: &Path, bare: bool, prefix: &str) -> usize {
-    let Some(refs) = run_git(repo, bare, &["for-each-ref", "--format=%(refname)", prefix]) else { return 0 };
-    refs.lines().filter(|l| l.starts_with(prefix)).filter(|r| delete_ref(repo, bare, r)).count()
+    let Some(refs) = run_git(repo, bare, &["for-each-ref", "--format=%(refname)", prefix], "") else { return 0 };
+    let refs: Vec<&str> = refs.lines().filter(|l| l.starts_with(prefix)).collect();
+    let all: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
+    if run_git(repo, bare, &["update-ref", "--stdin"], &all).is_some() {
+        return refs.len();
+    }
+    // All or nothing: one ref that cannot go keeps the rest. Delete what can be deleted.
+    refs.into_iter().filter(|r| delete_ref(repo, bare, r)).count()
 }
 
 /// Delete one ref. True when it is gone (git collects its objects later, on its own schedule).
 pub fn delete_ref(repo: &Path, bare: bool, refname: &str) -> bool {
-    run_git(repo, bare, &["update-ref", "-d", refname]).is_some()
+    run_git(repo, bare, &["update-ref", "-d", refname], "").is_some()
 }
 
-fn run_git(repo: &Path, bare: bool, args: &[&str]) -> Option<String> {
+fn run_git(repo: &Path, bare: bool, args: &[&str], input: &str) -> Option<String> {
+    use std::{io::Write, process::Stdio};
     let mut c = Command::new(loom_engine::resolve::git_program());
     if bare { c.arg("--git-dir").arg(repo) } else { c.arg("-C").arg(repo) };
-    loom_engine::proc::output_locked(c.args(args).env("GIT_TERMINAL_PROMPT", "0")).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    c.args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = loom_engine::proc::spawn_locked(&mut c).ok()?;
+    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
+    child.wait_with_output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// The refs under `prefix` in a repository (tests, and "are the checkpoints gone?").
@@ -686,6 +782,371 @@ mod tests {
         assert_eq!(s.delete_refs(&ref_prefix("p", "t-0002")), 2);
         assert!(s.tree_of(&c1).is_ok(), "objects linger until git collects them; the refs are gone");
         assert_eq!(s.delete_refs(&ref_prefix("p", "t-0002")), 0);
+    }
+
+    /// The worktree's tree by the full path (the oracle), checked against the seeded path and
+    /// against what callers get. True when the seeded path answered. The worktree's own index,
+    /// `HEAD` and branch must come out untouched.
+    fn matches_full(s: &Snapshots, what: &str) -> bool {
+        let own = |s: &Snapshots| {
+            let index = git_path(&s.work_tree, "index");
+            (std::fs::read(&index).ok(), std::fs::metadata(&index).and_then(|m| m.modified()).ok(), s.git(None, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).ok())
+        };
+        let before = own(s);
+        let head = s.head();
+        let full = s.full_tree(head.as_deref()).unwrap();
+        let seeded = head.as_deref().and_then(|h| s.seeded_tree(h, 0).ok().flatten());
+        if let Some(tree) = &seeded {
+            assert_eq!(*tree, full, "{what}: {:?}", s.changed_between(tree, &full));
+        }
+        assert_eq!(s.current_tree().unwrap(), full, "{what}");
+        assert!(own(s) == before, "{what}: the worktree's own index or HEAD changed");
+        seeded.is_some()
+    }
+
+    /// Let the clock leave every file behind, then have git write the index again.
+    fn settle(wt: &Path) {
+        std::thread::sleep(Duration::from_millis(1_100));
+        let _ = git(wt, &["update-index", "-q", "--refresh"]);
+        git(wt, &["update-index", "--force-write-index"]).unwrap();
+    }
+
+    fn git_path(wt: &Path, name: &str) -> PathBuf {
+        wt.join(git(wt, &["rev-parse", "--git-path", name]).unwrap().stdout.trim())
+    }
+
+    /// How many files the seed spares git from reading.
+    fn trusted(wt: &Path) -> usize {
+        seed_index(wt, &TempIndex::new().0, 0).unwrap().iter().flatten().count()
+    }
+
+    /// Overwrite `path` in place with other bytes of the same length, optionally putting its
+    /// modification time back as `cp -p`, `touch -r` and tar do.
+    fn same_size_edit(path: &Path, salt: u8, restore_mtime: bool) {
+        let old = std::fs::metadata(path).unwrap();
+        let body: Vec<u8> = std::fs::read(path).unwrap().iter().map(|b| if b.is_ascii_alphanumeric() { b'a' + (b ^ salt) % 26 } else { *b }).collect();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        std::io::Write::write_all(&mut &f, &body).unwrap();
+        if restore_mtime {
+            f.set_modified(old.modified().unwrap()).unwrap();
+        }
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_seeded_tree_reads_only_changed_files_and_equals_the_full_one() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_repo, wt) = repo("cp-seed");
+        let s = Snapshots::for_worktree(&wt);
+        for i in 0..40 {
+            write(&wt, &format!("d{}/f{i}.txt", i % 4), &format!("file {i}\n"));
+        }
+        write(&wt, ".gitattributes", "*.lock linguist-generated\n*.png binary\n");
+        symlink("d0/f0.txt", wt.join("link")).unwrap();
+        git(&wt, &["add", "-A"]).unwrap();
+        test_commit(&wt, "files");
+        settle(&wt);
+        assert!(trusted(&wt) >= 43, "{}", trusted(&wt));
+        assert!(matches_full(&s, "clean"));
+        // Every kind of change, seen by a stale index.
+        same_size_edit(&wt.join("d0/f0.txt"), 1, false);
+        same_size_edit(&wt.join("d1/f1.txt"), 1, true);
+        std::fs::remove_file(wt.join("d2/f2.txt")).unwrap();
+        std::fs::set_permissions(wt.join("d3/f3.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(wt.join("link")).unwrap();
+        symlink("d0/f4.txt", wt.join("link")).unwrap();
+        std::fs::remove_file(wt.join("d0/f4.txt")).unwrap();
+        write(&wt, "d0/f4.txt/now-a-folder", "x\n");
+        std::fs::remove_dir_all(wt.join("d1")).unwrap();
+        write(&wt, "d1", "now a file\n");
+        write(&wt, "ignored/forced.txt", "in the index, not in HEAD\n");
+        git(&wt, &["add", "-f", "ignored/forced.txt"]).unwrap();
+        write(&wt, "fresh.txt", "untracked\n");
+        assert!(matches_full(&s, "edited"));
+        // A nested repository, and a submodule with a new commit and a dirty file.
+        for sub in ["nested", "sub"] {
+            std::fs::create_dir_all(wt.join(sub)).unwrap();
+            crate::git::tests::init_repo(&wt.join(sub));
+        }
+        let oid = crate::git::resolve_oid(&wt.join("sub"), "HEAD").unwrap();
+        git(&wt, &["update-index", "--add", "--cacheinfo", &format!("160000,{oid},sub")]).unwrap();
+        test_commit(&wt, "submodule");
+        settle(&wt);
+        assert!(matches_full(&s, "submodule"));
+        write(&wt.join("sub"), "README.md", "moved on\n");
+        test_commit_all(&wt.join("sub"));
+        write(&wt.join("sub"), "README.md", "dirty\n");
+        assert!(matches_full(&s, "submodule moved"));
+    }
+
+    fn test_commit_all(dir: &Path) {
+        git(dir, &["add", "-A"]).unwrap();
+        test_commit(dir, "all");
+    }
+
+    /// An edit of the same size right after git wrote the index is the case stat data can miss.
+    #[test]
+    fn an_edit_within_the_clock_tick_of_the_index_is_never_missed() {
+        let rounds = std::env::var("LOOM_RACY_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+        let (_repo, wt) = repo("cp-racy");
+        let s = Snapshots::for_worktree(&wt);
+        for i in 0..12 {
+            write(&wt, &format!("f{i}.txt"), &format!("some words {i}\n"));
+        }
+        test_commit_all(&wt);
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut seeded = 0;
+        for round in 0..rounds {
+            if round % 8 == 7 {
+                // Old enough to be trusted, so that the edit below meets live stat data.
+                settle(&wt);
+            }
+            // Edit a file, have git index it, and edit it again. With its old modification time put
+            // back both times, `git status` itself misses the second edit within one second.
+            let (op, n, restore_mtime) = (rng.below(5), rng.below(12), rng.below(3) > 0);
+            let target = wt.join(format!("f{n}.txt"));
+            same_size_edit(&target, (round as u8).wrapping_mul(2) | 1, restore_mtime);
+            let _ = match op {
+                0 => git(&wt, &["add", "-A"]).map(drop),
+                1 => {
+                    test_commit_all_allow_empty(&wt);
+                    Ok(())
+                }
+                2 => git(&wt, &["status", "--porcelain"]).map(drop),
+                3 => git(&wt, &["checkout", "-q", "--", "."]).map(drop),
+                _ => git(&wt, &["reset", "-q", "--hard"]).map(drop),
+            };
+            // Land at any point of the second, before or after it turns.
+            std::thread::sleep(Duration::from_millis([0, 0, 0, 90, 270][rng.below(5)]));
+            same_size_edit(&target, (round as u8).wrapping_mul(2) | 2, restore_mtime);
+            if rng.below(3) == 0 {
+                // In a later second the untouched files are trusted, and only the stamps of this
+                // one tell it apart.
+                std::thread::sleep(Duration::from_millis(1_050));
+            }
+            seeded += usize::from(matches_full(&s, &format!("round {round} op {op} file {n}")));
+        }
+        assert_eq!(seeded, if cfg!(target_os = "macos") { rounds } else { 0 });
+    }
+
+    fn test_commit_all_allow_empty(dir: &Path) {
+        git(dir, &["add", "-A"]).unwrap();
+        git(dir, &["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "x", "--allow-empty"]).unwrap();
+    }
+
+    #[test]
+    fn random_edits_give_the_full_tree_and_revert_exactly() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let steps = std::env::var("LOOM_RANDOM_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+        let (_repo, wt) = repo("cp-random");
+        let s = Snapshots::for_worktree(&wt);
+        for i in 0..30 {
+            write(&wt, &format!("d{}/e{}/f{i}", i % 3, i % 2), &format!("body {i}\n"));
+        }
+        test_commit_all(&wt);
+        settle(&wt);
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut kept: Vec<String> = Vec::new();
+        let mut seeded = 0;
+        for step in 0..steps {
+            for _ in 0..=rng.below(4) {
+                let rel = format!("d{}/e{}/f{}", rng.below(3), rng.below(2), rng.below(34));
+                let p = wt.join(&rel);
+                let is_file = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
+                match rng.below(14) {
+                    0 | 1 if is_file => same_size_edit(&p, step as u8 | 1, false),
+                    2 | 3 if is_file => same_size_edit(&p, step as u8 | 1, true),
+                    4 if is_file => std::fs::remove_file(&p).unwrap(),
+                    5 if is_file => {
+                        let to = wt.join(format!("moved{}", rng.below(5)));
+                        let _ = std::fs::remove_file(&to);
+                        std::fs::rename(&p, to).unwrap();
+                    }
+                    6 if is_file => std::fs::set_permissions(&p, std::fs::Permissions::from_mode(if rng.below(2) == 0 { 0o755 } else { 0o644 })).unwrap(),
+                    7 => {
+                        let _ = std::fs::remove_file(&p);
+                        let _ = std::fs::create_dir_all(p.parent().unwrap());
+                        symlink(format!("t{}", rng.below(3)), &p).unwrap();
+                    }
+                    8 => drop(git(&wt, &["add", "-A"])),
+                    9 => test_commit_all_allow_empty(&wt),
+                    10 => drop(git(&wt, &["reset", "-q", "HEAD~1"])),
+                    11 => drop(git(&wt, &["rm", "-q", "--cached", "--ignore-unmatch", &rel])),
+                    12 => drop(git(&wt, &["stash", "-q"])),
+                    _ => {
+                        let _ = std::fs::remove_file(&p);
+                        write(&wt, &rel, &format!("new {step} {}\n", "x".repeat(rng.below(9))));
+                    }
+                }
+            }
+            if step % 20 == 19 {
+                settle(&wt);
+            }
+            seeded += usize::from(matches_full(&s, &format!("step {step}")));
+            kept.push(s.snapshot(&refname("p", "t-0001", step as u32, None), "turn").unwrap());
+            if step % 5 == 4 {
+                let commit = &kept[rng.below(kept.len())];
+                s.restore(commit).unwrap();
+                assert_eq!(s.full_tree(s.head().as_deref()).unwrap(), s.tree_of(commit).unwrap(), "step {step}: revert");
+                assert!(matches_full(&s, "after revert") || !cfg!(target_os = "macos"));
+            }
+        }
+        assert_eq!(seeded, if cfg!(target_os = "macos") { steps } else { 0 });
+    }
+
+    type Setup = Box<dyn Fn(&Path)>;
+
+    #[test]
+    fn anything_unusual_takes_the_full_path() {
+        let set = |k: &'static str, v: &'static str| move |wt: &Path| drop(git(wt, &["config", k, v]).unwrap());
+        let run = |args: &'static [&'static str]| move |wt: &Path| drop(git(wt, args).unwrap());
+        let index = |wt: &Path| git_path(wt, "index");
+        let cases: Vec<(&str, Setup)> = vec![
+            ("assume unchanged", Box::new(run(&["update-index", "--assume-unchanged", "a.txt"]))),
+            ("skip worktree", Box::new(run(&["update-index", "--skip-worktree", "a.txt"]))),
+            ("intent to add", Box::new(|wt| {
+                write(wt, "later.txt", "x\n");
+                git(wt, &["add", "-N", "later.txt"]).unwrap();
+            })),
+            ("sparse checkout", Box::new(run(&["sparse-checkout", "set", "sub"]))),
+            ("sparse index", Box::new(run(&["sparse-checkout", "set", "--sparse-index", "sub"]))),
+            ("split index", Box::new(run(&["update-index", "--split-index"]))),
+            ("untracked cache", Box::new(run(&["update-index", "--force-untracked-cache"]))),
+            ("index version 4", Box::new(run(&["update-index", "--index-version", "4"]))),
+            ("unmerged", Box::new(|wt| {
+                let oid = git(wt, &["rev-parse", "HEAD:a.txt"]).unwrap().stdout;
+                let lines: String = std::iter::once(format!("0 {} 0\ta.txt\n", "0".repeat(40))).chain((1..4).map(|n| format!("100644 {} {n}\ta.txt\n", oid.trim()))).collect();
+                run_git(wt, false, &["update-index", "--index-info"], &lines).unwrap();
+            })),
+            ("fsmonitor", Box::new(set("core.fsmonitor", "/usr/bin/false"))),
+            ("trustctime", Box::new(set("core.trustctime", "false"))),
+            ("checkstat", Box::new(set("core.checkStat", "minimal"))),
+            ("autocrlf", Box::new(set("core.autocrlf", "input"))),
+            ("own filter", Box::new(set("filter.mine.clean", "tr a-z A-Z"))),
+            ("partial clone", Box::new(set("remote.origin.promisor", "true"))),
+            ("no index", Box::new(move |wt| std::fs::remove_file(index(wt)).unwrap())),
+            ("cut index", Box::new(move |wt| {
+                let b = std::fs::read(index(wt)).unwrap();
+                std::fs::write(index(wt), &b[..100]).unwrap();
+            })),
+            ("unreadable index", Box::new(move |wt| {
+                std::fs::set_permissions(index(wt), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+            })),
+            ("no HEAD", Box::new(run(&["checkout", "-q", "--orphan", "empty"]))),
+            ("eol attribute", Box::new(|wt| write(wt, ".gitattributes", "# notes\n* text=auto\n"))),
+            ("attribute in a folder", Box::new(|wt| write(wt, "sub/.gitattributes", "*.txt eol=crlf\n"))),
+            ("attribute macro", Box::new(|wt| write(wt, ".gitattributes", "[attr]odd eol=lf\n*.txt odd\n"))),
+            ("info attributes", Box::new(|wt| write(&git_path(wt, "info"), "attributes", "*.txt ident\n"))),
+            ("attributes only in HEAD", Box::new(|wt| {
+                write(wt, "sub/.gitattributes", "*.txt text\n");
+                test_commit_all(wt);
+                std::fs::remove_file(wt.join("sub/.gitattributes")).unwrap();
+                git(wt, &["rm", "-q", "--cached", "sub/.gitattributes"]).unwrap();
+            })),
+        ];
+        for (what, setup) in cases {
+            let (_repo, wt) = repo(&format!("cp-odd-{}", what.replace(' ', "-")));
+            let s = Snapshots::for_worktree(&wt);
+            write(&wt, "a.txt", "one\r\ntwo\r\n");
+            write(&wt, "sub/b.txt", "b $Id$\n");
+            test_commit_all(&wt);
+            assert_eq!(matches_full(&s, what), cfg!(target_os = "macos"), "{what}: seeded before");
+            setup(&wt);
+            let (extension, seeded) = (matches!(what, "split index" | "untracked cache"), matches_full(&s, what));
+            assert!(extension || !seeded, "{what}: must not be seeded");
+            write(&wt, "sub/b.txt", "c $Id$\n");
+            write(&wt, "new.txt", "new\r\n");
+            assert!(!matches_full(&s, what) || extension, "{what}: must not be seeded after an edit");
+        }
+    }
+
+    /// The index keeps blobs made by a conversion after the conversion is gone, with stat data
+    /// that still matches the file.
+    #[test]
+    fn a_conversion_that_is_gone_or_changed_does_not_leave_its_blobs_in_the_tree() {
+        let body = |n: usize| "x".repeat(n - 1) + "\n";
+        for what in ["crlf", "filter in place", "attribute removed"] {
+            let (_repo, wt) = repo(&format!("cp-conv-{}", what.replace(' ', "-")));
+            let s = Snapshots::for_worktree(&wt);
+            match what {
+                "crlf" => drop(git(&wt, &["config", "core.autocrlf", "true"]).unwrap()),
+                "filter in place" => {
+                    git(&wt, &["config", "filter.lfs.clean", "tr a-z A-Z"]).unwrap();
+                    write(&wt, ".gitattributes", "*.txt filter=lfs\n");
+                }
+                // Stands in for LFS: every file becomes 128 bytes, the length of a small pointer.
+                _ => {
+                    git(&wt, &["config", "filter.lfs.clean", "printf '%0128d' 7; cat >/dev/null"]).unwrap();
+                    write(&git_path(&wt, "info"), "attributes", "*.txt filter=lfs\n");
+                }
+            }
+            write(&wt, "a.txt", "one\r\ntwo\r\n");
+            write(&wt, "pointer-sized.txt", &body(128));
+            test_commit_all(&wt);
+            settle(&wt);
+            assert!(!matches_full(&s, what), "{what}: the conversion is on");
+            match what {
+                "crlf" => drop(git(&wt, &["config", "--unset", "core.autocrlf"]).unwrap()),
+                "filter in place" => drop(git(&wt, &["config", "filter.lfs.clean", "tr a-z N-ZA-M"]).unwrap()),
+                _ => std::fs::remove_file(git_path(&wt, "info/attributes")).unwrap(),
+            }
+            assert!(!matches_full(&s, what), "{what}: the blobs are from before");
+            if what == "attribute removed" {
+                // With only the pointer-sized file left over, its size cannot give it away.
+                std::fs::remove_file(wt.join("a.txt")).unwrap();
+                git(&wt, &["rm", "-q", "--cached", "a.txt"]).unwrap();
+                test_commit(&wt, "one left");
+                assert_eq!(matches_full(&s, what), cfg!(target_os = "macos"));
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_refs_together_still_deletes_the_rest_when_one_is_locked() {
+        let (repo, wt) = repo("cp-refs");
+        let s = Snapshots::for_worktree(&wt);
+        let c = s.snapshot(&refname("p", "t-0001", 0, None), "turn").unwrap();
+        for turn in 1..20 {
+            git(&repo, &["update-ref", &refname("p", if turn < 10 { "t-0001" } else { "t-00012" }, turn, None), &c]).unwrap();
+        }
+        let lock = repo.join(".git").join(refname("p", "t-0001", 3, None) + ".lock");
+        std::fs::write(&lock, "").unwrap();
+        assert_eq!(s.delete_refs(&ref_prefix("p", "t-0001")), 9, "all but the locked one");
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(list_refs(&repo, &ref_prefix("p", "t-0001")), [refname("p", "t-0001", 3, None)]);
+        assert_eq!(s.delete_refs(&project_ref_prefix("p")), 11);
+        assert!(list_refs(&repo, "refs/loom/checkpoints/").is_empty());
+    }
+
+    /// `LOOM_CHECKPOINT_BENCH=<worktree> agent-cli test -p loom-core -- --ignored bench_current_tree`
+    #[test]
+    #[ignore = "a measurement: needs a large worktree"]
+    fn bench_current_tree() {
+        let s = Snapshots::for_worktree(Path::new(&std::env::var("LOOM_CHECKPOINT_BENCH").unwrap()));
+        let head = s.head();
+        let mut ms = [Vec::new(), Vec::new()];
+        for _ in 0..7 {
+            let t0 = Instant::now();
+            let full = s.full_tree(head.as_deref()).unwrap();
+            ms[0].push(t0.elapsed().as_millis());
+            let t0 = Instant::now();
+            assert_eq!(s.current_tree().unwrap(), full);
+            ms[1].push(t0.elapsed().as_millis());
+        }
+        for (name, mut v) in ["full", "current"].into_iter().zip(ms) {
+            v.sort_unstable();
+            println!("{name}: median {} ms, min {} ms", v[3], v[0]);
+        }
     }
 
     #[test]
