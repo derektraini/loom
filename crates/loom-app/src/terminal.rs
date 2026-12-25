@@ -722,10 +722,7 @@ fn poll_active_probe(s: &mut UiState, clock: f64) -> bool {
                 .spawn(move || {
                     let active = loom_core::procs::active_commands_for(&live_pids);
                     let _ = tx_probe.send(active);
-                    let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if let Some(w) = w {
-                        w();
-                    }
+                    crate::bridge::wake(&waker);
                 })
                 .is_ok()
             {

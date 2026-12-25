@@ -51,17 +51,20 @@ mod mac {
     /// computers write.
     fn folders(cwd: &Path) -> Option<Vec<PathBuf>> {
         let mut out = vec![cwd.canonicalize().ok()?];
+        let mut volumes = out.clone();
         if let Ok(link) = std::fs::read_to_string(cwd.join(".git")) {
             let git = cwd.join(link.trim().strip_prefix("gitdir: ")?).canonicalize().ok()?;
-            let common = std::fs::read_to_string(git.join("commondir")).map_or_else(|_| git.clone(), |c| git.join(c.trim()));
-            out.extend([common.canonicalize().ok()?.join("info"), git]);
+            let common = std::fs::read_to_string(git.join("commondir")).map_or_else(|_| git.clone(), |c| git.join(c.trim())).canonicalize().ok()?;
+            out.extend([common.join("info"), git.clone()]);
+            volumes.extend([common, git]);
         }
-        let c = CString::new(out[0].as_os_str().as_bytes()).ok()?;
-        // SAFETY: `statfs` fills the zeroed struct it is given, which plain integers make valid.
-        let local = unsafe {
-            let mut fs = std::mem::zeroed::<libc::statfs>();
-            libc::statfs(c.as_ptr(), &raw mut fs) == 0 && fs.f_flags & libc::MNT_LOCAL as u32 != 0
-        };
+        let local = volumes.iter().all(|p| CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| {
+            // SAFETY: `statfs` fills the zeroed struct it is given, which plain integers make valid.
+            unsafe {
+                let mut fs = std::mem::zeroed::<libc::statfs>();
+                libc::statfs(c.as_ptr(), &raw mut fs) == 0 && fs.f_flags & libc::MNT_LOCAL as u32 != 0
+            }
+        }));
         local.then_some(out)
     }
 

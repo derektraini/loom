@@ -176,10 +176,7 @@ pub fn permission_tick(s: &mut UiState, clock: f64, tx: &mut rune::Tx) -> bool {
         let (slot, waker) = (s.permission_answer.clone(), s.waker.clone());
         s.poster.permission(Box::new(move |p| {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            crate::bridge::wake(&waker);
         }));
         tx.wake_at(clock + PERMISSION_RECHECK);
         // An answer given at once (a build that cannot post) shows on this frame.

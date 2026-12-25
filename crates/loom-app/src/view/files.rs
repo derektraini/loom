@@ -175,11 +175,6 @@ fn scan_jobs(jobs: &[ScanJob], heads: &mut HeadCache) -> HashMap<String, Vec<Fil
     results.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-fn wake(waker: &Mutex<Option<rune::Waker>>) {
-    let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    w.into_iter().for_each(|w| w());
-}
-
 /// Run every frame. While the tab shows, read the threads' files when it opens and those that may
 /// have changed every [`RESCAN_SECS`] after, on a thread of its own; show the answer when it
 /// comes. True when what the tab draws changed. A fixture scene sets the files itself and never
@@ -215,7 +210,7 @@ pub fn tick(s: &mut UiState, clock: f64, tx: &mut Tx) -> bool {
                 let out = kept.lock().unwrap_or_else(|e| e.into_inner()).scan(jobs, &mut heads);
                 *cache.lock().unwrap_or_else(|e| e.into_inner()) = heads;
                 *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((slug, out));
-                wake(&waker);
+                crate::bridge::wake(&waker);
             })
             .is_err()
         {
@@ -273,7 +268,7 @@ fn content_tick(s: &mut UiState, slug: &str, clock: f64, tx: &mut Tx) -> bool {
         .spawn(move || {
             let hits = loom_core::files::content_hits(&paths, &query);
             *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((query, hits));
-            wake(&waker);
+            crate::bridge::wake(&waker);
         })
         .is_err()
     {

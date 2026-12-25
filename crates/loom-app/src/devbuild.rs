@@ -247,10 +247,7 @@ fn spawn_step(dev: &mut Dev, step: Step, waker: Arc<Mutex<Option<rune::Waker>>>)
                 Step::Build => run_capturing(&mut cmd, &job),
             };
             job.lock().unwrap_or_else(|e| e.into_inner()).done = Some(ok);
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            crate::bridge::wake(&waker);
         })
         .is_err()
     {

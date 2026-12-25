@@ -12,6 +12,7 @@
 //!
 //! Kept outside `view/` so filesystem and process operations obey `scripts/check_boundaries.py`.
 
+use crate::bridge::wake;
 use crate::state::{Confirm, UiState};
 use loom_core::build_identity::{
     BuildIdentity, DEFAULT_APP_PATH, SwapOutcome, SwapResult, backup_app_path, take_swap_result,
@@ -341,10 +342,7 @@ pub fn refresh_async(s: &mut UiState) {
                 .map(|(path, source)| probe_repo(&path, source));
             let backup = probe_backup(&loom_home);
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((repo, backup));
-            let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(w) = w {
-                w();
-            }
+            wake(&waker);
         })
         .ok();
 }
@@ -1217,13 +1215,6 @@ fn push_job_line(job: &Mutex<TotJob>, line: String) {
     g.lines.push(line);
     let over = g.lines.len().saturating_sub(KEEP_LINES);
     g.lines.drain(..over);
-}
-
-fn wake(waker: &Mutex<Option<rune::Waker>>) {
-    let w = waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(w) = w {
-        w();
-    }
 }
 
 #[cfg(test)]
