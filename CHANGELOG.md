@@ -10,7 +10,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 - **Commands inside another shell are checked:** `bash -c '…'`, `eval`, `env -S`, `$(…)`, backticks, `find -exec` and wrappers such as `timeout` and `xcrun` no longer hide a push, a merge or a delete outside the worktree from the permission guard.
 - **A `$` or backtick in a file name no longer skips the check:** Write, Edit and Read of `/etc/a$b` ask as `/etc/ab` does.
 - **Delete Anyway keeps new files:** a worktree where a file appeared after its teardown ran stays on disk.
-- **One damaged row no longer empties a conversation:** a row cut inside a character (a full disk, a crash) is kept as it is, and every other row still loads.
+- **One damaged row no longer empties a conversation:** a row cut inside a character (a full disk, a crash) keeps the text that is left of it, and every other row still loads.
 - **Project Settings keeps changes made elsewhere:** leaving the page saves only what you edited, never an older goal or setup command.
 - **`loomctl update --stage-to` refuses a folder that is not Loom.app.** It used to delete what was there.
 - **A report that quotes a code block arrives whole.**

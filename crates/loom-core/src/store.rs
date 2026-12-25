@@ -54,6 +54,7 @@ pub trait StoreFs: Send + Sync + std::fmt::Debug {
 
     /// Read a JSONL file. A crash or a full disk can cut a row inside a character: bytes that are
     /// not UTF-8 read as U+FFFD, so they spoil only their own row and never the whole file.
+    /// That row was already damaged: a rewrite keeps its text, with U+FFFD for the lost character.
     /// A missing file reads as empty.
     fn read_lines(&self, path: &Path) -> String {
         String::from_utf8(self.read(path).unwrap_or_default()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
