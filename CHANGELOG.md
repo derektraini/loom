@@ -7,6 +7,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 - **Turns that change many tests finish without a pause:** the check for newly skipped tests runs one `git diff` over the test files, where it ran one more for each changed test file.
 - **Landing with Auto-pilot on is quicker:** when a thread lands, Loom looks once at which of its ready Auto-pilot siblings now lack the base. It used to ask git three or more times for each sibling, and the app waited.
+- **The feature tour stays open:** If you picked a project and started the tour right away, the project could load late and close the tour.
 
 ## 0.14.1 (2026-12-25)
 

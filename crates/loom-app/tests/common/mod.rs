@@ -72,6 +72,11 @@ pub fn click(rt: &mut Runtime<UiState>, key: &str) {
         }
         rt.frame(1.0 / 60.0);
     }
+    click_now(rt, key);
+}
+
+/// Click an element where the last frame drew it, for a test that must not let a hub update in first.
+pub fn click_now(rt: &mut Runtime<UiState>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element with key {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);

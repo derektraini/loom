@@ -4587,8 +4587,13 @@ impl UiState {
     fn apply_project_opened(&mut self, slug: String) {
         let was_creating = std::mem::replace(&mut self.startup.create_phase, CreatePhase::Idle) == CreatePhase::Creating;
         if let Some(pos) = self.pending_project_opens.iter().position(|s| s == &slug) {
-            self.pending_project_opens.drain(..=pos);
-            if !was_creating && !self.pending_project_opens.is_empty() {
+            // A new project opens by itself, so that event is not the answer to `select_project`.
+            if !was_creating {
+                self.pending_project_opens.drain(..=pos);
+            }
+            // The user has gone on since: to another project, or into the feature tour.
+            let elsewhere = !was_creating && !self.pending_project_opens.is_empty();
+            if elsewhere || (self.is_tour_active() && !self.is_tour_slug(&slug)) {
                 return;
             }
         }
