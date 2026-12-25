@@ -5,7 +5,7 @@ exclude = ["tools/tear-hub-host"]
 
 [workspace.package]
 edition = "2024"
-version = "0.14.0"
+version = "0.14.1"
 license = "MIT"
 publish = false
 
