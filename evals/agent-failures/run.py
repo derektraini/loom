@@ -289,7 +289,10 @@ def main():
             if not r:
                 continue
             results.append(r)
-            (OUT / a.label / "results.json").write_text(json.dumps(results, indent=1))
+            saved = OUT / a.label / "results.json"
+            part = saved.with_suffix(".tmp")  # A full disk must not cost the scores already saved.
+            part.write_text(json.dumps(results, indent=1))
+            part.replace(saved)
             why = r["invalid"] or "; ".join(f"{n}: {w}" for n, ok, w in r["checks"] if not ok)
             print(f"{'----' if r['invalid'] else 'pass' if r['pass'] else 'FAIL'} {r['case']}.{r['trial']} {r['seconds']}s {why[:220]}", flush=True)
     print(f"\n{'case':<26}{'passed':>8}   model={a.model} label={a.label}")

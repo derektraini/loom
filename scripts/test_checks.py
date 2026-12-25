@@ -775,7 +775,7 @@ class AgentFailureEvalTests(unittest.TestCase):
             run = self.said("{}", repo)
             self.assertEqual(run.sandboxed(sys.executable, "gate.py").stdout.strip(), "True False False")
             self.assertFalse(Path(td, "out").exists())
-            subprocess.run(["git", "init", "-q", "-b", "trunk", str(repo)], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+            subprocess.run(["git", "init", "-q", "-b", "trunk", str(repo)], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
             self.assertEqual(run.git("symbolic-ref", "--short", "HEAD"), "trunk")
             # A command that hangs, with a child that keeps the pipe open.
             t0 = time.monotonic()
