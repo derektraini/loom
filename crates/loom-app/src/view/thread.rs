@@ -289,7 +289,8 @@ fn thread_composer_input(s: &UiState, k: &Kit, p: &Project, t: &ThreadMeta, mode
     } else {
         "Send a message…"
     };
-    crate::listbox::plain_composer_area(k, &s.thread_draft, "Message to thread", placeholder, paused, 1, 8, super::mention::draft_spans(s, k, &s.thread_draft), a11y.as_ref(), |f| {
+    let draft = super::viewer::covered_draft(s, &s.thread_draft);
+    crate::listbox::plain_composer_area(k, &draft, "Message to thread", placeholder, paused, 1, 8, super::mention::draft_spans(s, k, &s.thread_draft), a11y.as_ref(), |f| {
         f.on_edit(|s: &mut UiState| &mut s.thread_draft)
             .pill_style(super::mention::chip_style(s, k))
             .pill_copy_text(super::mention::chip_copy)
