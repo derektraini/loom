@@ -10,7 +10,7 @@ This skill model-checks Loom's hub thread lifecycle, worker-slot accounting, wor
 ## Coverage and sync commit
 
 - **Sync commit:** `8f756e51`
-- **Sync digest:** `3a3e1a3c7eb783e1804ebad6cdf56b1cb10a62985a2747723e3c1e217d0fbe76`
+- **Sync digest:** `ef4aded555c8e0a616c82e4e72f4583271c3f40760677b36fbf2d80bc5ed5e98`
 - **Spec:** `.claude/skills/verify-hub-protocol/spec/LoomHubProtocol.tla`
 - **Config:** `.claude/skills/verify-hub-protocol/spec/LoomHubProtocol.cfg`
 - **View:** `.claude/skills/verify-hub-protocol/spec/view.mjs`

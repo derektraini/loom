@@ -1357,6 +1357,8 @@ pub(crate) struct ThreadRt {
     /// How deep in a thread-to-thread chain the latest message to this thread was: 0 when the
     /// user or the coordinator sent it. Caps ping-pong between threads (not persisted).
     pub peer_hops: u8,
+    /// The coordinator's last message to this thread, until the turn that answers it ends.
+    pub coord_message: Option<String>,
     /// The last turn ended with a question for the user (`needs_input`): the thread keeps its
     /// worker slot while it waits, so the answer resumes it at once. Not persisted: after a
     /// restart an old question holds no slot (see `Hub::awaits_answer`).

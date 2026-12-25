@@ -1545,7 +1545,9 @@ impl Hub {
         let rotated = self.sync_session_resume_key(slug, tid, &mut t, set.advisor_review, now);
         let outbox = self.store.ensure_outbox(slug, tid);
         let brief = self.store.thread_dir(slug, tid).join("brief.md");
-        if !brief.exists() || rotated {
+        // A brief from an older Loom lacks the rules this one adds, so write it again.
+        let current = std::fs::read_to_string(&brief).is_ok_and(|b| b.contains(crate::steps::PI_BRIEF));
+        if !current || rotated {
             self.write_thread_brief(slug, tid, &t, &set, &checks, checks_head.as_deref())?;
         }
         let SessionEnvAndRoots { env, read_roots } = self.build_session_env_and_roots(slug, tid, &t, &set, &outbox)?;
@@ -3043,8 +3045,9 @@ impl Hub {
         let clean_scheduled = scheduled && rep.status == ReportStatus::Done && !has_changes && !has_decision && !has_findings;
         let advisor_done = (!scheduled && rep.status == ReportStatus::Done && (!has_decision || has_changes)).then(|| (rep.verify.clone().filter(|v| !v.trim().is_empty()), rep.files.clone()));
         let (autopilot_takes_turn, safeguard_nudge) = if scheduled { (false, None) } else { self.plan_post_turn_nudge(slug, tid, &rep, head.as_deref(), was_user_driven) };
+        let answers = self.rt(slug, tid).and_then(|rt| rt.coord_message.take());
         let deferred_report = (!was_user_driven && !clean_scheduled).then(|| {
-            self.maybe_queue_turn_report(slug, tid, &meta.title, &rep, TurnReportExtras { sent: &sent, links: &links, suggested: &suggested, new_silenced: &new_silenced, has_changes, defer: safeguard_nudge.is_some() || autopilot_takes_turn, now })
+            self.maybe_queue_turn_report(slug, tid, &meta.title, &rep, TurnReportExtras { answers: answers.as_deref(), sent: &sent, links: &links, suggested: &suggested, new_silenced: &new_silenced, has_changes, defer: safeguard_nudge.is_some() || autopilot_takes_turn, now })
         }).flatten();
         if !scheduled && self.eff_of(slug).is_some_and(|e| e.notifications == NotifyMode::EveryTurn) {
             self.emit(UiEvent::Notify { slug: slug.to_owned(), kind: NotifyKind::Turn, title: meta.title, body: clip(&rep.summary, 160) });
@@ -3137,6 +3140,10 @@ impl Hub {
                     line.push_str("\n(Decision card lives inside the thread; do not duplicate options into suggest_threads.)");
                 }
             }
+        }
+        // A follow-up with an empty "say" leaves nothing in the conversation, so say that it was sent.
+        if let Some(m) = ex.answers {
+            line.push_str(&format!("\nThis turn answered your message to it: {m}"));
         }
         for s in ex.sent {
             line.push_str(&format!("\nIt messaged {s}"));
@@ -4228,6 +4235,7 @@ impl CompletedTurnOutcome {
 }
 
 struct TurnReportExtras<'a> {
+    answers: Option<&'a str>,
     sent: &'a [String],
     links: &'a [String],
     suggested: &'a [String],

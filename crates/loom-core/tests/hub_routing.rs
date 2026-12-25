@@ -83,10 +83,11 @@ fn new_work_becomes_a_thread_with_its_own_worktree_and_branch() {
 #[test]
 fn a_follow_up_goes_to_the_existing_thread_and_resumes_the_same_session() {
     let rules = json!([
+        // A report quotes the message it answers, so it must not match the rule for that message.
+        quiet_reports(),
         // Rules match the whole prompt (history included), so the later message's rule goes first.
         coord("also add", "Sent to **Fix flaky login**.", json!([{"type": "send_to_thread", "thread": "t-0001", "message": "also add a newline test"}])),
         coord("flaky login", "Started.", json!([start("Fix flaky login", "do the work")])),
-        quiet_reports(),
         thread_rule("also add", work_script("more.txt", "Added the newline test")),
         thread_rule("do the work", work_script("fix.txt", "Fixed")),
     ]);
@@ -96,9 +97,17 @@ fn a_follow_up_goes_to_the_existing_thread_and_resumes_the_same_session() {
     h.wait("first turn", 20.0, |h| h.state("t-0001") == Some(ReadyForReview) && h.thread("t-0001").unwrap().turns == 1);
     h.wait("process closed after the turn", 10.0, |h| h.thread_calls("t-0001").len() == 1);
     std::thread::sleep(std::time::Duration::from_millis(120));
+    // As if an older Loom wrote the brief: the resumed session must get today's rules.
+    let brief = h.store.thread_dir("demo", "t-0001").join("brief.md");
+    std::fs::write(&brief, "You are a worker thread.").unwrap();
     h.send("also add a trailing newline test");
     h.wait("second turn", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2 && t.state.kind() == ReadyForReview));
     assert_eq!(h.threads().len(), 1, "the follow-up reused the thread");
+    assert!(std::fs::read_to_string(&brief).unwrap().contains(loom_core::steps::PI_BRIEF));
+    // The report says which turn the coordinator asked for, so it can tell a second stop from a first.
+    let marker = "\nThis turn answered your message to it";
+    h.wait("second report", 10.0, |h| h.coordinator_prompts().iter().any(|p| p.contains(&format!("Added the newline test{marker}: also add a newline test"))));
+    assert!(!h.coordinator_prompts().iter().any(|p| p.contains(&format!("Fixed{marker}"))));
     let calls = h.thread_calls("t-0001");
     assert_eq!(calls.len(), 2);
     let sid = h.thread("t-0001").unwrap().native_session_id;
