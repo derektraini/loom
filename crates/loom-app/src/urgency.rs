@@ -229,7 +229,7 @@ pub fn pending_project_queries(v: &ProjectView) -> Vec<(usize, &loom_core::model
 /// Live Coordinator-suggested remote ops (`land`, `merge_pr`, `push`, `sync_base`) awaiting approval.
 pub fn pending_remote_ops(v: &ProjectView) -> Vec<(usize, &loom_core::remote::RemoteOpRecord)> {
     v.remote_ops.iter().enumerate().rev().filter(|(_, op)| {
-        (op.is_due_suggested_land() || (op.suggested && op.can_approve())) && op.thread.as_deref().is_none_or(|tid| {
+        op.suggested && op.can_approve() && op.thread.as_deref().is_none_or(|tid| {
             v.threads.iter().find(|t| t.id == tid).is_some_and(|t| {
                 t.state.kind() != loom_core::model::StateKind::Resolved && !t.git.landed
                     && !t.pr.as_ref().is_some_and(|p| matches!(p.state, loom_core::pr::PrState::Merged | loom_core::pr::PrState::Closed))

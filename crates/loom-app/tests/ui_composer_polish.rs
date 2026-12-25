@@ -899,7 +899,7 @@ fn constellation_bg_completion_no_toast_thread_jump_back_and_error_retry() {
 
     let woven = ProactiveIdea {
         id: "new-woven".into(), title: "Unify Review and Quiet Core strips".into(), lens: IdeaLens::WildCard,
-        source: "Wild Card".into(), hook: "One 4-slot grammar everywhere.".into(), why_now: "Combines both signals.".into(),
+        hook: "One 4-slot grammar everywhere.".into(), why_now: "Combines both signals.".into(),
         prompt: "Unify Review strip with Quiet Core.".into(), signal_ids: vec!["sig-dec-1".into(), "sig-fri-1".into()], is_woven: true,
     };
     let sl = slug.clone();
@@ -1116,7 +1116,7 @@ fn audit_fix_5_constellation_scrim_titles_backticks_and_weave_chrome() {
             }
             ideas[0] = ProactiveIdea {
                 id: "idea-clean".into(), title: "Clickable Signal Drill-Downs".into(), lens: IdeaLens::NextLeap,
-                source: "Next Leap".into(), hook: "Grounded `signal_ids` from @t-0371.".into(),
+                hook: "Grounded `signal_ids` from @t-0371.".into(),
                 why_now: "@t-0371 shipped `signal_ids` cleanly.".into(), prompt: "Implement drill-downs.".into(),
                 signal_ids: vec!["sig-1".into()], is_woven: false,
             };

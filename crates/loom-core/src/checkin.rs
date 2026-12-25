@@ -91,24 +91,7 @@ pub fn is_sign_in_failure(err: &str) -> bool {
     {
         return true;
     }
-    has_word(&lower, "401") || has_slash_cmd(&lower, "/login")
-}
-
-fn has_word(haystack: &str, needle: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let n = needle.len();
-    let mut at = 0;
-    while let Some(rel) = haystack[at..].find(needle) {
-        let s = at + rel;
-        let e = s + n;
-        let left_ok = s == 0 || !bytes[s - 1].is_ascii_alphanumeric();
-        let right_ok = e == bytes.len() || !bytes[e].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return true;
-        }
-        at = s + 1;
-    }
-    false
+    crate::routing::has_word(&lower, "401") || has_slash_cmd(&lower, "/login")
 }
 
 fn has_slash_cmd(haystack: &str, cmd: &str) -> bool {
@@ -206,16 +189,12 @@ pub fn settle(
     failures_told: &HashMap<String, i64>,
     now: i64,
 ) -> Settled {
-    let mut deduped: Vec<PendingReport> = Vec::with_capacity(pending.len());
-    for item in pending {
-        push_dedup(&mut deduped, item);
-    }
     let mut out = Settled::default();
     let mut failed_groups: BTreeMap<String, Vec<PendingReport>> = BTreeMap::new();
     let mut ungrouped_failed: Vec<PendingReport> = Vec::new();
     let mut turn_notes: Vec<(String, String)> = Vec::new();
 
-    for r in deduped {
+    for r in pending {
         let f = (!r.tid.is_empty()).then(|| facts.get(&r.tid)).flatten().copied();
         if let Some(f) = f {
             if is_stale_report(r.kind, f) {

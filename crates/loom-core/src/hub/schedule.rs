@@ -188,15 +188,7 @@ impl Hub {
         p.schedules.guardrails = guardrails.clamped();
         let cap = p.schedules.guardrails.monthly_cap_usd;
         if p.schedules.month_spend_usd + 1e-9 < cap {
-            for job in &mut p.schedules.jobs {
-                if matches!(job.pause_reason, Some(SchedulePauseReason::MonthlyBudget { .. })) {
-                    job.paused = false;
-                    job.pause_reason = None;
-                    if job.next_run_at <= now {
-                        job.next_run_at = job.preset.next_fire_after(now);
-                    }
-                }
-            }
+            p.schedules.clear_budget_pauses(now);
         }
     }
 
@@ -356,7 +348,6 @@ impl Hub {
             && let Some(job) = p.schedules.jobs.iter_mut().find(|j| j.id == job_id)
         {
             job.queued_due_at = None;
-            job.last_run_at = Some(now);
         }
         let tid = self.create_thread(
             slug,
@@ -400,20 +391,10 @@ impl Hub {
             let mut tids: Vec<String> = p.live.iter().filter(|(_, l)| l.in_turn).map(|(tid, _)| tid.clone()).collect();
             tids.sort();
             for tid in tids {
-                let Some(t) = p.threads.get(&tid).cloned() else { continue };
+                if !p.threads.contains_key(&tid) { continue; }
                 let Some(live) = p.live.get_mut(&tid) else { continue };
-                let progress = if live.progress_at > 0 { live.progress_at } else { live.turn_started.max(now) };
                 if !paused_threads.iter().any(|e| e.slug == slug && e.tid == tid) {
-                    paused_threads.push(PausedSleepThread {
-                        slug: slug.clone(),
-                        tid: tid.clone(),
-                        job_id: t.schedule_job_id.clone(),
-                        native_session_id: t.native_session_id.clone(),
-                        provider: t.provider.clone(),
-                        progress_at_before_sleep: progress,
-                        turn_started_before_sleep: live.turn_started,
-                        nudge_sent: false,
-                    });
+                    paused_threads.push(PausedSleepThread { slug: slug.clone(), tid: tid.clone(), nudge_sent: false });
                 }
                 live.stop_deadline = Some(deadline);
                 if let Some(s) = live.session.as_mut() {
@@ -710,15 +691,8 @@ impl Hub {
             job.paused = true;
             job.pause_reason = Some(SchedulePauseReason::RunBudget { spent_usd, cap_usd });
             job.last_outcome = Some(ScheduleOutcome::BudgetParked { spent_usd, cap_usd, at: now, thread_id: Some(tid.to_owned()) });
-            p.schedules.push_digest(ScheduleDigestEntry {
-                job_id: job_id.to_owned(),
-                job_name: job_name.clone(),
-                kind: ScheduleDigestKind::Budget,
-                summary: format!("Run cap reached (${spent_usd:.2} / ${cap_usd:.2}) — auto-paused"),
-                spend_usd: spent_usd,
-                at: now,
-                thread_id: Some(tid.to_owned()),
-            });
+            let entry = settled_digest(job, tid, now, ScheduleDigestKind::Budget, format!("Run cap reached (${spent_usd:.2} / ${cap_usd:.2}) — auto-paused"), spent_usd);
+            p.schedules.push_digest(entry);
         }
         let note = format!("Run budget cap (${cap_usd:.2}) reached (${spent_usd:.2} spent). Job paused — resume or adjust cap in Overview › Scheduled.");
         self.tr_note(slug, tid, &note);
@@ -742,15 +716,8 @@ impl Hub {
                     job.pause_reason = Some(SchedulePauseReason::FailureBreaker { failures: job.consecutive_failures, last_error: clip(&error, 160) });
                     let jname = job.name.clone();
                     let fails = job.consecutive_failures;
-                    p.schedules.push_digest(ScheduleDigestEntry {
-                        job_id: job_id.to_owned(),
-                        job_name: jname.clone(),
-                        kind: ScheduleDigestKind::Breaker,
-                        summary: format!("Auto-paused after {fails} failures ({})", clip(&error, 90)),
-                        spend_usd,
-                        at: now,
-                        thread_id: Some(tid.to_owned()),
-                    });
+                    let entry = settled_digest(job, tid, now, ScheduleDigestKind::Breaker, format!("Auto-paused after {fails} failures ({})", clip(&error, 90)), spend_usd);
+                    p.schedules.push_digest(entry);
                     tripped = Some((jname, fails));
                 }
             }
@@ -783,15 +750,8 @@ impl Hub {
                 }
             }
             job.last_outcome = Some(ScheduleOutcome::Clean { summary: clipped.clone(), spend_usd, at: now, thread_id: Some(tid.to_owned()) });
-            p.schedules.push_digest(ScheduleDigestEntry {
-                job_id: job_id.to_owned(),
-                job_name: job_name.clone(),
-                kind: ScheduleDigestKind::Clean,
-                summary: clipped.clone(),
-                spend_usd,
-                at: now,
-                thread_id: Some(tid.to_owned()),
-            });
+            let entry = settled_digest(job, tid, now, ScheduleDigestKind::Clean, clipped.clone(), spend_usd);
+            p.schedules.push_digest(entry);
         }
         // Resolve cleanly so the research thread never lands in Needs you.
         self.set_state(slug, tid, &Ev::Resolve("Scheduled run clean".into()));
@@ -818,15 +778,8 @@ impl Hub {
             job.pending_manual = false;
             job.consecutive_failures = 0;
             job.last_outcome = Some(ScheduleOutcome::Finding { summary: clipped.clone(), spend_usd, at: now, thread_id: Some(tid.to_owned()) });
-            p.schedules.push_digest(ScheduleDigestEntry {
-                job_id: job_id.to_owned(),
-                job_name: job_name.clone(),
-                kind: ScheduleDigestKind::Finding,
-                summary: clipped.clone(),
-                spend_usd,
-                at: now,
-                thread_id: Some(tid.to_owned()),
-            });
+            let entry = settled_digest(job, tid, now, ScheduleDigestKind::Finding, clipped.clone(), spend_usd);
+            p.schedules.push_digest(entry);
         }
         if escalate_research {
             let ask = if clipped.is_empty() { "Scheduled run reported findings".to_owned() } else { format!("Scheduled finding: {clipped}") };
@@ -869,6 +822,11 @@ impl Hub {
     }
 }
 
+/// The digest line for a scheduled run of `job` that ended on thread `tid`.
+fn settled_digest(job: &ScheduledJob, tid: &str, at: i64, kind: ScheduleDigestKind, summary: String, spend_usd: f64) -> ScheduleDigestEntry {
+    ScheduleDigestEntry { job_id: job.id.clone(), job_name: job.name.clone(), kind, summary, spend_usd, at, thread_id: Some(tid.to_owned()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,7 +857,6 @@ mod tests {
     struct StubProvider {
         sent: Arc<Mutex<Vec<String>>>,
         interrupts: Arc<AtomicUsize>,
-        spawns: Arc<AtomicUsize>,
     }
 
     impl Provider for StubProvider {
@@ -926,7 +883,6 @@ mod tests {
             _spec: &loom_engine::SessionSpec,
             _on_event: Box<dyn FnMut(AgentEvent) + Send>,
         ) -> anyhow::Result<Box<dyn Session>> {
-            self.spawns.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(RecordingSession { sent: Arc::clone(&self.sent), interrupts: Arc::clone(&self.interrupts) }))
         }
     }
@@ -975,6 +931,20 @@ mod tests {
                 }));
             }
         }
+
+        /// Add a research job as the project's first one, and return its id.
+        fn add_job(&mut self, name: &str, preset: SchedulePreset) -> String {
+            let (scope, catch_up) = (ScheduleScope::Research, CatchUpPolicy::Coalesce);
+            let draft = ScheduledJobDraft { id: None, name: name.into(), prompt: "audit".into(), preset, scope, catch_up };
+            self.hub.cmd_schedule("demo", ScheduleOp::Upsert(draft), None);
+            self.hub.projects["demo"].schedules.jobs[0].id.clone()
+        }
+
+        /// Run the first job now, and return its thread.
+        fn run_now(&mut self, job_id: &str) -> String {
+            self.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id: job_id.to_owned() }, None);
+            self.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid")
+        }
     }
 
     impl Drop for TestHub {
@@ -993,7 +963,6 @@ mod tests {
         let provider: Arc<dyn Provider> = Arc::new(StubProvider {
             sent: Arc::clone(&sent),
             interrupts: Arc::clone(&interrupts),
-            spawns: Arc::new(AtomicUsize::new(0)),
         });
         let mut opts = HubOptions::new(dir.clone(), Box::new(move |ev| ev_sink.lock().unwrap_or_else(|e| e.into_inner()).push(ev)));
         opts.clock = Some(Arc::clone(&clock) as Arc<dyn Clock>);
@@ -1060,13 +1029,8 @@ mod tests {
     fn quiet_scheduled_run_routes_to_away_digest_with_zero_needs_you_and_zero_os_alerts() {
         let t0 = crate::clock::from_local(2026, 12, 23, 2, 0, 0);
         let mut th = make_hub("sched-quiet-digest", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Nightly audit".into(), prompt: "audit dependencies".into(),
-            preset: SchedulePreset::Daily { hour: 2, minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Nightly audit", SchedulePreset::Daily { hour: 2, minute: 0 });
+        let tid = th.run_now(&job_id);
         th.events.lock().unwrap().clear();
 
         assert!(th.hub.record_scheduled_cost("demo", &tid, Some(0.24)).is_none());
@@ -1075,7 +1039,7 @@ mod tests {
         });
         let p = &th.hub.projects["demo"];
         assert_eq!(p.threads[&tid].state.kind(), StateKind::Resolved);
-        assert!(p.schedules.attention_jobs().is_empty());
+        assert!(p.schedules.jobs.iter().all(|j| !j.paused));
         assert!(!th.events.lock().unwrap().iter().any(|e| matches!(e, UiEvent::Notify { .. })));
         assert!(p.conv.iter().any(|e| matches!(&e.body, ConvBody::Coordinator { event, .. } if event == "catch_up")));
         assert!(p.conv.iter().any(|e| matches!(&e.body, ConvBody::Outcome(o) if o.status == OutcomeStatus::Done && o.text.contains("All 48 crates clean"))));
@@ -1086,11 +1050,7 @@ mod tests {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-guardrails", t0);
         let _ = th.hub.update_project("demo", ProjectEdit::MaxParallelThreads(1));
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Weekly sweep".into(), prompt: "sweep".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
+        let job_id = th.add_job("Weekly sweep", SchedulePreset::Hourly { minute: 0 });
 
         let holder = th.hub.create_thread("demo", threads::NewThread::new("User active", "work", ThreadOrigin::User)).expect("holder");
         th.attach_working(&holder, t0, false);
@@ -1132,22 +1092,15 @@ mod tests {
     fn launch_reconciles_stale_active_tid_and_sleep_checkpoint() {
         let t0 = crate::clock::from_local(2026, 12, 23, 2, 0, 0);
         let mut th = make_hub("sched-reconcile-launch", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Nightly audit".into(), prompt: "audit".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id: job_id.clone() }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Nightly audit", SchedulePreset::Hourly { minute: 0 });
+        let tid = th.run_now(&job_id);
 
         // Simulate crash/quit leaving stale active_tid on a resolved/halted thread + stale sleep_checkpoint.json.
         th.hub.projects.get_mut("demo").unwrap().threads.get_mut(&tid).unwrap().state = ThreadState::Stopped { why: "Interrupted when Loom quit".into() };
         th.hub.projects.get_mut("demo").unwrap().schedules.jobs[0].next_run_at = t0 - 600;
         th.hub.save_and_emit_schedules("demo");
         let stale_cp = SleepCheckpoint { slept_at_unix: t0 - 3600, paused_threads: vec![PausedSleepThread {
-            slug: "demo".into(), tid: tid.clone(), job_id: Some(job_id.clone()),
-            native_session_id: "old".into(), provider: "pi".into(), progress_at_before_sleep: t0 - 3600,
-            turn_started_before_sleep: t0 - 3600, nudge_sent: false,
+            slug: "demo".into(), tid: tid.clone(), nudge_sent: false,
         }] };
         th.hub.store.save_sleep_checkpoint(&stale_cp).unwrap();
 
@@ -1208,13 +1161,8 @@ mod tests {
     fn transient_error_retry_does_not_count_as_scheduled_failure_and_succeeds_cleanly() {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-transient-ok", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Hourly pulse".into(), prompt: "check".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Hourly pulse", SchedulePreset::Hourly { minute: 0 });
+        let tid = th.run_now(&job_id);
         th.attach_working(&tid, t0, true);
 
         // Transient 503 error arms automatic retry -> MUST NOT increment consecutive_failures or clear active_tid!
@@ -1247,13 +1195,8 @@ mod tests {
     fn live_mid_turn_cost_progress_interrupts_session_without_double_counting() {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-live-budget", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Heavy audit".into(), prompt: "audit".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Heavy audit", SchedulePreset::Hourly { minute: 0 });
+        let tid = th.run_now(&job_id);
         th.attach_working(&tid, t0, true);
         assert_eq!(th.hub.effective_scheduled_budget_usd("demo", &tid), Some(1.50));
 
@@ -1285,13 +1228,8 @@ mod tests {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-explicit-finding", t0);
         th.hub.cmd_schedule("demo", ScheduleOp::UpdateGuardrails(ScheduleGuardrails { quiet_hours: QuietHours::Off, ..Default::default() }), None);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Security audit".into(), prompt: "audit crates".into(),
-            preset: SchedulePreset::Daily { hour: 2, minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Security audit", SchedulePreset::Daily { hour: 2, minute: 0 });
+        let tid = th.run_now(&job_id);
         th.attach_working(&tid, t0, true);
         th.events.lock().unwrap().clear();
 
@@ -1313,11 +1251,7 @@ mod tests {
     fn startup_failures_and_usage_limits_clear_active_tid_and_trip_breaker() {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-startup-fail", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Audit".into(), prompt: "audit".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
+        let job_id = th.add_job("Audit", SchedulePreset::Hourly { minute: 0 });
 
         for (i, err) in ["workspace could not be created", "Could not start worker", "message delivery uncertain"].iter().enumerate() {
             th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id: job_id.clone() }, None);
@@ -1346,11 +1280,7 @@ mod tests {
     fn run_now_on_paused_job_runs_once_and_preserves_pause_and_reason() {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-run-now-paused", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Monthly audit".into(), prompt: "audit".into(),
-            preset: SchedulePreset::Hourly { minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
+        let job_id = th.add_job("Monthly audit", SchedulePreset::Hourly { minute: 0 });
         // Pause due to MonthlyBudget cap.
         let p = th.hub.projects.get_mut("demo").unwrap();
         p.schedules.month_spend_usd = 15.0;
@@ -1404,13 +1334,8 @@ mod tests {
     fn in_progress_scheduled_report_is_not_auto_resolved_as_clean() {
         let t0 = crate::clock::from_local(2026, 12, 23, 14, 0, 0);
         let mut th = make_hub("sched-in-progress", t0);
-        th.hub.cmd_schedule("demo", ScheduleOp::Upsert(ScheduledJobDraft {
-            id: None, name: "Audit".into(), prompt: "audit".into(),
-            preset: SchedulePreset::Daily { hour: 2, minute: 0 }, scope: ScheduleScope::Research, catch_up: CatchUpPolicy::Coalesce,
-        }), None);
-        let job_id = th.hub.projects["demo"].schedules.jobs[0].id.clone();
-        th.hub.cmd_schedule("demo", ScheduleOp::RunNow { job_id }, None);
-        let tid = th.hub.projects["demo"].schedules.jobs[0].active_tid.clone().expect("active tid");
+        let job_id = th.add_job("Audit", SchedulePreset::Daily { hour: 2, minute: 0 });
+        let tid = th.run_now(&job_id);
         th.attach_working(&tid, t0, true);
 
         let reply = "Halfway.\n```loom-report\n{\"status\":\"in_progress\",\"summary\":\"Halfway through audit\",\"findings\":false}\n```";

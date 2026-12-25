@@ -16,9 +16,7 @@ pub const SYSTEM_PROMPT: &str = "You are a tool-free security reviewer for a loc
 pub enum PermissionPreset { Conservative, #[default] Balanced, Autonomous }
 
 impl PermissionPreset {
-    pub fn as_str(self) -> &'static str { match self { Self::Conservative => "conservative", Self::Balanced => "balanced", Self::Autonomous => "autonomous" } }
     pub fn label(self) -> &'static str { match self { Self::Conservative => "Conservative", Self::Balanced => "Balanced", Self::Autonomous => "Autonomous" } }
-    pub fn parse(s: &str) -> Option<Self> { match s.trim().to_ascii_lowercase().as_str() { "conservative" => Some(Self::Conservative), "balanced" => Some(Self::Balanced), "autonomous" => Some(Self::Autonomous), _ => None } }
     fn guidance(self) -> &'static str {
         match self {
             Self::Conservative => "Only allow clearly read-only or local test/build commands inside the worktree; ask on any delete, git write, or MCP call.",
@@ -87,10 +85,9 @@ impl PermissionPolicy {
 pub struct PermReviewMeta {
     #[serde(default)] pub layer: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub model: String,
-    #[serde(default, skip_serializing_if = "is_zero_u64")] pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "crate::model::is_default")] pub duration_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub cost_usd: Option<f64>,
 }
-fn is_zero_u64(v: &u64) -> bool { *v == 0 }
 
 #[derive(Clone, Debug, PartialEq, Eq)] pub enum Layer1Verdict { Allow(String), Ask(String), Block(String) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ReviewVerdict { Allow, Ask, Block }

@@ -145,29 +145,15 @@ pub enum FaultKind {
 /// One deterministic fault-injection rule for [`FaultFs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaultRule {
-    /// Which operation to match (`None` matches every [`FsOp`]).
-    pub op: Option<FsOp>,
+    /// Which operation to match.
+    pub op: FsOp,
     /// Optional substring that must appear in the target path (temp paths preserve the target
     /// filename, e.g. `thread.json.tmp123-0`, so `"thread.json"` matches every atomic phase).
     pub path_contains: Option<String>,
-    /// Skip this many matching calls before firing (`0` fails the next matching call).
-    pub after_hits: usize,
-    /// How many matching calls to fail (`None` fails forever once armed; `Some(1)` is one-shot).
+    /// How many more matching calls to fail (`None` fails forever; `Some(1)` is one-shot).
     pub fail_count: Option<usize>,
     /// Fault to inject.
     pub kind: FaultKind,
-}
-
-impl FaultRule {
-    pub fn once(op: FsOp, path_contains: Option<impl Into<String>>, kind: FaultKind) -> FaultRule {
-        FaultRule {
-            op: Some(op),
-            path_contains: path_contains.map(Into::into),
-            after_hits: 0,
-            fail_count: Some(1),
-            kind,
-        }
-    }
 }
 
 /// Recorded filesystem call observed by [`FaultFs`].
@@ -178,19 +164,12 @@ pub struct FsEvent {
     pub injected: bool,
 }
 
-#[derive(Debug)]
-struct ActiveRule {
-    rule: FaultRule,
-    seen: usize,
-    fired: usize,
-}
-
 /// Maximum number of [`FsEvent`] entries retained when [`FaultFs`] tracing is enabled.
 pub const MAX_TRACE_EVENTS: usize = 4096;
 
 #[derive(Debug, Default)]
 struct FaultState {
-    rules: Vec<ActiveRule>,
+    rules: Vec<FaultRule>,
     tracing: bool,
     trace: VecDeque<FsEvent>,
     injected_count: usize,
@@ -231,11 +210,11 @@ impl FaultFs {
 
     /// Inject a one-shot fault on the next matching `(op, path_contains)`.
     pub fn fail_next(&self, op: FsOp, path_contains: Option<impl Into<String>>, kind: FaultKind) {
-        self.add_rule(FaultRule::once(op, path_contains, kind));
+        self.add_rule(FaultRule { op, path_contains: path_contains.map(Into::into), fail_count: Some(1), kind });
     }
 
     pub fn add_rule(&self, rule: FaultRule) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).rules.push(ActiveRule { rule, seen: 0, fired: 0 });
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).rules.push(rule);
     }
 
     pub fn clear_rules(&self) {
@@ -256,28 +235,13 @@ impl FaultFs {
 
     fn check(&self, op: FsOp, path: &Path) -> Option<FaultKind> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut injected = None;
-        if !st.rules.is_empty() {
-            let path_str = path.to_string_lossy();
-            for active in &mut st.rules {
-                if active.rule.op.is_some_and(|want| want != op) {
-                    continue;
-                }
-                if active.rule.path_contains.as_deref().is_some_and(|needle| !path_str.contains(needle)) {
-                    continue;
-                }
-                if active.rule.fail_count.is_some_and(|limit| active.fired >= limit) {
-                    continue;
-                }
-                let hit_index = active.seen;
-                active.seen += 1;
-                if hit_index >= active.rule.after_hits {
-                    active.fired += 1;
-                    injected = Some(active.rule.kind);
-                    break;
-                }
-            }
-        }
+        let injected = (!st.rules.is_empty()).then(|| path.to_string_lossy()).and_then(|path| {
+            let rule = st.rules.iter_mut().find(|r| {
+                r.op == op && r.fail_count != Some(0) && r.path_contains.as_deref().is_none_or(|needle| path.contains(needle))
+            })?;
+            rule.fail_count = rule.fail_count.map(|n| n - 1);
+            Some(rule.kind)
+        });
         if injected.is_some() {
             st.injected_count += 1;
         }
@@ -643,6 +607,16 @@ pub fn append_jsonl<T: Serialize>(path: &Path, v: &T) -> Result<()> {
     append_jsonl_with_fs(&OsFs, path, v)
 }
 
+/// `rows` as the text of a JSONL file.
+fn jsonl<T: Serialize>(rows: &[T]) -> Result<String> {
+    let mut out = String::new();
+    for row in rows {
+        out.push_str(&serde_json::to_string(row)?);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 fn append_jsonl_with_fs<T: Serialize>(fs: &dyn StoreFs, path: &Path, v: &T) -> Result<()> {
     let mut line = serde_json::to_string(v)?;
     line.push('\n');
@@ -656,20 +630,27 @@ pub fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Vec<T> {
     OsFs.read_lines(path).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-pub(crate) fn read_jsonl_from_str<T: DeserializeOwned + Send>(s: &str) -> Vec<T> {
-    let lines: Vec<&str> = s.lines().collect();
+/// `items.filter_map(f)` in order, on up to eight threads unless the input is `small`.
+fn par_filter_map<T: Sync, R: Send>(items: &[T], small: bool, f: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-    if lines.len() < 128 || s.len() < 32 * 1024 || workers <= 1 {
-        return lines.into_iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    if small || workers <= 1 {
+        return items.iter().filter_map(f).collect();
     }
-    let chunk = lines.len().div_ceil(workers);
+    let f = &f;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = lines
-            .chunks(chunk)
-            .map(|slice| scope.spawn(move || slice.iter().filter_map(|l| serde_json::from_str::<T>(l).ok()).collect::<Vec<_>>()))
-            .collect();
+        let handles: Vec<_> = items.chunks(items.len().div_ceil(workers).max(1)).map(|part| scope.spawn(move || part.iter().filter_map(f).collect::<Vec<_>>())).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
+}
+
+/// Whether a JSONL text is too short to be worth splitting among threads.
+fn is_short(s: &str, lines: &[&str]) -> bool {
+    lines.len() < 128 || s.len() < 32 * 1024
+}
+
+pub(crate) fn read_jsonl_from_str<T: DeserializeOwned + Send>(s: &str) -> Vec<T> {
+    let lines: Vec<&str> = s.lines().collect();
+    par_filter_map(&lines, is_short(s, &lines), |l| serde_json::from_str(l).ok())
 }
 
 /// A JSONL row type that never loses a line: [`Line::parse`] keeps a line it cannot read, and
@@ -721,18 +702,7 @@ pub fn read_rows<T: Line>(path: &Path) -> Vec<T> {
 
 pub(crate) fn read_rows_from_str<T: Line + Send>(s: &str) -> Vec<T> {
     let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-    if lines.len() < 128 || s.len() < 32 * 1024 || workers <= 1 {
-        return lines.into_iter().map(T::parse).collect();
-    }
-    let chunk = lines.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = lines
-            .chunks(chunk)
-            .map(|slice| scope.spawn(move || slice.iter().copied().map(T::parse).collect::<Vec<_>>()))
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    })
+    par_filter_map(&lines, is_short(s, &lines), |l| Some(T::parse(l)))
 }
 
 /// How a `transcript.jsonl` line that replaces an earlier row starts; the rest is that row as it
@@ -1110,24 +1080,8 @@ impl Store {
     pub fn list_threads(&self, slug: &str) -> Vec<ThreadMeta> {
         let Ok(rd) = fs::read_dir(self.project_dir(slug).join("threads")) else { return Vec::new() };
         let paths: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("thread.json")).collect();
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let fs_ref = self.fs.as_ref();
-        let parse_one = |p: &Path| -> Option<ThreadMeta> {
-            let bytes = fs_ref.read(p).ok()?;
-            serde_json::from_slice(&bytes).ok()
-        };
-        let mut out: Vec<ThreadMeta> = if paths.len() < 16 || workers <= 1 {
-            paths.iter().filter_map(|p| parse_one(p)).collect()
-        } else {
-            let chunk = paths.len().div_ceil(workers);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = paths
-                    .chunks(chunk)
-                    .map(|slice| scope.spawn(move || slice.iter().filter_map(|p| parse_one(p)).collect::<Vec<_>>()))
-                    .collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-            })
-        };
+        let fs = self.fs.as_ref();
+        let mut out: Vec<ThreadMeta> = par_filter_map(&paths, paths.len() < 16, |p| serde_json::from_slice(&fs.read(p).ok()?).ok());
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
@@ -1225,10 +1179,6 @@ impl Store {
         self.read_jsonl(&self.friction_path(slug))
     }
 
-    pub fn friction_count(&self, slug: &str) -> usize {
-        self.friction(slug).len()
-    }
-
     /// Append worker-reported harness issues to `projects/<slug>/friction.jsonl`, enforcing
     /// [`Store::FRICTION_MAX_ENTRIES`] with single-generation rotation to `friction.jsonl.1`.
     /// Returns the active entry count in `friction.jsonl` after the write.
@@ -1241,12 +1191,7 @@ impl Store {
     }
 
     fn write_friction_entries(&self, slug: &str, entries: &[FrictionEntry]) -> Result<()> {
-        let mut out = String::new();
-        for row in entries {
-            out.push_str(&serde_json::to_string(row)?);
-            out.push('\n');
-        }
-        self.write_atomic(&self.friction_path(slug), out.as_bytes())
+        self.write_atomic(&self.friction_path(slug), jsonl(entries)?.as_bytes())
     }
 
     /// Remove the first matching tooling note from `projects/<slug>/friction.jsonl` atomically
@@ -1318,25 +1263,11 @@ impl Store {
         all.extend(entries.iter().cloned());
         let split = all.len() - max_entries;
         let (evicted, kept) = all.split_at(split);
-        if !evicted.is_empty() {
-            let mut bak = String::new();
-            for row in evicted {
-                bak.push_str(&serde_json::to_string(row)?);
-                bak.push('\n');
-            }
-            self.write_atomic(backup_path, bak.as_bytes())?;
-        }
-        let mut out = String::new();
-        for row in kept {
-            out.push_str(&serde_json::to_string(row)?);
-            out.push('\n');
-        }
-        self.write_atomic(path, out.as_bytes())?;
+        self.write_atomic(backup_path, jsonl(evicted)?.as_bytes())?;
+        self.write_atomic(path, jsonl(kept)?.as_bytes())?;
         Ok(kept.len())
     }
 
-    // ---- phase 3 lane A (Q1 handoff, Q3 import): add above this line ----
-    // ----
     /// Where a thread's merge-check list lives.
     pub fn checks_path(&self, slug: &str, tid: &str) -> PathBuf {
         self.thread_dir(slug, tid).join("checks.json")
@@ -1409,12 +1340,7 @@ impl Store {
             return Ok(false);
         };
         entries.remove(pos);
-        let mut out = String::new();
-        for row in &entries {
-            out.push_str(&serde_json::to_string(row)?);
-            out.push('\n');
-        }
-        self.write_atomic(&self.ideas_outcomes_path(slug), out.as_bytes())?;
+        self.write_atomic(&self.ideas_outcomes_path(slug), jsonl(&entries)?.as_bytes())?;
         Ok(true)
     }
     /// Local routing calibration directory (`projects/<slug>/routing/`).
@@ -1485,15 +1411,11 @@ impl Store {
     pub fn append_routing_log(&self, slug: &str, entry: &crate::routing::RoutingLogEntry) -> Result<()> {
         self.append_jsonl(&self.routing_log_path(slug), entry)
     }
-    pub fn routing_log(&self, slug: &str) -> Vec<crate::routing::RoutingLogEntry> {
-        self.read_jsonl(&self.routing_log_path(slug))
-    }
     pub fn thread_prompt_snippet(&self, slug: &str, tid: &str, max_chars: usize) -> Option<String> {
         let s = self.fs.read_to_string(&self.thread_dir(slug, tid).join("prompt.md")).ok()?;
         let t = s.trim();
         (!t.is_empty()).then(|| t.chars().take(max_chars).collect())
     }
-    // ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 }
 
 #[cfg(test)]
@@ -1675,11 +1597,11 @@ mod tests {
             duration_ms: 120,
             cost_usd: Some(0.0),
             outcome: PipelineOutcome::Resolved,
-            findings_delta: None,
-            preset: None,
-            risk_tier: None,
+            findings_delta: Some((2, 0)),
         };
         s.append_pipeline("a", &ev).unwrap();
+        let raw = fs::read_to_string(s.pipeline_path("a")).unwrap();
+        assert!(raw.contains("\"findings_delta\":[2,0]") && raw.contains("\"outcome\":\"resolved\""), "{raw}");
         fs::OpenOptions::new().append(true).open(s.pipeline_path("a")).unwrap().write_all(b"{\"ts\":").unwrap();
         assert_eq!(s.pipeline("a"), vec![ev]);
         assert!(s.pipeline("b").is_empty());
@@ -1974,7 +1896,7 @@ mod tests {
             what: format!("issue {i}"),
             evidence: format!("ev {i}"),
         };
-        assert_eq!(store.friction_count("demo"), 0);
+        assert!(store.friction("demo").is_empty());
         // Within cap: fast append path, no backup file yet.
         let n = store.append_friction_bounded("demo", &[entry(1), entry(2)], 3).unwrap();
         assert_eq!(n, 2);
@@ -2032,7 +1954,6 @@ mod tests {
         let removed = store.dismiss_all_friction("demo").unwrap();
         assert_eq!(removed, vec![entry(1), entry(2), entry(3)]);
         assert!(store.friction("demo").is_empty());
-        assert_eq!(store.friction_count("demo"), 0);
 
         let back = store.restore_friction("demo", &removed).unwrap();
         assert_eq!(back, vec![entry(1), entry(2), entry(3)]);

@@ -3,8 +3,9 @@
 //! session and keeps growing across `--resume`, so a turn's cost is the delta against a checkpoint
 //! persisted with the thread. Raw cumulative values are never summed.
 
-use crate::model::{PipelineEvent, PipelineOutcome, ThreadKind, ThreadMeta, ThreadState, TurnPhase, UsageRow};
+use crate::model::{ThreadKind, ThreadMeta, ThreadState, UsageRow};
 use crate::pr::PrState;
+use crate::routing::normalize_effort;
 use loom_engine::TurnUsage;
 use std::collections::{BTreeMap, HashMap};
 
@@ -42,45 +43,6 @@ pub fn row(ts: i64, scope: &str, thread: Option<&str>, provider: &str, fallback_
         context_window: u.context_window,
         phase: None,
     }
-}
-
-/// Per-phase duration, cost, and loop-outcome rollup derived from `<project>/pipeline.jsonl`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PipelinePhaseTotals {
-    pub runs: u32,
-    pub duration_ms: u64,
-    pub cost_usd: Option<f64>,
-    pub resolved: u32,
-    pub churn: u32,
-    pub superseded: u32,
-    pub skipped: u32,
-}
-
-impl PipelinePhaseTotals {
-    fn add(&mut self, ev: &PipelineEvent) {
-        self.runs += 1;
-        self.duration_ms = self.duration_ms.saturating_add(ev.duration_ms);
-        if let Some(c) = ev.cost_usd {
-            self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + c);
-        }
-        match ev.outcome {
-            PipelineOutcome::Resolved => self.resolved += 1,
-            PipelineOutcome::Churn => self.churn += 1,
-            PipelineOutcome::Superseded => self.superseded += 1,
-            PipelineOutcome::Skipped => self.skipped += 1,
-        }
-    }
-}
-
-/// Aggregate [`PipelineEvent`] rows by [`TurnPhase`] plus overall totals.
-pub fn summarize_pipeline(events: &[PipelineEvent]) -> (BTreeMap<TurnPhase, PipelinePhaseTotals>, PipelinePhaseTotals) {
-    let mut by: BTreeMap<TurnPhase, PipelinePhaseTotals> = BTreeMap::new();
-    let mut all = PipelinePhaseTotals::default();
-    for ev in events {
-        by.entry(ev.phase).or_default().add(ev);
-        all.add(ev);
-    }
-    (by, all)
 }
 
 /// Per-thread context window fill and prompt-cache readout, derived from local `usage.jsonl` rows.
@@ -171,10 +133,6 @@ pub struct Totals {
     pub cache_write: u64,
     /// Sum of per-turn deltas. `None` when no row reported a cost.
     pub cost_usd: Option<f64>,
-    /// Sum of recorded turn durations in milliseconds.
-    pub duration_ms: u64,
-    /// Turns that recorded a `duration_ms`.
-    pub timed_turns: u32,
 }
 
 impl Totals {
@@ -189,10 +147,6 @@ impl Totals {
         } else {
             self.unpriced_turns += 1;
         }
-        if let Some(ms) = r.duration_ms {
-            self.duration_ms = self.duration_ms.saturating_add(ms);
-            self.timed_turns += 1;
-        }
     }
     pub fn tokens(&self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_write
@@ -201,9 +155,6 @@ impl Totals {
     pub fn cache_hit_pct(&self) -> Option<u64> {
         let prompt = self.input + self.cache_read + self.cache_write;
         (prompt > 0).then(|| self.cache_read * 100 / prompt)
-    }
-    pub fn avg_duration_ms(&self) -> Option<u64> {
-        (self.timed_turns > 0).then(|| self.duration_ms / u64::from(self.timed_turns))
     }
     pub fn coverage(&self) -> Coverage {
         if self.unpriced_turns == 0 {
@@ -251,12 +202,6 @@ pub struct EffortCostPerLanded {
     pub cost_usd_per_landed: Option<f64>,
 }
 
-impl EffortCostPerLanded {
-    pub fn coverage(&self) -> Coverage {
-        self.total.coverage()
-    }
-}
-
 /// Project-level cost per landed code thread. The numerator includes all project usage
 /// (coordinator, advisor, and failed/abandoned/active threads); the denominator is merged code
 /// threads.
@@ -268,17 +213,6 @@ pub struct CostPerLanded {
     pub cost_usd_per_landed: Option<f64>,
     /// Thread + advisor usage segmented by reasoning effort, in canonical effort order.
     pub by_effort: Vec<EffortCostPerLanded>,
-}
-
-impl CostPerLanded {
-    pub fn coverage(&self) -> Coverage {
-        self.total.coverage()
-    }
-}
-
-fn norm_effort(s: &str) -> Option<String> {
-    let trimmed = s.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
 }
 
 fn effort_rank(effort: &str) -> u8 {
@@ -321,8 +255,8 @@ pub fn cost_per_landed(rows: &[UsageRow], threads: &[ThreadMeta]) -> CostPerLand
         if r.scope != "thread" && r.scope != "advisor" {
             continue;
         }
-        let row_eff = r.effort.as_deref().and_then(norm_effort);
-        let thread_eff = threads_by_id.get(tid).and_then(|t| norm_effort(&t.effort));
+        let row_eff = r.effort.as_deref().and_then(normalize_effort);
+        let thread_eff = threads_by_id.get(tid).and_then(|t| normalize_effort(&t.effort));
         if r.scope == "thread"
             && let Some(e) = &row_eff
         {
@@ -335,7 +269,7 @@ pub fn cost_per_landed(rows: &[UsageRow], threads: &[ThreadMeta]) -> CostPerLand
     }
 
     for t in threads.iter().filter(|t| is_landed_code_thread(t)) {
-        let eff = norm_effort(&t.effort).or_else(|| last_row_effort.get(t.id.as_str()).cloned());
+        let eff = normalize_effort(&t.effort).or_else(|| last_row_effort.get(t.id.as_str()).cloned());
         if let Some(e) = eff {
             buckets.entry(e).or_default().0 += 1;
         }
@@ -505,8 +439,7 @@ mod tests {
 
     fn make_landed_test_thread(id: &str, kind: ThreadKind, state: ThreadState, landed: TestLanded) -> ThreadMeta {
         use crate::model::Workspace;
-        use crate::pr::PullRequest;
-        let mut t = ThreadMeta {
+            let mut t = ThreadMeta {
             id: id.into(),
             state,
             workspace: match kind {
@@ -519,12 +452,7 @@ mod tests {
             TestLanded::None => {}
             TestLanded::Git => t.git.landed = true,
             TestLanded::PrMerged => {
-                t.pr = Some(PullRequest {
-                    comments: Vec::new(),
-                    number: 10, url: String::new(), state: PrState::Merged, review: None, head: None,
-                    checked: 0, mergeable: None, base_ref: None, head_ref: None,
-                    failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0,
-                });
+                t.pr = Some(crate::pr::test_pr(10, PrState::Merged));
             }
         }
         t
@@ -552,7 +480,7 @@ mod tests {
         assert_eq!(cpl.landed_threads, 2);
         assert_eq!(cpl.total.turns, 6);
         assert_eq!(cpl.total.unpriced_turns, 1);
-        assert_eq!(cpl.coverage(), Coverage::Partial);
+        assert_eq!(cpl.total.coverage(), Coverage::Partial);
         assert!((cpl.cost_usd_per_landed.unwrap() - 1.40).abs() < 1e-9);
 
         let no_landed = cost_per_landed(&rows, &threads[2..]);
@@ -560,7 +488,7 @@ mod tests {
 
         let unpriced_rows = vec![row(1, "thread", Some("t-0001"), "pi", "m", &u, None)];
         let unpriced = cost_per_landed(&unpriced_rows, &threads[..1]);
-        assert_eq!((unpriced.landed_threads, unpriced.cost_usd_per_landed, unpriced.coverage()), (1, None, Coverage::Unpriced));
+        assert_eq!((unpriced.landed_threads, unpriced.cost_usd_per_landed, unpriced.total.coverage()), (1, None, Coverage::Unpriced));
     }
 
     #[test]
@@ -591,6 +519,7 @@ mod tests {
         assert_eq!(legacy.effort, None);
         assert_eq!(legacy.duration_ms, None);
         assert_eq!(legacy.routed_by, None);
+        assert_eq!((legacy.context_tokens, legacy.context_window, legacy.phase), (None, None, None));
         // Omitted fields stay omitted when re-serialized.
         let reserialized = serde_json::to_string(&legacy).unwrap();
         assert!(!reserialized.contains("effort"));
@@ -620,23 +549,23 @@ mod tests {
         assert_eq!(blank.effort, None);
     }
 
+    fn make_thread(id: &str, effort: &str, state: ThreadState, landed: bool) -> ThreadMeta {
+        let mut t = ThreadMeta {
+            id: id.into(),
+            effort: effort.into(),
+            state,
+            workspace: crate::model::Workspace::InRepo { repo: "loom".into(), base: "main".into() },
+            ..ThreadMeta::default()
+        };
+        t.git.landed = landed;
+        t
+    }
+
     #[test]
     fn cost_per_landed_segments_by_effort_in_canonical_order() {
-        use crate::model::{RoutedBy, Workspace};
+        use crate::model::RoutedBy;
 
         let u = TurnUsage { input: 100, output: 20, ..TurnUsage::default() };
-        let make_thread = |id: &str, effort: &str, state: ThreadState, landed: bool| {
-            let mut t = ThreadMeta {
-                id: id.into(),
-                effort: effort.into(),
-                state,
-                workspace: Workspace::InRepo { repo: "loom".into(), base: "main".into() },
-                ..ThreadMeta::default()
-            };
-            t.git.landed = landed;
-            t
-        };
-
         let threads = vec![
             make_thread("t-0001", "low", ThreadState::Resolved { at: Some(10), why: "Merged".into() }, true),
             make_thread("t-0002", "high", ThreadState::Resolved { at: Some(20), why: "Merged".into() }, true),
@@ -665,8 +594,6 @@ mod tests {
         assert_eq!(cpl.landed_threads, 2);
         // Project total includes coordinator ($0.10 + $0.50 + $1.00 + $0.60 + $0.45 = $2.65).
         assert!((cpl.total.cost_usd.unwrap() - 2.65).abs() < 1e-9);
-        assert_eq!(cpl.total.timed_turns, 6);
-        assert_eq!(cpl.total.avg_duration_ms(), Some(20_800 / 6));
 
         let order: Vec<&str> = cpl.by_effort.iter().map(|e| e.effort.as_str()).collect();
         assert_eq!(order, ["low", "medium", "high"], "canonical effort order");
@@ -674,9 +601,8 @@ mod tests {
         let low = &cpl.by_effort[0];
         assert_eq!(low.landed_threads, 1);
         assert_eq!(low.total.turns, 2);
-        assert_eq!(low.coverage(), Coverage::Priced);
+        assert_eq!(low.total.coverage(), Coverage::Priced);
         assert!((low.cost_usd_per_landed.unwrap() - 0.50).abs() < 1e-9);
-        assert_eq!(low.total.avg_duration_ms(), Some(2_000));
 
         let med = &cpl.by_effort[1];
         assert_eq!(med.landed_threads, 0);
@@ -688,25 +614,17 @@ mod tests {
         assert_eq!(high.landed_threads, 1);
         assert_eq!(high.total.turns, 3);
         assert_eq!(high.total.unpriced_turns, 1);
-        assert_eq!(high.coverage(), Coverage::Partial);
+        assert_eq!(high.total.coverage(), Coverage::Partial);
         // $1.00 + $0.60 = $1.60 / 1 landed = $1.60
         assert!((high.cost_usd_per_landed.unwrap() - 1.60).abs() < 1e-9);
-        assert_eq!(high.total.avg_duration_ms(), Some(5_000));
     }
 
     #[test]
     fn cost_per_landed_mid_thread_effort_switch_splits_spend_and_credits_final_effort() {
-        use crate::model::{RoutedBy, Workspace};
+        use crate::model::RoutedBy;
 
         let u = TurnUsage { input: 50, output: 10, ..TurnUsage::default() };
-        let mut t = ThreadMeta {
-            id: "t-0001".into(),
-            effort: "high".into(),
-            state: ThreadState::Resolved { at: Some(30), why: "Merged".into() },
-            workspace: Workspace::InRepo { repo: "loom".into(), base: "main".into() },
-            ..ThreadMeta::default()
-        };
-        t.git.landed = true;
+        let t = make_thread("t-0001", "high", ThreadState::Resolved { at: Some(30), why: "Merged".into() }, true);
 
         // Turn 1 ran at low (or a low-effort handoff summary), turn 2 switched to high and landed.
         let rows = vec![
@@ -731,17 +649,10 @@ mod tests {
 
     #[test]
     fn cost_per_landed_attributes_advisor_spend_to_reviewed_thread_effort() {
-        use crate::model::{RoutedBy, Workspace};
+        use crate::model::RoutedBy;
 
         let u = TurnUsage { input: 50, output: 10, ..TurnUsage::default() };
-        let mut t = ThreadMeta {
-            id: "t-0001".into(),
-            effort: "low".into(),
-            state: ThreadState::Resolved { at: Some(30), why: "Merged".into() },
-            workspace: Workspace::InRepo { repo: "loom".into(), base: "main".into() },
-            ..ThreadMeta::default()
-        };
-        t.git.landed = true;
+        let t = make_thread("t-0001", "low", ThreadState::Resolved { at: Some(30), why: "Merged".into() }, true);
 
         // Thread worked & landed at low; Advisor reviewed it at high.
         let rows = vec![
@@ -757,12 +668,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_usage_row_deserializes_without_context_fields() {
-        let legacy = r#"{"ts":10,"scope":"thread","thread":"t-0001","provider":"pi","model":"opus","input":100,"output":20,"cache_read":900,"cache_write":0,"cost_usd":0.12}"#;
-        let parsed: UsageRow = serde_json::from_str(legacy).unwrap();
-        assert_eq!(parsed.context_tokens, None);
-        assert_eq!(parsed.context_window, None);
-        let s = thread_context_summary(&[parsed], "t-0001").unwrap();
+    fn context_summary_without_context_fields_still_reads_the_cache() {
+        let u = TurnUsage { input: 100, output: 20, cache_read: 900, ..TurnUsage::default() };
+        let s = thread_context_summary(&[row(10, "thread", Some("t-0001"), "pi", "opus", &u, Some(0.12))], "t-0001").unwrap();
         assert_eq!(s.latest_context_tokens, None);
         assert_eq!(s.context_window, None);
         assert_eq!(s.latest_fill_pct, None);
@@ -807,48 +715,14 @@ mod tests {
     }
 
     #[test]
-    fn usage_row_phase_roundtrip_and_legacy_default() {
+    fn usage_row_phase_roundtrip() {
         let u = TurnUsage { input: 100, output: 20, ..TurnUsage::default() };
         let r = row(10, "thread", Some("t-0001"), "pi", "opus", &u, Some(0.5))
             .with_telemetry(Some("high"), Some(12_000), None)
-            .with_phase(Some(TurnPhase::VerificationFix));
+            .with_phase(Some(crate::model::TurnPhase::VerificationFix));
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains("\"phase\":\"verification_fix\""), "{json}");
         let back: UsageRow = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.phase, Some(TurnPhase::VerificationFix));
-
-        let legacy: UsageRow = serde_json::from_str(
-            r#"{"ts":1,"scope":"thread","thread":"t-1","provider":"pi","model":"m","input":1,"output":1,"cache_read":0,"cache_write":0,"cost_usd":null}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.phase, None);
-    }
-
-    #[test]
-    fn pipeline_event_roundtrip_and_summarize() {
-        let events = vec![
-            PipelineEvent::new("t-0001", TurnPhase::Worker, "coordinator", 60_000, PipelineOutcome::Resolved).with_cost(Some(0.80)),
-            PipelineEvent {
-                ts: 101,
-                preset: Some("balanced".into()),
-                risk_tier: Some("medium".into()),
-                ..PipelineEvent::new("t-0001", TurnPhase::Advisor, "autopilot", 4_200, PipelineOutcome::Resolved)
-                    .with_cost(Some(0.15))
-                    .with_findings_delta(Some((2, 0)))
-            },
-            PipelineEvent::new("t-0001", TurnPhase::Rebase, "autopilot_at_land", 0, PipelineOutcome::Skipped).with_cost(Some(0.0)),
-            PipelineEvent::new("t-0001", TurnPhase::Rebase, "host_rebase", 180, PipelineOutcome::Superseded).with_cost(Some(0.0)),
-            PipelineEvent::new("t-0001", TurnPhase::Gate, "land", 25, PipelineOutcome::Churn).with_cost(Some(0.0)),
-        ];
-        let encoded = serde_json::to_string(&events[1]).unwrap();
-        assert!(encoded.contains("\"findings_delta\":[2,0]"), "{encoded}");
-        assert!(encoded.contains("\"outcome\":\"resolved\""), "{encoded}");
-        let (by, all) = summarize_pipeline(&events);
-        assert_eq!(all.runs, 5);
-        assert_eq!(all.duration_ms, 64_405);
-        assert!((all.cost_usd.unwrap() - 0.95).abs() < 1e-9);
-        assert_eq!((all.resolved, all.churn, all.superseded, all.skipped), (2, 1, 1, 1));
-        assert_eq!(by[&TurnPhase::Rebase].runs, 2);
-        assert_eq!((by[&TurnPhase::Rebase].skipped, by[&TurnPhase::Rebase].superseded), (1, 1));
+        assert_eq!(back.phase, Some(crate::model::TurnPhase::VerificationFix));
     }
 }

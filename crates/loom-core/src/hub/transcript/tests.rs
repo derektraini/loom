@@ -200,7 +200,7 @@ fn random_faults_never_corrupt_and_the_next_save_heals() {
             if next(&mut x).is_multiple_of(3) {
                 let kind = if next(&mut x).is_multiple_of(2) { FaultKind::Eio } else { FaultKind::PartialWriteEio { prefix_bytes: next(&mut x) as usize % 400 } };
                 let op = [FsOp::Append, FsOp::Append, FsOp::SyncAppend, FsOp::CreateTmp, FsOp::WriteTmp, FsOp::SyncTmp, FsOp::Rename][next(&mut x) as usize % 7];
-                fs.add_rule(FaultRule { op: Some(op), path_contains: Some("transcript.jsonl".into()), after_hits: 0, fail_count: Some(1 + next(&mut x) as usize % 3), kind });
+                fs.add_rule(FaultRule { op, path_contains: Some("transcript.jsonl".into()), fail_count: Some(1 + next(&mut x) as usize % 3), kind });
                 if next(&mut x).is_multiple_of(2) {
                     // The rewrite that would heal it fails too.
                     fs.fail_next(FsOp::Rename, Some("transcript.jsonl"), FaultKind::Eio);
@@ -356,7 +356,7 @@ fn a_crash_while_the_turn_end_writes_the_file_whole_loses_nothing() {
             start(&mut hub, &format!("c{i}"));
             finish(&mut hub, &format!("c{i}"), &prose(i, 200));
         }
-        fs.add_rule(FaultRule { op: Some(op), path_contains: Some("transcript.jsonl".into()), after_hits: 0, fail_count: None, kind });
+        fs.add_rule(FaultRule { op, path_contains: Some("transcript.jsonl".into()), fail_count: None, kind });
         turn_end(&mut hub);
         let items = memory(&mut hub);
         assert!(items.iter().any(|i| i.report().is_some()));
@@ -392,7 +392,7 @@ fn a_revert_after_a_turn_of_replaced_rows_restores_the_checkpoint() {
     assert_eq!(raw(&hub), mid);
     turn_end(&mut hub);
     // The save of the reverted transcript fails: later rows must not land on the old file.
-    fs.add_rule(FaultRule { op: Some(FsOp::Rename), path_contains: Some("/transcript.jsonl".into()), after_hits: 0, fail_count: Some(1), kind: FaultKind::Eio });
+    fs.add_rule(FaultRule { op: FsOp::Rename, path_contains: Some("/transcript.jsonl".into()), fail_count: Some(1), kind: FaultKind::Eio });
     hub.revert(S, T, cp.id, RevertWhat::Chat);
     fs.clear_rules();
     let items = memory(&mut hub);

@@ -79,10 +79,6 @@ impl PrProgress {
     }
 }
 
-fn is_zero(n: &usize) -> bool {
-    *n == 0
-}
-
 /// A thread's pull request as last read from GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PullRequest {
@@ -115,10 +111,10 @@ pub struct PullRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_checks: Vec<String>,
     /// Count of passing CI checks/jobs on the PR's head (`statusCheckRollup`).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub passed_checks: usize,
     /// Count of unresolved review comment threads on the PR.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub unresolved_threads: usize,
     /// The opening comment of each unresolved thread, up to [`REVIEW_NOTES_MAX`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -146,26 +142,6 @@ pub fn review_notes_message(number: u64, notes: &[&ReviewNote]) -> String {
         out.push_str(&format!("\n{}. {}{line} ({}): {}", i + 1, n.path, n.author, n.body));
     }
     out
-}
-
-/// The opening comment of each unresolved thread in one `gh api graphql` page.
-pub fn parse_review_notes(json: &str) -> Vec<ReviewNote> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json.trim()) else { return Vec::new() };
-    let Some(nodes) = v.pointer("/data/repository/pullRequest/reviewThreads/nodes").and_then(|n| n.as_array()) else { return Vec::new() };
-    nodes
-        .iter()
-        .filter(|n| n["isResolved"] == false)
-        .filter_map(|n| {
-            let first = n.pointer("/comments/nodes/0")?;
-            let body = first["body"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!body.is_empty()).then(|| ReviewNote {
-                path: n["path"].as_str().unwrap_or_default().to_owned(),
-                line: n["line"].as_u64(),
-                author: first.pointer("/author/login").and_then(|a| a.as_str()).unwrap_or("reviewer").to_owned(),
-                body: crate::model::clip(&body, REVIEW_NOTE_MAX_CHARS),
-            })
-        })
-        .collect()
 }
 
 /// One structured reason a live pull request needs attention.
@@ -272,27 +248,13 @@ impl PrTerminalNotice {
     }
 }
 
-/// Structured attention snapshot computed from a [`PullRequest`] or [`PrSnapshot`].
+/// Structured attention snapshot computed from a [`PullRequest`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrAttention {
     /// Active attention reasons for a live PR (empty for merged/closed or clean live PRs).
     pub reasons: Vec<PrAttentionReason>,
     /// Terminal state notice when the PR is merged or closed.
     pub terminal: Option<PrTerminalNotice>,
-}
-
-impl PrAttention {
-    pub fn is_empty(&self) -> bool {
-        self.reasons.is_empty() && self.terminal.is_none()
-    }
-
-    /// Compact one-line summary of active attention reasons (`None` when none).
-    pub fn summary_text(&self) -> Option<String> {
-        if self.reasons.is_empty() {
-            return None;
-        }
-        Some(self.reasons.iter().map(PrAttentionReason::label).collect::<Vec<_>>().join(" · "))
-    }
 }
 
 /// New, un-notified PR attention reasons and/or one-time terminal notice produced by diffing
@@ -331,7 +293,7 @@ pub struct PrNoticeState {
     pub notified_attention: Vec<String>,
     /// Highest unresolved review thread count already notified on `last_head` (so resolving
     /// threads does not re-notify; only a higher count notifies).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub max_unresolved_threads: usize,
     /// Terminal dedup keys already emitted (e.g. `"pr:42:merged"`, `"pr:42:closed"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -448,35 +410,6 @@ fn normalize_failing_checks(names: impl IntoIterator<Item = String>) -> Vec<Stri
     out
 }
 
-fn compute_attention(
-    state: PrState,
-    review: Option<&str>,
-    mergeable: Option<Mergeable>,
-    failing_checks: &[String],
-    unresolved_threads: usize,
-) -> PrAttention {
-    match state {
-        PrState::Merged => return PrAttention { reasons: Vec::new(), terminal: Some(PrTerminalNotice::Merged) },
-        PrState::Closed => return PrAttention { reasons: Vec::new(), terminal: Some(PrTerminalNotice::Closed) },
-        PrState::Open | PrState::Draft => {}
-    }
-    let mut reasons = Vec::new();
-    let jobs = normalize_failing_checks(failing_checks.iter().cloned());
-    if !jobs.is_empty() {
-        reasons.push(PrAttentionReason::ChecksFailing { jobs });
-    }
-    if review == Some("Changes requested") {
-        reasons.push(PrAttentionReason::ChangesRequested);
-    }
-    if unresolved_threads > 0 {
-        reasons.push(PrAttentionReason::UnresolvedThreads { count: unresolved_threads });
-    }
-    if mergeable == Some(Mergeable::Conflicting) {
-        reasons.push(PrAttentionReason::Conflicts);
-    }
-    PrAttention { reasons, terminal: None }
-}
-
 /// GitHub's word on whether a pull request merges cleanly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -522,13 +455,26 @@ impl PullRequest {
 
     /// Compute structured attention reasons (for live PRs) or terminal notice (for merged/closed PRs).
     pub fn attention(&self) -> PrAttention {
-        compute_attention(
-            self.state,
-            self.review.as_deref(),
-            self.mergeable,
-            &self.failing_checks,
-            self.unresolved_threads,
-        )
+        match self.state {
+            PrState::Merged => return PrAttention { reasons: Vec::new(), terminal: Some(PrTerminalNotice::Merged) },
+            PrState::Closed => return PrAttention { reasons: Vec::new(), terminal: Some(PrTerminalNotice::Closed) },
+            PrState::Open | PrState::Draft => {}
+        }
+        let mut reasons = Vec::new();
+        let jobs = normalize_failing_checks(self.failing_checks.iter().cloned());
+        if !jobs.is_empty() {
+            reasons.push(PrAttentionReason::ChecksFailing { jobs });
+        }
+        if self.review.as_deref() == Some("Changes requested") {
+            reasons.push(PrAttentionReason::ChangesRequested);
+        }
+        if self.unresolved_threads > 0 {
+            reasons.push(PrAttentionReason::UnresolvedThreads { count: self.unresolved_threads });
+        }
+        if self.mergeable == Some(Mergeable::Conflicting) {
+            reasons.push(PrAttentionReason::Conflicts);
+        }
+        PrAttention { reasons, terminal: None }
     }
 
     /// Active attention reasons for a live PR (empty for merged/closed or clean PRs).
@@ -536,26 +482,9 @@ impl PullRequest {
         self.attention().reasons
     }
 
-    /// True when this live PR has any attention reason (failing CI, changes requested,
-    /// unresolved review threads, or merge conflicts).
-    pub fn needs_attention(&self) -> bool {
-        !self.attention().reasons.is_empty()
-    }
-
     /// Total non-skipped CI checks observed on the PR's head (`passed + pending + failing`).
     pub fn ci_total(&self) -> usize {
         self.passed_checks + self.pending_checks.len() + self.failing_checks.len()
-    }
-
-    /// Short live CI badge (`"CI failing"`, `"CI 3/5"`, `"CI 5/5"`) when CI checks exist.
-    pub fn ci_badge(&self) -> Option<String> {
-        if !self.failing_checks.is_empty() {
-            Some("CI failing".to_owned())
-        } else if !self.pending_checks.is_empty() || self.passed_checks > 0 {
-            Some(format!("CI {}/{}", self.passed_checks, self.ci_total()))
-        } else {
-            None
-        }
     }
 
     /// True when this PR is open and clear to merge (no conflicts/unknown mergeability, no
@@ -597,177 +526,36 @@ impl PullRequest {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReviewThreadNodeJson {
-    #[serde(default)]
-    is_resolved: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ReviewThreadsJson {
-    Connection {
-        #[serde(default)]
-        nodes: Vec<ReviewThreadNodeJson>,
-    },
-    List(Vec<ReviewThreadNodeJson>),
-}
-
-impl ReviewThreadsJson {
-    fn unresolved_count(&self) -> usize {
-        let nodes = match self {
-            ReviewThreadsJson::Connection { nodes } => nodes.as_slice(),
-            ReviewThreadsJson::List(nodes) => nodes.as_slice(),
-        };
-        nodes.iter().filter(|n| !n.is_resolved).count()
-    }
-}
-
-/// What `gh pr view --json` with [`VIEW_FIELDS`] prints.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewJson {
-    number: u64,
-    url: String,
-    state: String,
-    #[serde(default)]
-    is_draft: bool,
-    #[serde(default)]
-    review_decision: Option<String>,
-    #[serde(default)]
-    head_ref_oid: Option<String>,
-    #[serde(default)]
-    mergeable: Option<String>,
-    #[serde(default)]
-    base_ref_name: Option<String>,
-    #[serde(default)]
-    head_ref_name: Option<String>,
-    #[serde(default)]
-    status_check_rollup: Option<Vec<CheckRollupJson>>,
-    #[serde(default)]
-    review_threads: Option<ReviewThreadsJson>,
-    #[serde(default)]
-    unresolved_threads: Option<usize>,
-}
-
 const VIEW_FIELDS: &str = "number,url,state,isDraft,reviewDecision,headRefOid,headRefName,mergeable,baseRefName,statusCheckRollup";
 
 pub fn parse_view(json: &str, now: i64) -> Result<PullRequest> {
-    let v: ViewJson = serde_json::from_str(json.trim()).context("gh printed something that is not a pull request")?;
-    let state = match v.state.to_ascii_uppercase().as_str() {
-        "MERGED" => PrState::Merged,
-        "CLOSED" => PrState::Closed,
-        _ if v.is_draft => PrState::Draft,
-        _ => PrState::Open,
-    };
-    let review = match v.review_decision.as_deref().unwrap_or("").to_ascii_uppercase().as_str() {
-        "APPROVED" => Some("Approved".to_owned()),
-        "CHANGES_REQUESTED" => Some("Changes requested".to_owned()),
-        "REVIEW_REQUIRED" => Some("Review required".to_owned()),
-        _ => None,
-    };
-    let head = v.head_ref_oid.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
-    let mergeable = match v.mergeable.as_deref().unwrap_or("").to_ascii_uppercase().as_str() {
-        "MERGEABLE" => Some(Mergeable::Mergeable),
-        "CONFLICTING" => Some(Mergeable::Conflicting),
-        "UNKNOWN" => Some(Mergeable::Unknown),
-        _ => None,
-    };
-    let base_ref = v.base_ref_name.map(|b| b.trim().to_owned()).filter(|b| !b.is_empty());
-    let head_ref = v.head_ref_name.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
-    let parsed_checks: Vec<CiCheck> = v
-        .status_check_rollup
-        .unwrap_or_default()
-        .into_iter()
-        .map(parse_check_rollup)
+    let v = serde_json::from_str(json.trim()).context("gh printed something that is not a pull request")?;
+    Ok(PullRequest::from_snapshot(&snapshot_from_json(v), now))
+}
+
+/// Parse one page of `gh api graphql` `reviewThreads` output: the unresolved count, the opening
+/// comment of each unresolved thread, and the next page's cursor.
+fn parse_review_threads_page(json: &str) -> Option<(usize, Vec<ReviewNote>, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    let threads = v.pointer("/data/repository/pullRequest/reviewThreads").filter(|t| t.is_object())?;
+    let nodes = threads["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+    let unresolved: Vec<_> = nodes.iter().filter(|n| n["isResolved"] != true).collect();
+    let notes = unresolved
+        .iter()
+        .filter_map(|n| {
+            let first = n.pointer("/comments/nodes/0")?;
+            let body = first["body"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!body.is_empty()).then(|| ReviewNote {
+                path: n["path"].as_str().unwrap_or_default().to_owned(),
+                line: n["line"].as_u64(),
+                author: first.pointer("/author/login").and_then(|a| a.as_str()).unwrap_or("reviewer").to_owned(),
+                body: crate::model::clip(&body, REVIEW_NOTE_MAX_CHARS),
+            })
+        })
         .collect();
-    let failing_checks = normalize_failing_checks(
-        parsed_checks
-            .iter()
-            .filter(|c| c.state == CheckState::Fail)
-            .map(|c| c.name.clone()),
-    );
-    let pending_checks = normalize_failing_checks(
-        parsed_checks
-            .iter()
-            .filter(|c| c.state == CheckState::Pending)
-            .map(|c| c.name.clone()),
-    );
-    let passed_checks = parsed_checks.iter().filter(|c| c.state == CheckState::Pass).count();
-    let unresolved_threads = v
-        .unresolved_threads
-        .or_else(|| v.review_threads.as_ref().map(ReviewThreadsJson::unresolved_count))
-        .unwrap_or(0);
-    Ok(PullRequest {
-        comments: Vec::new(), number: v.number,
-        url: v.url,
-        state,
-        review,
-        head,
-        checked: now,
-        mergeable,
-        base_ref,
-        head_ref,
-        failing_checks,
-        pending_checks,
-        passed_checks,
-        unresolved_threads,
-    })
-}
-
-/// Parse one page of `gh api graphql` `reviewThreads` output, returning
-/// `(unresolved_count, next_cursor)`.
-pub fn parse_review_threads_graphql_page(json: &str) -> Option<(usize, Option<String>)> {
-    #[derive(Deserialize)]
-    struct Root {
-        data: Option<Data>,
-    }
-    #[derive(Deserialize)]
-    struct Data {
-        repository: Option<Repo>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Repo {
-        pull_request: Option<PrNode>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PageInfo {
-        #[serde(default)]
-        has_next_page: bool,
-        #[serde(default)]
-        end_cursor: Option<String>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Connection {
-        #[serde(default)]
-        nodes: Vec<ReviewThreadNodeJson>,
-        #[serde(default)]
-        page_info: Option<PageInfo>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PrNode {
-        review_threads: Option<Connection>,
-    }
-    let root: Root = serde_json::from_str(json.trim()).ok()?;
-    let conn = root.data?.repository?.pull_request?.review_threads?;
-    let unresolved = conn.nodes.iter().filter(|n| !n.is_resolved).count();
-    let next = conn
-        .page_info
-        .filter(|p| p.has_next_page)
-        .and_then(|p| p.end_cursor)
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
-    Some((unresolved, next))
-}
-
-/// Parse the unresolved review thread count from a single `gh api graphql` response.
-pub fn parse_review_threads_graphql(json: &str) -> Option<usize> {
-    parse_review_threads_graphql_page(json).map(|(n, _)| n)
+    let page = &threads["pageInfo"];
+    let next = page["endCursor"].as_str().map(str::trim).filter(|c| page["hasNextPage"] == true && !c.is_empty()).map(str::to_owned);
+    Some((unresolved.len(), notes, next))
 }
 
 const REVIEW_THREADS_GRAPHQL: &str = "query($owner: String!, $name: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $cursor) { nodes { isResolved path line comments(first: 1) { nodes { author { login } body } } } pageInfo { hasNextPage endCursor } } } } }";
@@ -796,9 +584,9 @@ fn fetch_unresolved_threads(bin: &Path, cwd: &Path, number: u64, repo: Option<&(
         if !o.ok {
             return (total > 0).then_some((total, notes));
         }
-        notes.extend(parse_review_notes(&o.stdout));
+        let (count, page_notes, next) = parse_review_threads_page(&o.stdout)?;
+        notes.extend(page_notes);
         notes.truncate(REVIEW_NOTES_MAX);
-        let (count, next) = parse_review_threads_graphql_page(&o.stdout)?;
         total += count;
         match next {
             Some(c) => cursor = Some(c),
@@ -829,7 +617,7 @@ pub fn find_gh() -> Result<PathBuf> {
     find_gh_with(None)
 }
 
-fn gh(bin: &Path, cwd: &Path, args: &[&str], host: Option<&str>) -> Result<git::Out> {
+fn gh_command(bin: &Path, cwd: &Path, args: &[&str], host: Option<&str>) -> Command {
     let mut cmd = Command::new(bin);
     cmd.current_dir(cwd)
         .args(args)
@@ -842,7 +630,16 @@ fn gh(bin: &Path, cwd: &Path, args: &[&str], host: Option<&str>) -> Result<git::
     if let Some(h) = host {
         cmd.env("GH_HOST", h).env_remove("GH_REPO");
     }
-    let out = loom_engine::proc::output_locked(&mut cmd).with_context(|| format!("run gh {}", args.join(" ")))?;
+    cmd
+}
+
+/// `--repo host/owner/name` for the repository a gh call names, or nothing.
+fn repo_args(repo: Option<&(String, String)>) -> Vec<String> {
+    repo.map_or_else(Vec::new, |(h, r)| vec!["--repo".to_owned(), format!("{h}/{r}")])
+}
+
+fn gh(bin: &Path, cwd: &Path, args: &[&str], host: Option<&str>) -> Result<git::Out> {
+    let out = loom_engine::proc::output_locked(&mut gh_command(bin, cwd, args, host)).with_context(|| format!("run gh {}", args.join(" ")))?;
     Ok(git::Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
 }
 
@@ -903,11 +700,9 @@ fn view(
     repo: Option<&(String, String)>,
     include_review_threads: bool,
 ) -> Result<Option<PullRequest>> {
-    let slug = repo.map(|(h, r)| format!("{h}/{r}"));
+    let repo_args = repo_args(repo);
     let mut args = vec!["pr", "view", target, "--json", VIEW_FIELDS];
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let o = gh(bin, cwd, &args, repo.map(|(h, _)| h.as_str()))?;
     if !o.ok {
         let err = o.stderr.to_ascii_lowercase();
@@ -1048,14 +843,12 @@ pub fn push_and_open(spec: &OpenSpec, on_opening: impl FnOnce()) -> Result<OpenO
             return Ok(OpenOutcome { pr, force_pushed: rewritten, base_oid, resigned: None });
         }
     on_opening();
-    let slug = repo.as_ref().map(|(h, r)| format!("{h}/{r}"));
+    let repo_args = repo_args(repo.as_ref());
     let mut args = vec!["pr", "create", "--head", spec.branch, "--base", spec.base, "--title", spec.title, "--body", spec.body];
     if spec.draft {
         args.push("--draft");
     }
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let o = gh(&bin, spec.worktree, &args, repo.as_ref().map(|(h, _)| h.as_str()))?;
     if !o.ok {
         bail!("gh pr create failed: {}", first_line(&o.stderr));
@@ -1130,11 +923,9 @@ fn create_or_ready_pr(
     }
     on_progress(PrProgress::Opening);
     let host = repo.map(|(h, _)| h.as_str());
-    let slug = repo.map(|(h, r)| format!("{h}/{r}"));
+    let repo_args = repo_args(repo);
     let mut args = vec!["pr", "create", "--head", spec.branch, "--base", spec.base, "--title", spec.title, "--body", spec.body];
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let o = gh(bin, spec.worktree, &args, host).map_err(|e| fail(e, resigned.clone()))?;
     if !o.ok {
         return Err(OpenErr { message: format!("gh pr create failed: {}", first_line(&o.stderr)), resigned });
@@ -1209,11 +1000,9 @@ pub fn mark_ready(worktree: &Path, url: &str, now: i64, override_bin: Option<&Pa
     let repo = pr_url_repo(url);
     let bin = check_gh_on_with(repo.as_ref().map(|(h, _)| h.as_str()), override_bin)?;
     let cwd = if worktree.is_dir() { worktree } else { Path::new("/") };
-    let slug = repo.as_ref().map(|(h, r)| format!("{h}/{r}"));
+    let repo_args = repo_args(repo.as_ref());
     let mut args = vec!["pr", "ready", url];
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let o = gh(&bin, cwd, &args, repo.as_ref().map(|(h, _)| h.as_str()))?;
     if !o.ok {
         bail!("gh pr ready failed: {}", first_line(&o.stderr));
@@ -2354,21 +2143,11 @@ pub struct PrSnapshot {
     pub merge_state: Option<String>,
     #[serde(default)]
     pub checks: Vec<CiCheck>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub unresolved_threads: usize,
 }
 
 impl PrSnapshot {
-    pub fn attention(&self) -> PrAttention {
-        let failing: Vec<String> = self
-            .checks
-            .iter()
-            .filter(|c| c.state == CheckState::Fail)
-            .map(|c| c.name.clone())
-            .collect();
-        compute_attention(self.state, self.review.as_deref(), self.mergeable, &failing, self.unresolved_threads)
-    }
-
     pub fn state_label(&self) -> &'static str {
         match self.state {
             PrState::Open => "open",
@@ -2476,10 +2255,6 @@ struct PrSnapshotJson {
     merge_state_status: Option<String>,
     #[serde(default)]
     status_check_rollup: Option<Vec<CheckRollupJson>>,
-    #[serde(default)]
-    review_threads: Option<ReviewThreadsJson>,
-    #[serde(default)]
-    unresolved_threads: Option<usize>,
 }
 
 fn parse_check_rollup(raw: CheckRollupJson) -> CiCheck {
@@ -2563,10 +2338,6 @@ fn snapshot_from_json(v: PrSnapshotJson) -> PrSnapshot {
         .into_iter()
         .map(parse_check_rollup)
         .collect();
-    let unresolved_threads = v
-        .unresolved_threads
-        .or_else(|| v.review_threads.as_ref().map(ReviewThreadsJson::unresolved_count))
-        .unwrap_or(0);
     PrSnapshot {
         number: v.number,
         title: v.title.trim().to_owned(),
@@ -2579,7 +2350,8 @@ fn snapshot_from_json(v: PrSnapshotJson) -> PrSnapshot {
         mergeable,
         merge_state,
         checks,
-        unresolved_threads,
+        // `gh pr view --json` has no review threads: see `fetch_unresolved_threads`.
+        unresolved_threads: 0,
     }
 }
 
@@ -2595,6 +2367,14 @@ pub fn parse_pr_list(json: &str) -> std::result::Result<Vec<PrSnapshot>, GithubR
     let vs: Vec<PrSnapshotJson> = serde_json::from_str(json.trim())
         .map_err(|e| GithubReadError::ParseFailed(format!("Could not parse GitHub PR list output: {e}")))?;
     Ok(vs.into_iter().map(snapshot_from_json).collect())
+}
+
+fn unauthenticated(host: Option<&str>) -> GithubReadError {
+    let message = match host {
+        Some(h) => format!("The GitHub CLI is not signed in to {h}. Run `gh auth login --hostname {h}` in a terminal, then try again."),
+        None => "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then try again.".to_owned(),
+    };
+    GithubReadError::Unauthenticated { host: host.map(str::to_owned), message }
 }
 
 /// Classify a failed `gh` command's stderr into an actionable read-only error.
@@ -2631,11 +2411,7 @@ pub fn classify_gh_stderr(stderr: &str, host: Option<&str>) -> GithubReadError {
         || lower.contains("unauthorized")
         || lower.contains("401")
     {
-        let message = match host {
-            Some(h) => format!("The GitHub CLI is not signed in to {h}. Run `gh auth login --hostname {h}` in a terminal, then try again."),
-            None => "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then try again.".to_owned(),
-        };
-        return GithubReadError::Unauthenticated { host: host.map(str::to_owned), message };
+        return unauthenticated(host);
     }
     GithubReadError::CommandFailed(format!("GitHub query failed: {line}"))
 }
@@ -2658,34 +2434,10 @@ fn gh_read_until(
     if Instant::now() >= deadline {
         return Err(timeout_err(total_timeout));
     }
-    let mut cmd = Command::new(bin);
-    cmd.current_dir(cwd)
-        .args(args)
-        .env("PATH", loom_engine::resolve::child_path_env())
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(h) = host {
-        cmd.env("GH_HOST", h).env_remove("GH_REPO");
-    }
-    let mut child = loom_engine::proc::spawn_locked(&mut cmd)
+    let mut child = loom_engine::proc::spawn_locked(gh_command(bin, cwd, args, host).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .map_err(|e| GithubReadError::CommandFailed(format!("Could not run gh: {e}")))?;
-    let mut stdout_pipe = child.stdout.take().ok_or_else(|| GithubReadError::CommandFailed("piped stdout missing".into()))?;
-    let mut stderr_pipe = child.stderr.take().ok_or_else(|| GithubReadError::CommandFailed("piped stderr missing".into()))?;
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let out_reader = spawn_pipe_reader(child.stdout.take().ok_or_else(|| GithubReadError::CommandFailed("piped stdout missing".into()))?);
+    let err_reader = spawn_pipe_reader(child.stderr.take().ok_or_else(|| GithubReadError::CommandFailed("piped stderr missing".into()))?);
 
     let status = loop {
         match child.try_wait() {
@@ -2746,21 +2498,7 @@ fn prepare_gh_read_until(
         Ok(o) => {
             // Distinguish offline/network failures from real missing auth.
             let classified = classify_gh_stderr(&o.stderr, host);
-            Err(match classified {
-                GithubReadError::Offline(msg) => GithubReadError::Offline(msg),
-                GithubReadError::MissingGh(_)
-                | GithubReadError::Unauthenticated { .. }
-                | GithubReadError::NoOrigin
-                | GithubReadError::NotFound(_)
-                | GithubReadError::CommandFailed(_)
-                | GithubReadError::ParseFailed(_) => {
-                    let message = match host {
-                        Some(h) => format!("The GitHub CLI is not signed in to {h}. Run `gh auth login --hostname {h}` in a terminal, then try again."),
-                        None => "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then try again.".to_owned(),
-                    };
-                    GithubReadError::Unauthenticated { host: host_owned.clone(), message }
-                }
-            })
+            Err(if matches!(classified, GithubReadError::Offline(_)) { classified } else { unauthenticated(host) })
         }
     };
     auth_cache.insert(host_owned, check_res.clone());
@@ -2778,30 +2516,15 @@ fn list_open_prs_until(
 ) -> std::result::Result<Vec<PrSnapshot>, GithubReadError> {
     let (bin, target) = prepare_gh_read_until(repo_dir, override_bin, deadline, total_timeout, auth_cache)?;
     let limit_str = limit.clamp(1, MAX_OPEN_PRS_PER_REPO).to_string();
-    let slug = target.as_ref().map(|(h, r)| format!("{h}/{r}"));
+    let repo_args = repo_args(target.as_ref());
     let mut args = vec!["pr", "list", "--state", "open", "--limit", &limit_str, "--json", READ_PR_FIELDS];
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let host = target.as_ref().map(|(h, _)| h.as_str());
     let o = gh_read_until(&bin, repo_dir, &args, host, deadline, total_timeout)?;
     if !o.ok {
         return Err(classify_gh_stderr(&o.stderr, host));
     }
     parse_pr_list(&o.stdout)
-}
-
-/// Strictly read-only: list open pull requests (with live CI summary and mergeability) for
-/// `repo_dir`, with an explicit total timeout shared across `auth status` and `pr list`.
-pub fn list_open_prs_with_timeout(
-    repo_dir: &Path,
-    limit: usize,
-    override_bin: Option<&Path>,
-    timeout: Duration,
-) -> std::result::Result<Vec<PrSnapshot>, GithubReadError> {
-    let deadline = Instant::now() + timeout;
-    let mut auth_cache = HashMap::new();
-    list_open_prs_until(repo_dir, limit, override_bin, deadline, timeout, &mut auth_cache)
 }
 
 /// Strictly read-only: list open PRs across multiple repositories under one shared total timeout
@@ -2834,26 +2557,14 @@ pub fn list_open_prs_many_with_timeout(
 
 /// Strictly read-only: inspect one PR (by number, URL, or branch name) with live CI checks and mergeability.
 pub fn inspect_pr(repo_dir: &Path, target_ref: &str, override_bin: Option<&Path>) -> std::result::Result<PrSnapshot, GithubReadError> {
-    inspect_pr_with_timeout(repo_dir, target_ref, override_bin, GH_READ_TIMEOUT)
-}
-
-/// Like [`inspect_pr`] with an explicit total timeout shared across `auth status` and `pr view`.
-pub fn inspect_pr_with_timeout(
-    repo_dir: &Path,
-    target_ref: &str,
-    override_bin: Option<&Path>,
-    timeout: Duration,
-) -> std::result::Result<PrSnapshot, GithubReadError> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + GH_READ_TIMEOUT;
     let mut auth_cache = HashMap::new();
-    let (bin, target) = prepare_gh_read_until(repo_dir, override_bin, deadline, timeout, &mut auth_cache)?;
-    let slug = target.as_ref().map(|(h, r)| format!("{h}/{r}"));
+    let (bin, target) = prepare_gh_read_until(repo_dir, override_bin, deadline, GH_READ_TIMEOUT, &mut auth_cache)?;
+    let repo_args = repo_args(target.as_ref());
     let mut args = vec!["pr", "view", target_ref, "--json", READ_PR_FIELDS];
-    if let Some(s) = slug.as_deref() {
-        args.extend(["--repo", s]);
-    }
+    args.extend(repo_args.iter().map(String::as_str));
     let host = target.as_ref().map(|(h, _)| h.as_str());
-    let o = gh_read_until(&bin, repo_dir, &args, host, deadline, timeout)?;
+    let o = gh_read_until(&bin, repo_dir, &args, host, deadline, GH_READ_TIMEOUT)?;
     if !o.ok {
         return Err(classify_gh_stderr(&o.stderr, host));
     }
@@ -2997,6 +2708,16 @@ pub fn format_pr_detail_digest(
     crate::model::clip(out.trim_end(), GITHUB_DIGEST_CHARS)
 }
 
+/// A pull request with only what every test needs: `main` as its base and one commit.
+#[cfg(test)]
+pub(crate) fn test_pr(number: u64, state: PrState) -> PullRequest {
+    PullRequest {
+        number, url: format!("https://github.com/derektraini/loom/pull/{number}"), state, review: None,
+        head: Some("deadbeef".into()), checked: 0, mergeable: None, base_ref: Some("main".into()), head_ref: None,
+        failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0, comments: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3007,7 +2728,7 @@ mod tests {
             {"isResolved":false,"path":"a.rs","line":7,"comments":{"nodes":[{"author":{"login":"bot"},"body":"use\n  cents"}]}},
             {"isResolved":true,"path":"b.rs","line":1,"comments":{"nodes":[{"author":{"login":"x"},"body":"done"}]}}
         ]}}}}}"#;
-        let notes = parse_review_notes(page);
+        let (_, notes, _) = parse_review_threads_page(page).unwrap();
         assert_eq!(notes, vec![ReviewNote { path: "a.rs".into(), line: Some(7), author: "bot".into(), body: "use cents".into() }]);
         assert!(review_notes_message(132, &[&notes[0]]).contains("1. a.rs:7 (bot): use cents"));
     }
@@ -3064,7 +2785,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_commits_identities_and_push_error_lines() {
+    fn parses_commits_and_identities() {
         let raw = b"tree 1111111111111111111111111111111111111111\n\
 parent 2222222222222222222222222222222222222222\n\
 parent 3333333333333333333333333333333333333333\n\
@@ -3083,15 +2804,11 @@ subject line\n\n# kept comment\n";
         assert_eq!(c.message, b"subject line\n\n# kept comment\n");
         assert_eq!(split_ident(&c.author).unwrap(), ("Jane Doe", "jane@example.invalid", "1796888351 -0800"));
         assert_eq!(split_ident("<anon@example.invalid> 1796888351 +0000").unwrap(), ("", "anon@example.invalid", "1796888351 +0000"));
-        assert_eq!(
-            push_error_line("To https://github.example.com/o/r.git\n ! [rejected]        branch -> branch (stale info)\nerror: failed to push some refs\n"),
-            "! [rejected] branch -> branch (stale info)"
-        );
     }
 
-    fn make_fake_signer(dir: &Path, body: &str) -> PathBuf {
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let p = dir.join("fake-signer.sh");
+        let p = dir.join(name);
         std::fs::write(&p, body).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
@@ -3103,7 +2820,7 @@ subject line\n\n# kept comment\n";
             "#!/bin/sh\necho sign >> '{}'\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D 1 8 00 1700000000 FAKE' >&2\necho '-----BEGIN SIGNED MESSAGE-----'\necho 'ZmFrZS1zaWduYXR1cmU='\necho '-----END SIGNED MESSAGE-----'\n",
             log.display()
         );
-        (make_fake_signer(dir, &script), log)
+        (write_script(dir, "fake-signer.sh", &script), log)
     }
 
     fn tgit(dir: &Path, args: &[&str]) -> String {
@@ -3120,6 +2837,12 @@ subject line\n\n# kept comment\n";
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
+    fn enable_signing(repo: &Path, signer: &Path) {
+        for (k, v) in [("gpg.format", "x509"), ("gpg.x509.program", signer.to_str().unwrap()), ("commit.gpgsign", "true")] {
+            tgit(repo, &["config", k, v]);
+        }
+    }
+
     #[test]
     fn sign_branch_commits_signs_only_unsigned_tail_verifies_and_is_idempotent() {
         let home = crate::store::temp_home("pr-sign-tail");
@@ -3129,9 +2852,7 @@ subject line\n\n# kept comment\n";
         tgit(&repo, &["checkout", "-q", "-b", "loom/demo/t-1"]);
 
         // Configure signing for the repo.
-        tgit(&repo, &["config", "gpg.format", "x509"]);
-        tgit(&repo, &["config", "gpg.x509.program", signer.to_str().unwrap()]);
-        tgit(&repo, &["config", "commit.gpgsign", "true"]);
+        enable_signing(&repo, &signer);
 
         // Commit 1: already signed.
         std::fs::write(repo.join("c1.txt"), "one\n").unwrap();
@@ -3199,10 +2920,8 @@ subject line\n\n# kept comment\n";
         tgit(&repo, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "unsigned"]);
         let head = tgit(&repo, &["rev-parse", "HEAD"]);
 
-        let fail_signer = make_fake_signer(&home, "#!/bin/sh\necho 'user cancelled Touch ID' >&2\nexit 1\n");
-        tgit(&repo, &["config", "gpg.format", "x509"]);
-        tgit(&repo, &["config", "gpg.x509.program", fail_signer.to_str().unwrap()]);
-        tgit(&repo, &["config", "commit.gpgsign", "true"]);
+        let fail_signer = write_script(&home, "fake-signer.sh", "#!/bin/sh\necho 'user cancelled Touch ID' >&2\nexit 1\n");
+        enable_signing(&repo, &fail_signer);
 
         // Stale expected head is refused before signing.
         let err = sign_branch_commits(&repo, "loom/demo/t-2", "main", "0000000000000000000000000000000000000000", Duration::from_secs(5), |_| panic!("must not sign")).unwrap_err();
@@ -3214,7 +2933,7 @@ subject line\n\n# kept comment\n";
         assert_eq!(tgit(&repo, &["rev-parse", "refs/heads/loom/demo/t-2"]), head);
 
         // Hung signer times out, kills process group, and leaves branch untouched.
-        let hang_signer = make_fake_signer(&home, "#!/bin/sh\nsleep 30\n");
+        let hang_signer = write_script(&home, "fake-signer.sh", "#!/bin/sh\nsleep 30\n");
         tgit(&repo, &["config", "gpg.x509.program", hang_signer.to_str().unwrap()]);
         let err = sign_branch_commits(&repo, "loom/demo/t-2", "main", &head, Duration::from_millis(150), |_| {}).unwrap_err();
         assert!(format!("{err:#}").contains("timed out"), "{err:#}");
@@ -3241,9 +2960,7 @@ subject line\n\n# kept comment\n";
 
         // Configure signing for the repo.
         let (signer, log) = ok_signer(&home);
-        tgit(&repo, &["config", "gpg.format", "x509"]);
-        tgit(&repo, &["config", "gpg.x509.program", signer.to_str().unwrap()]);
-        tgit(&repo, &["config", "commit.gpgsign", "true"]);
+        enable_signing(&repo, &signer);
 
         // Case 1: branch rebased/forked onto newer local `main` (m2) with 1 unsigned branch commit.
         tgit(&repo, &["checkout", "-q", "-b", "loom/demo/t-rebased", "main"]);
@@ -3286,7 +3003,7 @@ subject line\n\n# kept comment\n";
             expected_signer,
             log.display()
         );
-        (make_fake_signer(dir, &script), log)
+        (write_script(dir, "fake-signer.sh", &script), log)
     }
 
     fn commit_unsigned_as(repo: &Path, file: &str, name: &str, email: &str, author: Option<&str>, msg: &str) {
@@ -3311,9 +3028,7 @@ subject line\n\n# kept comment\n";
         tgit(&repo, &["config", "user.name", "Alex Rivera"]);
         tgit(&repo, &["config", "user.email", "alex@example.com"]);
         let (signer, log) = strict_x509_signer(&home, "Alex Rivera <alex@example.com>");
-        tgit(&repo, &["config", "gpg.format", "x509"]);
-        tgit(&repo, &["config", "gpg.x509.program", signer.to_str().unwrap()]);
-        tgit(&repo, &["config", "commit.gpgsign", "true"]);
+        enable_signing(&repo, &signer);
         tgit(&repo, &["checkout", "-q", "-b", "loom/demo/t-norm"]);
 
         let sys_user = std::env::var("USER").unwrap_or_else(|_| "devuser".into());
@@ -3378,9 +3093,7 @@ subject line\n\n# kept comment\n";
         let repo = home.join("repo");
         git::tests::init_repo(&repo);
         let (signer, log) = ok_signer(&home);
-        tgit(&repo, &["config", "gpg.format", "x509"]);
-        tgit(&repo, &["config", "gpg.x509.program", signer.to_str().unwrap()]);
-        tgit(&repo, &["config", "commit.gpgsign", "true"]);
+        enable_signing(&repo, &signer);
         tgit(&repo, &["checkout", "-q", "-b", "loom/demo/t-bad"]);
 
         std::fs::write(repo.join("bad.txt"), "x\n").unwrap();
@@ -3583,22 +3296,15 @@ subject line\n\n# kept comment\n";
         assert!(message.contains("gh auth login --hostname github.com"), "{message}");
     }
 
-    fn make_fake_gh(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let p = dir.join("fake-gh.sh");
-        std::fs::write(&p, body).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    }
-
     #[test]
     fn retarget_patches_base_via_rest_and_reads_back_updated_pr() {
         let dir = std::env::temp_dir().join(format!("loom-pr-retarget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("gh.log");
-        let fake = make_fake_gh(
+        let fake = write_script(
             &dir,
+            "fake-gh.sh",
             &format!(
                 r#"#!/bin/sh
 echo "$*" >> '{}'
@@ -3624,10 +3330,15 @@ exit 2
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn list_one(repo: &Path, bin: Option<&Path>, timeout: Duration) -> std::result::Result<Vec<PrSnapshot>, GithubReadError> {
+        list_open_prs_many_with_timeout(&[("r".into(), repo.to_path_buf())], 10, bin, timeout).remove(0).1
+    }
+
     fn assert_readonly_gh_happy_path(home: &Path, repo: &Path, repos: &[(String, PathBuf)]) {
         let log = home.join("gh.log");
-        let happy = make_fake_gh(
+        let happy = write_script(
             home,
+            "fake-gh.sh",
             &format!(
                 r#"#!/bin/sh
 echo "$*" >> '{}'
@@ -3651,7 +3362,7 @@ exit 2
         let auth_calls = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.starts_with("auth status")).count();
         assert_eq!(auth_calls, 1, "auth status should be cached per host across repos");
 
-        let listed = list_open_prs_with_timeout(repo, 10, Some(&happy), GH_READ_TIMEOUT).unwrap();
+        let listed = list_one(repo, Some(&happy), GH_READ_TIMEOUT).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!((listed[0].number, listed[0].ci_summary().pass), (12, 1));
 
@@ -3669,14 +3380,14 @@ exit 2
         let home = crate::store::temp_home("pr-readonly");
         let repo = home.join("repo");
         git::tests::init_repo(&repo);
-        assert!(matches!(list_open_prs_with_timeout(&repo, 10, None, GH_READ_TIMEOUT), Err(GithubReadError::NoOrigin)));
+        assert!(matches!(list_one(&repo, None, GH_READ_TIMEOUT), Err(GithubReadError::NoOrigin)));
         tgit(&repo, &["remote", "add", "origin", "https://github.example.com/o/r.git"]);
 
         let missing = home.join("no-such-gh");
-        assert!(matches!(list_open_prs_with_timeout(&repo, 10, Some(&missing), GH_READ_TIMEOUT), Err(GithubReadError::MissingGh(_))));
+        assert!(matches!(list_one(&repo, Some(&missing), GH_READ_TIMEOUT), Err(GithubReadError::MissingGh(_))));
 
-        let unauth = make_fake_gh(&home, "#!/bin/sh\necho 'not logged into github.example.com' >&2\nexit 1\n");
-        match list_open_prs_with_timeout(&repo, 10, Some(&unauth), GH_READ_TIMEOUT) {
+        let unauth = write_script(&home, "fake-gh.sh", "#!/bin/sh\necho 'not logged into github.example.com' >&2\nexit 1\n");
+        match list_one(&repo, Some(&unauth), GH_READ_TIMEOUT) {
             Err(GithubReadError::Unauthenticated { host, message }) => {
                 assert_eq!(host.as_deref(), Some("github.example.com"));
                 assert!(message.contains("gh auth login --hostname github.example.com"), "{message}");
@@ -3684,13 +3395,13 @@ exit 2
             other => panic!("expected Unauthenticated, got {other:?}"),
         }
 
-        let offline = make_fake_gh(&home, "#!/bin/sh\necho 'error connecting to github.example.com: dial tcp: no such host' >&2\nexit 1\n");
-        assert!(matches!(list_open_prs_with_timeout(&repo, 10, Some(&offline), GH_READ_TIMEOUT), Err(GithubReadError::Offline(_))));
+        let offline = write_script(&home, "fake-gh.sh", "#!/bin/sh\necho 'error connecting to github.example.com: dial tcp: no such host' >&2\nexit 1\n");
+        assert!(matches!(list_one(&repo, Some(&offline), GH_READ_TIMEOUT), Err(GithubReadError::Offline(_))));
 
-        let slow = make_fake_gh(&home, "#!/bin/sh\nsleep 30 &\nwait\n");
+        let slow = write_script(&home, "fake-gh.sh", "#!/bin/sh\nsleep 30 &\nwait\n");
         let t0 = Instant::now();
         assert!(matches!(
-            list_open_prs_with_timeout(&repo, 10, Some(&slow), Duration::from_millis(120)),
+            list_one(&repo, Some(&slow), Duration::from_millis(120)),
             Err(GithubReadError::Offline(msg)) if msg.contains("Timed out")
         ));
         assert!(t0.elapsed() < Duration::from_secs(2), "timeout must not block on grandchild pipes: {:?}", t0.elapsed());
@@ -3735,13 +3446,11 @@ exit 2
         assert_eq!(pr_pending.pending_checks, vec!["clippy", "ui-tests"]);
         assert!(pr_pending.failing_checks.is_empty());
         assert_eq!(pr_pending.ci_total(), 5);
-        assert_eq!(pr_pending.ci_badge().as_deref(), Some("CI 3/5"));
         assert!(!pr_pending.is_ready_to_merge(), "pending checks must keep PR not ready to merge");
 
         let mut pr_ready = pr_pending;
         pr_ready.pending_checks.clear();
         pr_ready.passed_checks = 5;
-        assert_eq!(pr_ready.ci_badge().as_deref(), Some("CI 5/5"));
         assert!(pr_ready.is_ready_to_merge(), "all checks passed + Approved + Mergeable -> ready");
 
         pr_ready.review = Some("Review required".into());
@@ -3775,24 +3484,15 @@ exit 2
             {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
             {"name": "fmt", "status": "COMPLETED", "conclusion": "SUCCESS"},
             {"context": "ci/build", "state": "ERROR", "description": "boom"}
-          ],
-          "reviewThreads": {
-            "nodes": [
-              {"isResolved": false},
-              {"isResolved": true},
-              {"isResolved": false}
-            ]
-          }
+          ]
         }"#;
-        let pr = parse_view(json, 100).unwrap();
+        let mut pr = parse_view(json, 100).unwrap();
+        pr.unresolved_threads = 2;
         assert_eq!(pr.failing_checks, vec!["ci/build", "clippy", "test"]);
         assert_eq!(pr.passed_checks, 1);
         assert!(pr.pending_checks.is_empty());
         assert_eq!(pr.ci_total(), 4);
-        assert_eq!(pr.ci_badge().as_deref(), Some("CI failing"));
         assert!(!pr.is_ready_to_merge());
-        assert_eq!(pr.unresolved_threads, 2);
-        assert!(pr.needs_attention());
 
         let attn = pr.attention();
         assert_eq!(attn.terminal, None);
@@ -3811,9 +3511,9 @@ exit 2
         );
 
         let gql = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false},{"isResolved":true},{"isResolved":false},{"isResolved":false}],"pageInfo":{"hasNextPage":true,"endCursor":"cur_100"}}}}}}"#;
-        assert_eq!(parse_review_threads_graphql_page(gql), Some((3, Some("cur_100".into()))));
-        assert_eq!(parse_review_threads_graphql(gql), Some(3));
-        assert_eq!(parse_review_threads_graphql("{bad"), None);
+        assert_eq!(parse_review_threads_page(gql), Some((3, Vec::new(), Some("cur_100".into()))));
+        assert_eq!(parse_review_threads_page("{bad"), None);
+        assert_eq!(parse_review_threads_page(r#"{"data":{"repository":{"pullRequest":{}}}}"#), None);
 
         let legacy: PullRequest = serde_json::from_str(
             r#"{"number":7,"url":"https://github.example.com/o/r/pull/7","state":"open","checked":5}"#,
@@ -3821,7 +3521,7 @@ exit 2
         .unwrap();
         assert!(legacy.failing_checks.is_empty() && legacy.pending_checks.is_empty());
         assert_eq!((legacy.passed_checks, legacy.unresolved_threads), (0, 0));
-        assert!(!legacy.needs_attention());
+        assert_eq!(legacy.attention(), PrAttention::default());
 
         assert_pending_ci_and_ready_transitions();
     }

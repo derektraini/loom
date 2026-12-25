@@ -186,11 +186,6 @@ impl ProcessTable {
         Self { entries: map, children, live }
     }
 
-    /// All executable paths captured in this snapshot.
-    pub fn executables(&self) -> Vec<PathBuf> {
-        self.entries.values().filter_map(|e| e.exe.clone()).collect()
-    }
-
     /// All processes holding `dir` via their executable path or current working directory.
     ///
     /// Results are sorted with active processes and port-listeners first, idle shells last.
@@ -233,13 +228,9 @@ impl ProcessTable {
     /// Listening TCP ports held by processes inside `worktree` (via `exe` or `cwd`) or by
     /// descendants of live terminal `shell_pids`, sorted by `(port, pid)`. Excludes Loom/thread
     /// agent PID trees and unlabeled macOS ephemeral ports (`>= 49152`).
-    pub fn listening_ports_for(&self, worktree: Option<&Path>, shell_pids: &[i32], labels: &HashMap<u16, String>) -> Vec<ListeningPort> {
-        self.listening_ports_for_excluding(worktree, shell_pids, &[], labels)
-    }
-
-    /// Same as [`Self::listening_ports_for`], additionally excluding processes rooted at
-    /// `excluded_roots` while preserving user servers spawned inside embedded `shell_pids`.
-    pub fn listening_ports_for_excluding(&self, worktree: Option<&Path>, shell_pids: &[i32], excluded_roots: &[i32], labels: &HashMap<u16, String>) -> Vec<ListeningPort> {
+    /// Also excludes processes rooted at `excluded_roots`, except user servers spawned inside
+    /// embedded `shell_pids`.
+    pub fn listening_ports_for(&self, worktree: Option<&Path>, shell_pids: &[i32], excluded_roots: &[i32], labels: &HashMap<u16, String>) -> Vec<ListeningPort> {
         let mut by_key: HashMap<(u16, i32), ListeningPort> = HashMap::new();
         let mut record = |p: &ProcEntry, from_terminal: bool| {
             if self.is_excluded_agent_tree(p.pid, shell_pids, excluded_roots) { return; }
@@ -269,37 +260,22 @@ impl ProcessTable {
         out
     }
 
+    /// `pid` and its parents, up to (not including) PID 1.
+    fn ancestors(&self, pid: i32) -> impl Iterator<Item = i32> + '_ {
+        std::iter::successors(Some(pid), |p| self.entries.get(p).map(|e| e.ppid)).take_while(|p| *p > 1).take(32)
+    }
+
     fn is_excluded_agent_tree(&self, pid: i32, shell_pids: &[i32], excluded_roots: &[i32]) -> bool {
-        let (mut cur, mut seen) = (pid, HashSet::new());
-        for _ in 0..32 {
-            if cur <= 1 || !seen.insert(cur) { break; }
+        for cur in self.ancestors(pid) {
             if shell_pids.contains(&cur) { return false; }
-            if excluded_roots.contains(&cur) { return true; }
-            let Some(entry) = self.entries.get(&cur) else { break };
-            if is_loom_or_agent_process(entry) { return true; }
-            cur = entry.ppid;
+            if excluded_roots.contains(&cur) || self.entries.get(&cur).is_some_and(is_loom_or_agent_process) { return true; }
         }
         false
     }
 
     /// True when `pid` is `ancestor_pid` or has `ancestor_pid` in its `ppid` chain.
     pub fn is_descendant_of(&self, pid: i32, ancestor_pid: i32) -> bool {
-        if ancestor_pid <= 0 {
-            return false;
-        }
-        let mut cur = pid;
-        let mut seen = HashSet::new();
-        for _ in 0..32 {
-            if cur == ancestor_pid {
-                return true;
-            }
-            if cur <= 1 || !seen.insert(cur) {
-                break;
-            }
-            let Some(entry) = self.entries.get(&cur) else { break };
-            cur = entry.ppid;
-        }
-        false
+        self.ancestors(pid).any(|p| p == ancestor_pid)
     }
 
     /// Detect whether a shell process (`shell_pid`) has an active (non-idle) command running.
@@ -347,13 +323,7 @@ impl ProcessTable {
             if is_shell_name(&d.name) {
                 continue;
             }
-            let mut cur = d.ppid;
-            let mut hops = 0;
-            while cur > 1 && cur != shell_pid && hops < 32 && anc.insert(cur) {
-                hops += 1;
-                let Some(parent) = self.entries.get(&cur) else { break };
-                cur = parent.ppid;
-            }
+            anc.extend(self.ancestors(d.ppid).take_while(|p| *p != shell_pid));
         }
         anc
     }
@@ -431,13 +401,8 @@ impl ProcessTable {
 
     /// Walk `ppid` up to PID 1 to find the owning `.app` bundle or terminal multiplexer.
     fn parent_app(&self, pid: i32) -> Option<String> {
-        let mut cur = pid;
-        let mut seen = HashSet::new();
         let mut fallback: Option<String> = None;
-        for _ in 0..32 {
-            if cur <= 1 || !seen.insert(cur) {
-                break;
-            }
+        for cur in self.ancestors(pid) {
             let Some(entry) = self.entries.get(&cur) else { break };
             if let Some(app) = entry.exe.as_deref().and_then(app_bundle_name) {
                 return Some(app);
@@ -448,7 +413,6 @@ impl ProcessTable {
                     fallback = Some(clean.to_owned());
                 }
             }
-            cur = entry.ppid;
         }
         fallback
     }
@@ -589,9 +553,6 @@ pub fn load_port_labels(worktree: &Path, offset: Option<u32>) -> HashMap<u16, St
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return HashMap::new();
     };
-    if raw.len() as u64 > MAX_PORT_LABELS_BYTES {
-        return HashMap::new();
-    }
     parse_port_labels(&raw, offset)
 }
 
@@ -985,12 +946,12 @@ mod tests {
         let found = if table.is_excluded_agent_tree(pid, &[], &[]) {
             // When tests themselves run under Loom / pi, the live filter excludes this process tree.
             assert!(
-                !table.listening_ports_for(Some(cwd), &[], &labels).iter().any(|p| p.pid == pid && p.port == port),
+                !table.listening_ports_for(Some(cwd), &[], &[], &labels).iter().any(|p| p.pid == pid && p.port == port),
                 "agent-hosted test process must be excluded by default"
             );
-            table.listening_ports_for(Some(cwd), &[me.ppid], &labels)
+            table.listening_ports_for(Some(cwd), &[me.ppid], &[], &labels)
         } else {
-            table.listening_ports_for(Some(cwd), &[], &labels)
+            table.listening_ports_for(Some(cwd), &[], &[], &labels)
         };
         let lp = found.iter().find(|p| p.port == port && p.pid == pid).expect("listener detected via worktree");
         assert_eq!(lp.label.as_deref(), Some("Test"));
@@ -1008,7 +969,7 @@ mod tests {
         p3.start_time = Some((100, 3));
         let table = ProcessTable::from_entries(vec![p1, p2, p3]);
         let labels = HashMap::from([(3010, "Web".to_owned()), (8080, "API".to_owned())]);
-        let ports = table.listening_ports_for(Some(Path::new("/w/t-1")), &[50], &labels);
+        let ports = table.listening_ports_for(Some(Path::new("/w/t-1")), &[50], &[], &labels);
         assert_eq!(ports.len(), 3);
         assert_eq!((ports[0].port, ports[0].pid, ports[0].from_terminal, ports[0].label.as_deref()), (3010, 51, true, Some("Web")));
         assert_eq!((ports[1].port, ports[1].pid, ports[1].from_terminal, ports[1].label.as_deref()), (3010, 60, false, Some("Web")));
@@ -1020,7 +981,7 @@ mod tests {
         let p = entry((70, 1, 70, 70), "node", Some("/opt/homebrew/bin/node"), Some("/w/t-1"), &[3000, 49_151, 49_152, 54_321, 61_000]);
         let table = ProcessTable::from_entries(vec![p]);
         let labels = HashMap::from([(61_000, "Custom".to_owned())]);
-        let ports = table.listening_ports_for(Some(Path::new("/w/t-1")), &[], &labels);
+        let ports = table.listening_ports_for(Some(Path::new("/w/t-1")), &[], &[], &labels);
         let nums: Vec<u16> = ports.iter().map(|lp| lp.port).collect();
         assert_eq!(nums, vec![3000, 49_151, 61_000], "unlabeled >= 49152 excluded; < 49152 and labeled kept");
         assert_eq!(ports[2].label.as_deref(), Some("Custom"));
@@ -1049,7 +1010,7 @@ mod tests {
         ]);
 
         let labels = HashMap::new();
-        let ports = table.listening_ports_for_excluding(Some(Path::new("/w/t-1")), &[40], &[10], &labels);
+        let ports = table.listening_ports_for(Some(Path::new("/w/t-1")), &[40], &[10], &labels);
         let got: Vec<(u16, i32, bool)> = ports.iter().map(|p| (p.port, p.pid, p.from_terminal)).collect();
         assert_eq!(got, vec![(5173, 41, true), (8080, 52, false)], "only real terminal & external dev servers kept: {ports:?}");
     }

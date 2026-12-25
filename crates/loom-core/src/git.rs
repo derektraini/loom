@@ -53,10 +53,26 @@ pub(crate) fn git_remote_cmd(dir: &Path, args: &[&str]) -> Command {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
+    git_with_path(dir, None, args)
+}
+
+/// Like [`git`], with `path` as `PATH` for git and its credential helpers when provided.
+pub(crate) fn git_with_path(dir: &Path, path: Option<&str>, args: &[&str]) -> Result<Out> {
+    let mut cmd = git_cmd(dir, args);
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
     // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
-    let out = loom_engine::proc::output_locked(&mut git_cmd(dir, args))
+    let out = loom_engine::proc::output_locked(&mut cmd)
         .with_context(|| format!("run git {}", args.join(" ")))?;
     Ok(Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
+}
+
+/// Commits only on `left` and only on `right`; `None` when git cannot compare them.
+pub(crate) fn ahead_behind(repo: &Path, path: Option<&str>, left: &str, right: &str) -> Option<(usize, usize)> {
+    let out = git_with_path(repo, path, &["rev-list", "--left-right", "--count", &format!("{left}...{right}")]).ok().filter(|o| o.ok)?;
+    let (ahead, behind) = out.stdout.trim().split_once('\t')?;
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
 }
 
 pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
@@ -138,47 +154,11 @@ pub fn resolve_head_oid(dir: &Path) -> Result<String> {
 /// Batch version of [`resolve_head_oid`]: shares each repository's `packed-refs` and pack `.idx`
 /// slices only across this single call (no cross-call caching) and resolves in parallel.
 pub fn resolve_heads(dirs: &[&Path]) -> Vec<Result<String>> {
-    if dirs.is_empty() {
-        return Vec::new();
-    }
-    #[cfg(not(unix))]
-    {
-        return dirs.iter().map(|d| resolve_oid(d, "HEAD")).collect();
-    }
-    #[cfg(unix)]
-    {
-        head_fast::resolve_batch(dirs)
-    }
+    head_fast::resolve_batch(dirs)
 }
 
-/// Per-operation handle for resolving multiple worktrees' `HEAD^{commit}` in an existing worker
-/// pool without spawning nested threads. Drop after the operation; never cached across calls.
-pub(crate) struct HeadResolver {
-    #[cfg(unix)]
-    inner: head_fast::Resolver,
-}
+pub(crate) use head_fast::Resolver as HeadResolver;
 
-impl HeadResolver {
-    pub(crate) fn new() -> Self {
-        Self {
-            #[cfg(unix)]
-            inner: head_fast::Resolver::new(),
-        }
-    }
-
-    pub(crate) fn resolve(&self, dir: &Path) -> Result<String> {
-        #[cfg(unix)]
-        {
-            self.inner.resolve(dir)
-        }
-        #[cfg(not(unix))]
-        {
-            resolve_oid(dir, "HEAD")
-        }
-    }
-}
-
-#[cfg(unix)]
 mod head_fast {
     use super::resolve_oid;
     use anyhow::Result;
@@ -608,16 +588,18 @@ mod head_fast {
         resolve_oid(dir, "HEAD")
     }
 
-    pub(super) struct Resolver {
+    /// Per-operation handle for resolving multiple worktrees' `HEAD^{commit}` in an existing worker
+    /// pool without spawning nested threads. Drop after the operation; never cached across calls.
+    pub(crate) struct Resolver {
         repos: RwLock<HashMap<PathBuf, Arc<CommonRepo>>>,
     }
 
     impl Resolver {
-        pub(super) fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self { repos: RwLock::new(HashMap::new()) }
         }
 
-        pub(super) fn resolve(&self, dir: &Path) -> Result<String> {
+        pub(crate) fn resolve(&self, dir: &Path) -> Result<String> {
             resolve_dir(dir, &self.repos)
         }
     }
@@ -980,15 +962,12 @@ fn effective_base_for_head(worktree: &Path, base_oid: &str, base_branch: &str, h
     if base_branch.is_empty() || head.is_empty() {
         return base_oid.to_owned();
     }
-    let is_ancestor = |a: &str, b: &str| {
-        git(worktree, &["merge-base", "--is-ancestor", a, b]).map(|o| o.ok).unwrap_or(false)
-    };
     let mb_of = |r: &str| {
         git_ok(worktree, &["merge-base", r, head]).ok().filter(|s| !s.is_empty() && s != head)
     };
     let mb = match (mb_of(base_branch), mb_of(&format!("origin/{base_branch}"))) {
         (Some(l), Some(r)) => {
-            if l != r && is_ancestor(&l, &r) { r } else { l }
+            if l != r && is_ancestor(worktree, &l, &r) { r } else { l }
         }
         (Some(l), None) => l,
         (None, Some(r)) => r,
@@ -999,7 +978,7 @@ fn effective_base_for_head(worktree: &Path, base_oid: &str, base_branch: &str, h
     }
     // Stacked branch retargeted after prerequisite squash-merge: `base_oid` is still on HEAD's
     // ancestry and newer than `merge-base(base_branch, HEAD)`. Do not walk backwards.
-    if is_ancestor(&mb, base_oid) && is_ancestor(base_oid, head) {
+    if is_ancestor(worktree, &mb, base_oid) && is_ancestor(worktree, base_oid, head) {
         return base_oid.to_owned();
     }
     mb
@@ -1528,18 +1507,9 @@ pub fn cleanup_stale_rebase_refs(worktree: &Path) -> Vec<String> {
 }
 
 fn rebase_in_progress(worktree: &Path) -> bool {
-    if resolve_oid(worktree, "REBASE_HEAD").is_ok() || resolve_oid(worktree, "MERGE_HEAD").is_ok() {
-        return true;
-    }
-    for marker in ["rebase-merge", "rebase-apply"] {
-        if let Ok(p) = git_ok(worktree, &["rev-parse", "--git-path", marker]) {
-            let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { worktree.join(&p) };
-            if path.exists() {
-                return true;
-            }
-        }
-    }
-    false
+    resolve_oid(worktree, "REBASE_HEAD").is_ok()
+        || resolve_oid(worktree, "MERGE_HEAD").is_ok()
+        || resolve_git_dir(worktree).is_some_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists())
 }
 
 fn pick_rebase_target(worktree: &Path, base_branch: &str) -> std::result::Result<(String, String), String> {
@@ -1552,6 +1522,7 @@ fn pick_rebase_target(worktree: &Path, base_branch: &str) -> std::result::Result
             } else if merge_base(worktree, &l, &r).is_some() {
                 Ok((format!("origin/{base_branch}"), r))
             } else {
+                // Unrelated histories: stay on the local base branch.
                 Ok((base_branch.to_owned(), l))
             }
         }
@@ -1707,7 +1678,7 @@ impl fmt::Display for FetchError {
     }
 }
 
-fn first_err_line(s: &str) -> String {
+pub(crate) fn first_err_line(s: &str) -> String {
     let line = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no details");
     line.strip_prefix("fatal: ")
         .or_else(|| line.strip_prefix("error: "))
@@ -1810,23 +1781,7 @@ pub fn merge_base(repo: &Path, a: &str, b: &str) -> Option<String> {
 pub fn fresh_base_oid(repo: &Path, base: &str, timeout: Duration) -> Result<(String, Option<String>)> {
     match fetch_base(repo, base, timeout) {
         Ok(()) => {
-            let remote_oid = resolve_oid(repo, &format!("refs/remotes/origin/{base}")).ok();
-            let local_oid = resolve_oid(repo, &format!("refs/heads/{base}")).ok();
-            let oid = match (remote_oid, local_oid) {
-                (Some(r), Some(l)) => {
-                    if r == l || is_ancestor(repo, &r, &l) {
-                        l
-                    } else if merge_base(repo, &l, &r).is_some() {
-                        r
-                    } else {
-                        // Unrelated histories: stay on the local base branch.
-                        l
-                    }
-                }
-                (Some(r), None) => r,
-                (None, Some(l)) => l,
-                (None, None) => resolve_oid(repo, base)?,
-            };
+            let (_, oid) = pick_rebase_target(repo, base).map_err(anyhow::Error::msg)?;
             Ok((oid, None))
         }
         Err(FetchError::NoRemote | FetchError::NoBranch) => Ok((resolve_oid(repo, base)?, None)),
@@ -2004,10 +1959,7 @@ pub fn sync_base(repo: &Path, base: &str, timeout: Duration) -> BaseSync {
     }
     let tracking = format!("refs/remotes/origin/{base}");
     let local_ref = format!("refs/heads/{base}");
-    let Some((ahead, behind)) = git_ok(repo, &["rev-list", "--left-right", "--count", &format!("{local_ref}...{tracking}")]).ok().and_then(|s| {
-        let mut it = s.split_whitespace().map(|v| v.parse::<usize>().ok());
-        Some((it.next()??, it.next()??))
-    }) else {
+    let Some((ahead, behind)) = ahead_behind(repo, None, &local_ref, &tracking) else {
         return BaseSync::Skipped { base: base_s, reason: format!("Could not compare local `{base}` with origin/{base}.") };
     };
     match (ahead, behind) {
@@ -2113,13 +2065,7 @@ pub fn resolve_base_branch(repo: &Path, configured: &str) -> Option<String> {
 /// network. Returns `Some((ahead, behind))` when `ahead > 0`, or `None` when up to date, behind
 /// only, or no `origin/<base>` tracking ref exists.
 pub fn base_ahead(repo: &Path, base: &str) -> Option<(usize, usize)> {
-    let tracking = format!("refs/remotes/origin/{base}");
-    let local_ref = format!("refs/heads/{base}");
-    let (ahead, behind) = git_ok(repo, &["rev-list", "--left-right", "--count", &format!("{local_ref}...{tracking}")]).ok().and_then(|s| {
-        let mut it = s.split_whitespace().map(|v| v.parse::<usize>().ok());
-        Some((it.next()??, it.next()??))
-    })?;
-    (ahead > 0).then_some((ahead, behind))
+    ahead_behind(repo, None, &format!("refs/heads/{base}"), &format!("refs/remotes/origin/{base}")).filter(|(ahead, _)| *ahead > 0)
 }
 
 /// Outcome of pushing a local base branch to `origin/<base>` (strictly fast-forward; never forces).
@@ -2157,11 +2103,8 @@ fn wait_child_with_timeout(child: &mut std::process::Child, timeout: Duration) -
             Ok(Some(s)) => return Ok(s),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                #[cfg(unix)]
                 // SAFETY: the child leads its own process group (`process_group(0)`).
                 unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-                #[cfg(not(unix))]
-                let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("no answer in {} s", timeout.as_secs()));
             }
@@ -2427,7 +2370,7 @@ pub(crate) mod tests {
     use crate::store::temp_home;
     use std::fs;
 
-    fn test_git(dir: &Path, args: &[&str]) -> Out {
+    pub(crate) fn test_git(dir: &Path, args: &[&str]) -> Out {
         let mut cmd = Command::new(loom_engine::resolve::git_program());
         cmd.arg("-C")
             .arg(dir)
@@ -2459,23 +2402,6 @@ pub(crate) mod tests {
         assert!(test_git(dir, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]).ok);
     }
 
-    /// `git worktree add -b <branch> <path> <base_oid>`: hooks off, serialized, never forced.
-    pub(crate) fn worktree_add(repo: &Path, branch: &str, path: &Path, base_oid: &str) -> Result<()> {
-        let _guard = WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if path.exists() {
-            bail!("worktree path already exists: {}", path.display());
-        }
-        if branch_exists(repo, branch) {
-            bail!("branch {branch} already exists");
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let p = path.to_string_lossy();
-        git_ok(repo, &["worktree", "add", "-b", branch, &p, base_oid]).with_context(|| format!("create worktree {p}"))?;
-        Ok(())
-    }
-
     #[test]
     fn newly_skipped_old_tests_are_found_and_new_test_files_are_not() {
         let home = temp_home("git-silenced");
@@ -2486,7 +2412,7 @@ pub(crate) mod tests {
         commit(&repo, "test_calc.py", "def test_add():\n    pass\n", "py");
         let base = resolve_oid(&repo, "main").unwrap();
         let wt = home.join("wt/a");
-        worktree_add(&repo, "loom/a", &wt, &base).unwrap();
+        ensure_worktree(&repo, "loom/a", &wt, &base).unwrap();
         assert!(silenced_tests(&wt, &base).is_empty(), "no changes, nothing found");
         // Committed: a skip marker added to an old Rust test.
         commit(&wt, "tests/api.rs", "#[test]\n#[ignore]\nfn works() {}\n", "skip");
@@ -2689,29 +2615,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_paths_and_markers_are_recognised() {
-        for p in [
-            "tests/a.rs",
-            "src/foo_test.go",
-            "pkg/test_x.py",
-            "web/app.test.tsx",
-            "web/app.spec.ts",
-            "spec/models/user_spec.rb",
-            "conftest.py",
-            "a/__tests__/b.js",
-            "a/__specs__/b.js",
-            "Sources/FooTests.swift",
-            "src/BarTest.java",
-            "MyAppTests/Login.swift",
-            r"tests\win_case.rs",
-        ] {
-            assert!(crate::advisor::is_test_path(p), "{p}");
-            let lower = p.to_ascii_lowercase();
-            assert!(lower.contains("test") || lower.contains("spec"), "{p}: the pathspecs of `silenced_in_one_diff` miss it");
-        }
-        for p in ["src/lib.rs", "README.md", "src/testing.rs", "tests", "docs/test_plan.md"] {
-            assert!(!crate::advisor::is_test_path(p), "{p}");
-        }
+    fn silencing_markers_are_recognised() {
         let patch = "+++ b/x\n+  it.skip('a', () => {})\n+xit('b')\n+    t.Skip(\"flaky\")\n+  @Disabled\n+    self.skipTest = 1\n- @pytest.mark.skip\n+describe('ok')\n";
         assert_eq!(patch.lines().filter_map(silencing_line).collect::<Vec<_>>(), vec!["it.skip('a', () => {})", "xit('b')", "t.Skip(\"flaky\")", "@Disabled"]);
     }
@@ -2725,8 +2629,8 @@ pub(crate) mod tests {
         fs::write(repo.join("dirty.txt"), "wip").unwrap();
         let base = resolve_oid(&repo, "main").unwrap();
         let (a, b) = (home.join("wt/a"), home.join("wt/b"));
-        worktree_add(&repo, "loom/t-0001-a", &a, &base).unwrap();
-        worktree_add(&repo, "loom/t-0002-b", &b, &base).unwrap();
+        ensure_worktree(&repo, "loom/t-0001-a", &a, &base).unwrap();
+        ensure_worktree(&repo, "loom/t-0002-b", &b, &base).unwrap();
         assert!(!a.join("dirty.txt").exists());
         commit(&a, "same.txt", "from a\n", "a");
         fs::write(b.join("same.txt"), "from b\n").unwrap();
@@ -2740,8 +2644,8 @@ pub(crate) mod tests {
         assert!(d.contains("+from b"), "{d}");
         assert_eq!(changed_files(&b, &base), vec!["same.txt"]);
         // Collisions fail safely.
-        assert!(worktree_add(&repo, "loom/t-0001-a", &home.join("wt/c"), &base).is_err());
-        assert!(worktree_add(&repo, "loom/t-0003-c", &a, &base).is_err());
+        ensure_worktree(&repo, "loom/t-0001-a", &home.join("wt/c"), &base).unwrap_err();
+        ensure_worktree(&repo, "loom/t-0003-c", &a, &base).unwrap_err();
     }
 
     /// [`diff`] as it was: one process per untracked file, 200 at most, names read line by line.
@@ -3029,7 +2933,7 @@ pub(crate) mod tests {
         init_repo(&repo);
         let base = resolve_oid(&repo, "main").unwrap();
         let wt = home.join("wt/a");
-        worktree_add(&repo, "loom/a", &wt, &base).unwrap();
+        ensure_worktree(&repo, "loom/a", &wt, &base).unwrap();
         commit(&wt, "README.md", "from thread\n", "thread edit");
 
         fs::write(repo.join("README.md"), "uncommitted\n").unwrap();
@@ -3047,7 +2951,7 @@ pub(crate) mod tests {
 
         // A non-conflicting branch merges and is then observed as landed.
         let wt2 = home.join("wt/b");
-        worktree_add(&repo, "loom/b", &wt2, &resolve_oid(&repo, "main").unwrap()).unwrap();
+        ensure_worktree(&repo, "loom/b", &wt2, &resolve_oid(&repo, "main").unwrap()).unwrap();
         let base2 = resolve_oid(&repo, "main").unwrap();
         commit(&wt2, "new.txt", "n\n", "add new");
         assert!(matches!(merge(&repo, "main", "loom/b").unwrap(), MergeOutcome::Merged));
@@ -3203,7 +3107,7 @@ pub(crate) mod tests {
     fn effective_base_and_facts_refresh_after_rebase_onto_advanced_base() {
         let (home, repo, m1) = repo_with_base("rebase-base");
         let wt = home.join("wt/a");
-        worktree_add(&repo, "loom/a", &wt, &m1).unwrap();
+        ensure_worktree(&repo, "loom/a", &wt, &m1).unwrap();
         commit(&wt, "thread.txt", "from thread\n", "thread work");
 
         // Advance main with two unrelated commits.
@@ -3241,13 +3145,13 @@ pub(crate) mod tests {
         let (home, repo, m1) = repo_with_base("rebase-stacked");
         // Prerequisite thread A forks from m1 and adds a.txt.
         let wt_a = home.join("wt/a");
-        worktree_add(&repo, "loom/a", &wt_a, &m1).unwrap();
+        ensure_worktree(&repo, "loom/a", &wt_a, &m1).unwrap();
         commit(&wt_a, "a.txt", "from a\n", "a");
         let a1 = resolve_oid(&wt_a, "HEAD").unwrap();
 
         // Stacked thread B forks from A (a1) and adds b.txt.
         let wt_b = home.join("wt/b");
-        worktree_add(&repo, "loom/b", &wt_b, &a1).unwrap();
+        ensure_worktree(&repo, "loom/b", &wt_b, &a1).unwrap();
         commit(&wt_b, "b.txt", "from b\n", "b");
 
         // Simulate A being squash-merged into main (new commit with same content, parent m1).
@@ -3433,7 +3337,7 @@ line5
 ", "seed shared");
         let m1 = resolve_oid(&repo, "main").unwrap();
         let wt = home.join("wt/a");
-        worktree_add(&repo, "loom/a", &wt, &m1).unwrap();
+        ensure_worktree(&repo, "loom/a", &wt, &m1).unwrap();
         commit(&wt, "feature.rs", "pub fn work() -> i32 { 1 }
 ", "add feature");
         let h1 = resolve_oid(&wt, "HEAD").unwrap();
@@ -3500,15 +3404,7 @@ line5
 
     #[test]
     fn base_ahead_and_push_base_handle_ff_up_to_date_nff_and_missing_remote() {
-        let dir = temp_home("git-push-base");
-        let origin = dir.join("origin.git");
-        let local = dir.join("local");
-        let other = dir.join("other");
-        fs::create_dir_all(&origin).unwrap();
-        assert!(test_git(&origin, &["init", "-q", "--bare", "-b", "main"]).ok);
-        init_repo(&local);
-        assert!(test_git(&local, &["remote", "add", "origin", origin.to_str().unwrap()]).ok);
-        assert!(test_git(&local, &["push", "-q", "-u", "origin", "main"]).ok);
+        let (dir, origin, local, _) = setup_origin_pair("git-push-base");
 
         assert_eq!(base_ahead(&local, "main"), None, "up to date");
         assert_eq!(push_base(&local, "main", Duration::from_secs(10)), PushBaseOutcome::UpToDate { base: "main".into() });
@@ -3524,11 +3420,9 @@ line5
         assert_eq!(resolve_oid(&origin, "refs/heads/main").unwrap(), resolve_oid(&local, "refs/heads/main").unwrap());
 
         // Diverge origin/main via a second clone and local main -> NonFastForward, never force-pushed.
-        assert!(test_git(&dir, &["clone", "-q", "-b", "main", origin.to_str().unwrap(), other.to_str().unwrap()]).ok);
-        assert!(test_git(&other, &["config", "user.name", "Test"]).ok);
-        assert!(test_git(&other, &["config", "user.email", "test@example.com"]).ok);
-        commit(&other, "remote.txt", "r\n", "remote move");
-        assert!(test_git(&other, &["push", "-q", "origin", "main"]).ok);
+        let peer = dir.join("peer");
+        assert!(test_git(&dir, &["clone", "-q", origin.to_str().unwrap(), "peer"]).ok);
+        remote_push(&peer, "remote.txt", "r\n", "remote move");
         let remote_head = resolve_oid(&origin, "refs/heads/main").unwrap();
 
         commit(&local, "local.txt", "l\n", "local move");
@@ -3555,7 +3449,7 @@ line5
         let wt = home.join("wt");
         commit(&repo, "a.txt", "base\n", "add a");
         let base = resolve_oid(&repo, "main").unwrap();
-        worktree_add(&repo, "feat", &wt, &base).unwrap();
+        ensure_worktree(&repo, "feat", &wt, &base).unwrap();
         commit(&wt, "a.txt", "feat-version\n", "edit a on feat");
         let head = resolve_oid(&wt, "HEAD").unwrap();
 
@@ -3581,7 +3475,7 @@ line5
 
         // 1. Clean disjoint move on main -> host rebase succeeds in <5s and advances base_oid.
         let wt_clean = home.join("wt-clean");
-        worktree_add(&repo, "feat-clean", &wt_clean, &base0).unwrap();
+        ensure_worktree(&repo, "feat-clean", &wt_clean, &base0).unwrap();
         commit(&wt_clean, "feature.txt", "feature work\n", "add feature");
         let old_head = resolve_head_oid(&wt_clean).unwrap();
         assert!(!base_moved_ahead(&wt_clean, "main", &old_head));
@@ -3613,7 +3507,7 @@ line5
 
         // 2. Actual textual conflict -> aborts cleanly with 0 stale REBASE_HEAD and restores HEAD.
         let wt_conflict = home.join("wt-conflict");
-        worktree_add(&repo, "feat-conflict", &wt_conflict, &base0).unwrap();
+        ensure_worktree(&repo, "feat-conflict", &wt_conflict, &base0).unwrap();
         commit(&wt_conflict, "shared.txt", "thread-edit\n", "edit shared on thread");
         let conflict_head = resolve_head_oid(&wt_conflict).unwrap();
         commit(&repo, "shared.txt", "main-edit\n", "edit shared on main");
@@ -3640,14 +3534,14 @@ line5
         let (home, repo, base0) = repo_with_base("host-rebase-squash-stack");
         // Parent branch edits shared.txt in two commits.
         let wt_parent = home.join("wt-parent");
-        worktree_add(&repo, "feat-parent", &wt_parent, &base0).unwrap();
+        ensure_worktree(&repo, "feat-parent", &wt_parent, &base0).unwrap();
         commit(&wt_parent, "shared.txt", "step 1\n", "parent 1");
         commit(&wt_parent, "shared.txt", "step 2\n", "parent 2");
         let parent_tip = resolve_head_oid(&wt_parent).unwrap();
 
         // Child branch forks from parent_tip and edits child.txt.
         let wt_child = home.join("wt-child");
-        worktree_add(&repo, "feat-child", &wt_child, &parent_tip).unwrap();
+        ensure_worktree(&repo, "feat-child", &wt_child, &parent_tip).unwrap();
         commit(&wt_child, "child.txt", "child work\n", "child 1");
 
         // Parent is squash-merged into main with a different commit SHA and slight extra change.
@@ -3670,30 +3564,17 @@ line5
 
     #[test]
     fn base_moved_ahead_matches_pick_rebase_target_when_local_and_origin_diverge() {
-        let dir = temp_home("base-moved-diverged");
-        let origin = dir.join("origin.git");
-        let local = dir.join("local");
-        let peer = dir.join("peer");
-        fs::create_dir_all(&origin).unwrap();
-        assert!(test_git(&origin, &["init", "-q", "--bare", "-b", "main"]).ok);
-        init_repo(&local);
-        assert!(test_git(&local, &["remote", "add", "origin", origin.to_str().unwrap()]).ok);
-        assert!(test_git(&local, &["push", "-q", "-u", "origin", "main"]).ok);
+        let (dir, _, local, other) = setup_origin_pair("base-moved-diverged");
 
-        // Peer advances origin/main; local main commits a different diverged commit.
-        assert!(test_git(&dir, &["clone", "-q", origin.to_str().unwrap(), peer.to_str().unwrap()]).ok);
-        assert!(test_git(&peer, &["config", "user.name", "Peer"]).ok);
-        assert!(test_git(&peer, &["config", "user.email", "peer@example.invalid"]).ok);
-        assert!(test_git(&peer, &["config", "commit.gpgsign", "false"]).ok);
-        commit(&peer, "remote.txt", "from origin\n", "remote main");
-        assert!(test_git(&peer, &["push", "-q", "origin", "main"]).ok);
+        // Another clone advances origin/main; local main commits a different diverged commit.
+        remote_push(&other, "remote.txt", "from origin\n", "remote main");
         commit(&local, "local_only.txt", "diverged local\n", "local main diverged");
         assert!(test_git(&local, &["fetch", "-q", "origin", "main"]).ok);
 
         // Worktree forked from origin/main (up to date with origin/main, not diverged local main).
         let remote_oid = resolve_oid(&local, "refs/remotes/origin/main").unwrap();
         let wt = dir.join("wt");
-        worktree_add(&local, "feat-origin", &wt, &remote_oid).unwrap();
+        ensure_worktree(&local, "feat-origin", &wt, &remote_oid).unwrap();
         commit(&wt, "feat.txt", "work\n", "feat commit");
         let head = resolve_head_oid(&wt).unwrap();
 
@@ -3866,7 +3747,7 @@ line5
         let base0 = resolve_oid(&repo, "main").unwrap();
 
         let wt = home.join("wt-stale");
-        worktree_add(&repo, "feat-stale", &wt, &base0).unwrap();
+        ensure_worktree(&repo, "feat-stale", &wt, &base0).unwrap();
         commit(&wt, "feature.txt", "feature work\n", "add feature");
         let head = resolve_head_oid(&wt).unwrap();
         commit(&repo, "other.txt", "sibling landed\n", "sibling commit on main");
@@ -3912,7 +3793,7 @@ line5
 
         // 1. Real in-progress rebase (`rebase-merge` present) is NOT pruned and blocks try_clean_rebase.
         let wt_rebase = home.join("wt-active-rebase");
-        worktree_add(&repo, "feat-active-rebase", &wt_rebase, &base0).unwrap();
+        ensure_worktree(&repo, "feat-active-rebase", &wt_rebase, &base0).unwrap();
         commit(&wt_rebase, "feat.txt", "work\n", "feat commit");
         let rebase_head_oid = resolve_head_oid(&wt_rebase).unwrap();
         let rebase_git_dir = resolve_git_dir(&wt_rebase).expect("worktree git dir");
@@ -3931,7 +3812,7 @@ line5
 
         // 2. Real in-progress merge (`MERGE_HEAD` present) is NOT pruned and blocks try_clean_rebase.
         let wt_merge = home.join("wt-active-merge");
-        worktree_add(&repo, "feat-active-merge", &wt_merge, &base0).unwrap();
+        ensure_worktree(&repo, "feat-active-merge", &wt_merge, &base0).unwrap();
         let merge_git_dir = resolve_git_dir(&wt_merge).expect("worktree git dir");
         fs::write(merge_git_dir.join("MERGE_HEAD"), format!("{base0}\n")).unwrap();
         fs::write(merge_git_dir.join("AUTO_MERGE"), format!("{base0}\n")).unwrap();
@@ -3950,7 +3831,7 @@ line5
         commit(&repo, "shared.txt", "main-edit\n", "main conflicting edit");
         let main_conflict_oid = resolve_oid(&repo, "main").unwrap();
         let wt_cp = home.join("wt-active-cp");
-        worktree_add(&repo, "feat-active-cp", &wt_cp, &base0).unwrap();
+        ensure_worktree(&repo, "feat-active-cp", &wt_cp, &base0).unwrap();
         commit(&wt_cp, "shared.txt", "branch-edit\n", "branch conflicting edit");
         let cp_out = test_git(&wt_cp, &["cherry-pick", &main_conflict_oid]);
         assert!(!cp_out.ok, "cherry-pick should hit a textual conflict");

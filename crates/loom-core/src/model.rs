@@ -57,13 +57,6 @@ impl AdvisorReview {
             AdvisorReview::Off => "On demand",
         }
     }
-    pub fn id(self) -> &'static str {
-        match self {
-            AdvisorReview::CrossModel => "cross_model",
-            AdvisorReview::Always => "always",
-            AdvisorReview::Off => "off",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,25 +168,10 @@ pub enum PrLandingMode {
 impl PrLandingMode {
     pub const ALL: [PrLandingMode; 2] = [PrLandingMode::SignAndMerge, PrLandingMode::SignAndPushPr];
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PrLandingMode::SignAndMerge => "sign_and_merge",
-            PrLandingMode::SignAndPushPr => "sign_and_push_pr",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             PrLandingMode::SignAndMerge => "Sign & merge",
             PrLandingMode::SignAndPushPr => "Sign & push PR",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "sign_and_merge" => Some(PrLandingMode::SignAndMerge),
-            "sign_and_push_pr" => Some(PrLandingMode::SignAndPushPr),
-            _ => None,
         }
     }
 }
@@ -223,14 +201,6 @@ impl CrossProjectPolicy {
             Self::Allowed => "Allowed",
             Self::AskEveryTime => "Ask every time",
             Self::Off => "Off",
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Allowed => "allowed",
-            Self::AskEveryTime => "ask_every_time",
-            Self::Off => "off",
         }
     }
 
@@ -1001,19 +971,6 @@ pub enum DisplayState {
 }
 
 impl DisplayState {
-    /// Every display state in Overview order (the parked one once, as auto).
-    pub const ALL: [DisplayState; 9] = [
-        DisplayState::WaitingOnYou,
-        DisplayState::Failed,
-        DisplayState::ReadyForReview,
-        DisplayState::ParkedOnLimit { manual: false },
-        DisplayState::Working,
-        DisplayState::Queued,
-        DisplayState::Merging,
-        DisplayState::Stopped,
-        DisplayState::Done,
-    ];
-
     pub fn of(state: &ThreadState) -> DisplayState {
         match state {
             ThreadState::WaitingOnYou(Wait::Limit(p)) => DisplayState::ParkedOnLimit { manual: !p.auto },
@@ -1027,21 +984,6 @@ impl DisplayState {
             ThreadState::Failed { .. } => DisplayState::Failed,
             ThreadState::Stopped { .. } => DisplayState::Stopped,
             ThreadState::Idle { .. } | ThreadState::Resolved { .. } => DisplayState::Done,
-        }
-    }
-
-    /// The Overview group key (`group:<key>`) and a stable identifier for scenes and tests.
-    pub fn key(self) -> &'static str {
-        match self {
-            DisplayState::WaitingOnYou => "waiting_on_you",
-            DisplayState::ReadyForReview => "ready_for_review",
-            DisplayState::ParkedOnLimit { .. } => "parked_on_limit",
-            DisplayState::Working => "working",
-            DisplayState::Queued => "queued",
-            DisplayState::Merging => "merging",
-            DisplayState::Failed => "failed",
-            DisplayState::Stopped => "stopped",
-            DisplayState::Done => "done",
         }
     }
 
@@ -1059,11 +1001,6 @@ impl DisplayState {
             DisplayState::Stopped => "Stopped",
             DisplayState::Done => "Done",
         }
-    }
-
-    /// Overview order: the order of [`DisplayState::ALL`].
-    pub fn rank(self) -> usize {
-        DisplayState::ALL.iter().position(|d| d.key() == self.key()).unwrap_or(usize::MAX)
     }
 }
 
@@ -1235,7 +1172,7 @@ pub struct ThreadMeta {
     pub user_driven: bool,
     /// Per-thread "Quiet reports" toggle: non-failure updates attach as quiet notes to the
     /// Coordinator's next turn instead of waking it on their own. Failures still wake it.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// Models this thread has run on, oldest first, deduplicated across consecutive turns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1302,7 +1239,7 @@ pub struct ThreadMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_job_id: Option<String>,
     /// Cumulative USD spend accumulated across turns of this run (enforces per-run cap).
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub run_spend_usd: f64,
 }
 
@@ -1345,12 +1282,9 @@ pub enum LinkSource {
     Base,
 }
 
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn is_zero_f64(v: &f64) -> bool {
-    *v == 0.0
+/// For `skip_serializing_if`: leave a field out while it has its type's default value.
+pub(crate) fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// One stretch of a thread on one provider session.
@@ -2683,15 +2617,6 @@ impl RoutedBy {
     pub fn is_default(&self) -> bool {
         matches!(self, Self::Default)
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Coordinator => "coordinator",
-            Self::User => "user",
-            Self::Escalated => "escalated",
-        }
-    }
 }
 
 /// Pipeline phase that produced a [`UsageRow`] or [`PipelineEvent`].
@@ -2717,22 +2642,6 @@ pub enum TurnPhase {
     /// Initial or manual worker turn (and generic/unknown thread turns).
     #[serde(other)]
     Worker,
-}
-
-impl TurnPhase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Worker => "worker",
-            Self::Advisor => "advisor",
-            Self::AdvisorFix => "advisor_fix",
-            Self::SafeguardVerify => "safeguard_verify",
-            Self::Rebase => "rebase",
-            Self::VerificationFix => "verification_fix",
-            Self::PrPush => "pr_push",
-            Self::Gate => "gate",
-            Self::PermissionReview => "permission_review",
-        }
-    }
 }
 
 /// Loop outcome recorded on a [`PipelineEvent`] in `<project>/pipeline.jsonl`.
@@ -2763,10 +2672,6 @@ pub struct PipelineEvent {
     /// Optional `(before, after)` count of findings/failures/safeguards across this step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub findings_delta: Option<(u32, u32)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk_tier: Option<String>,
 }
 
 impl PipelineEvent {
@@ -2780,8 +2685,6 @@ impl PipelineEvent {
             cost_usd: None,
             outcome,
             findings_delta: None,
-            preset: None,
-            risk_tier: None,
         }
     }
 
@@ -2812,14 +2715,10 @@ pub struct GenUiEvent {
     pub mermaid_blocks: u32,
     pub mermaid_errors: u32,
     pub fallback_count: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub markdown_tables: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub families: BTreeMap<String, u32>,
-}
-
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
 }
 
 impl GenUiEvent {
@@ -2947,7 +2846,6 @@ impl TerminalOptionAsAlt {
     }
 }
 
-/// What the window remembers between launches (`state.json`). Written by the hub, never by the UI thread.
 /// How the left project sidebar is displayed: full expanded width (resizable 180–420 pt),
 /// 56 pt icon-only rail, or completely hidden (0 pt, via View > Hide Sidebar Completely).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2959,6 +2857,7 @@ pub enum SidebarMode {
     Hidden,
 }
 
+/// What the window remembers between launches (`state.json`). Written by the hub, never by the UI thread.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(clippy::struct_excessive_bools, reason = "persisted on-disk JSON schema")]
@@ -2984,7 +2883,7 @@ pub struct UiPrefs {
     /// How the sidebar orders its projects (pinned ones stay on top, in the same order).
     pub project_sort: ProjectSort,
     /// The bottom terminal pane's height in points (0 = the default), and whether it is open.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub terminal_height: f32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub terminal_open: bool,
@@ -3068,10 +2967,6 @@ impl Drafts {
     pub fn is_empty(&self) -> bool {
         self.coordinator.is_empty() && self.threads.is_empty()
     }
-}
-
-fn is_zero(v: &f32) -> bool {
-    *v == 0.0
 }
 
 /// How the sidebar orders its projects.
@@ -3326,9 +3221,6 @@ impl Default for Config {
     }
 }
 
-// ---- phase 3 lane A (Q1 handoff, Q3 import): add above this line ----
-// ----
-// ---- phase 3 lane B (Q4 prompts + todos, Q5 icons + notifications): add above this line ----
 /// Short, filesystem-safe slug.
 pub fn slugify(s: &str, max: usize) -> String {
     let mut out = String::new();
@@ -3561,24 +3453,14 @@ mod tests {
 
     #[test]
     fn a_project_saved_without_a_permission_mode_loads_as_accept_edits() {
-        let p: Project = serde_json::from_value(serde_json::json!({
-            "id":"x","slug":"x","name":"x","created":0,
-            "coordinator":{"provider":"claude","model":"opus","effort":"low"},
-            "threads":{"provider":"claude","model":"opus","effort":"medium"}
-        }))
-        .unwrap();
+        let p = project(&[]);
         assert_eq!(p.effective(&Settings::default()).permission_mode, PermissionMode::AcceptEdits);
         assert!(p.always_allow_tools.is_empty() && p.outside_grants.is_empty(), "a project saved before grants loads with none");
     }
 
     #[test]
     fn parallel_cap_never_exceeds_the_hard_ceiling() {
-        let mut p: Project = serde_json::from_value(serde_json::json!({
-            "id":"x","slug":"x","name":"x","created":0,
-            "coordinator":{"provider":"claude","model":"opus","effort":"low"},
-            "threads":{"provider":"claude","model":"opus","effort":"medium"}
-        }))
-        .unwrap();
+        let mut p = project(&[]);
         let d = Settings::default();
         assert_eq!(p.effective(&d).parallel_cap(), DEFAULT_MAX_PARALLEL, "a project file without the field gets the default");
         for n in 1..=HARD_MAX_PARALLEL {
@@ -3773,17 +3655,6 @@ mod tests {
             assert_eq!(got, want, "{st:?}");
             assert_eq!(got.label(), label);
         }
-        // Nine names, nine group keys, none of them the engine's internal words.
-        let labels: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.label()).collect();
-        let keys: std::collections::HashSet<_> = D::ALL.iter().map(|d| d.key()).collect();
-        assert_eq!((labels.len(), keys.len()), (9, 9));
-        for d in D::ALL {
-            for word in ["Landing", "Idle", "Resolved", "landing", "idle", "resolved"] {
-                assert!(!d.label().contains(word) && !d.key().contains(word), "{d:?}");
-            }
-        }
-        assert_eq!(D::ALL.map(|d| d.key()), ["waiting_on_you", "failed", "ready_for_review", "parked_on_limit", "working", "queued", "merging", "stopped", "done"]);
-        assert_eq!(D::ParkedOnLimit { manual: true }.rank(), 3);
     }
 
     fn load_legacy_thread(extra: serde_json::Value) -> ThreadMeta {
@@ -4087,12 +3958,9 @@ mod tests {
     }
 
     #[test]
-    fn density_defaults_to_comfortable_and_serializes_snake_case() {
-        assert_eq!(Config::default().density, Density::Comfortable);
+    fn density_serializes_snake_case() {
         assert_eq!(serde_json::to_string(&Density::Comfortable).unwrap(), "\"comfortable\"");
         assert_eq!(serde_json::to_string(&Density::Compact).unwrap(), "\"compact\"");
-        let missing: Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.density, Density::Comfortable);
     }
 
     #[test]

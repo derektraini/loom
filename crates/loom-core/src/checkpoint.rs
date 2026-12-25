@@ -125,10 +125,6 @@ impl Serialize for Checkpoint {
 /// Maximum declared write paths kept per turn in `turn_changes.jsonl`.
 pub const MAX_DECLARED_WRITES_PER_TURN: usize = 200;
 
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
-}
-
 /// One row of a thread's `turn_changes.jsonl`: files written or edited by succeeded
 /// `Write` / `Edit` tool calls during a single turn. Kept strictly separate from
 /// `checkpoints.jsonl` whole-worktree hidden-ref snapshots used for revert.
@@ -139,7 +135,7 @@ pub struct TurnChangeRecord {
     pub ts: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_writes: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub omitted: u32,
 }
 
@@ -654,7 +650,7 @@ mod tests {
         git(&repo, &["add", "-A"]).unwrap();
         test_commit(&repo, "ignore");
         let base = crate::git::resolve_oid(&repo, "HEAD").unwrap();
-        crate::git::tests::worktree_add(&repo, "loom/p/t-0001-x", &wt, &base).unwrap();
+        crate::git::ensure_worktree(&repo, "loom/p/t-0001-x", &wt, &base).unwrap();
         (repo, wt)
     }
 

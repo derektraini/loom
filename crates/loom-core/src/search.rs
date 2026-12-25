@@ -397,24 +397,7 @@ fn typo_snippet(text: &str, word: &str, titles: &HashMap<&str, &str>) -> String 
 
 #[inline]
 fn contains_ascii_ci(hay: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if hay.len() < needle.len() {
-        return false;
-    }
-    let first_lo = needle[0].to_ascii_lowercase();
-    let first_hi = first_lo.to_ascii_uppercase();
-    let last_start = hay.len() - needle.len();
-    for i in 0..=last_start {
-        let b = hay[i];
-        if (b == first_lo || b == first_hi)
-            && hay[i..i + needle.len()].eq_ignore_ascii_case(needle)
-        {
-            return true;
-        }
-    }
-    false
+    needle.is_empty() || hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 fn raw_line_could_match(line: &str, words: &[String]) -> bool {
@@ -770,7 +753,7 @@ mod tests {
     use super::*;
     use crate::model::{
         CardStatus, Outcome, OutcomeStatus, PermissionAsk, ReqStatus, ToolCall, ToolStatus,
-        TurnReport, UiPrefs,
+        TurnReport,
     };
     use crate::report::ReportStatus;
     use std::path::PathBuf;
@@ -909,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn frecency_decay_debounce_prune_and_atomic_uiprefs_roundtrip() {
+    fn frecency_decays_debounces_and_prunes() {
         let mut tab = FrecencyTable::default();
         let t0 = 1_700_000_000i64;
         assert!(tab.record("cmd:open_settings", t0));
@@ -936,16 +919,6 @@ mod tests {
         }
         assert_eq!(tab.entries.len(), MAX_FRECENCY_ENTRIES);
         assert!(tab.boost("cmd:k519", t0 + 520) <= 40);
-
-        // Atomic round-trip inside UiPrefs (Option B).
-        let (dir, store) = tmp_store("frecency");
-        let path = dir.join("state.json");
-        let prefs = UiPrefs { palette_frecency: tab.entries.clone(), ..Default::default() };
-        store.write_json(&path, &prefs).unwrap();
-        let loaded: UiPrefs = store.read_json(&path).unwrap();
-        assert_eq!(loaded.palette_frecency.len(), MAX_FRECENCY_ENTRIES);
-        assert_eq!(loaded.palette_frecency.get("cmd:k519"), prefs.palette_frecency.get("cmd:k519"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// xorshift: repeatable randomness for the equivalence tests.

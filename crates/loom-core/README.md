@@ -78,6 +78,9 @@ The hub is one actor (`hub/mod.rs`), split by domain into these files:
 | `hub/schedule.rs`, `hub/power.rs` | Per-project recurring scheduler, IOKit `WillSleep`/`DidWake` power observer, stall-clock shift, single-nudge wake resume, budget/failure circuit breakers, and quiet away-digest routing. |
 | `hub/diagnostics.rs` | Hub handlers for post-failure diagnostics, optional 1-shot AI diagnosis, idempotent 1-click fixes (`setup_cmd`, instructions, memory pitfalls, principle links), and atomic Undo. |
 | `hub/principles.rs` | Hub handlers for `principles.json` linking, local doc editing, digest refresh, static-prefix formatting, and Undo snapshot restore. |
+| `hub/links.rs`, `hub/waits.rs` | Land-order links between threads, and threads that wait for a peer's answer. `readiness.rs` derives the holds. |
+| `hub/remote.rs` | Gated coordinator remote writes (push, merge PR, land, sync base) and the Land preview. |
+| `hub/review_edit.rs` | One-line edits made from Review on a thread's worktree. |
 
 ## Testing
 
@@ -98,7 +101,7 @@ To run only the unit tests, or one integration suite:
 
 | Target | What it covers |
 |---|---|
-| `--lib` unit tests | Every top-level module except `lib.rs`, and the three `coordinator/` files. In `hub/`, only `coord.rs`, `threads.rs`, and `watchdog.rs` have unit tests. |
+| `--lib` unit tests | Every top-level module except `lib.rs`, and the three `coordinator/` files. In `hub/`, 13 of the 25 files have unit tests. |
 | `tests/hub_routing.rs` | Coordinator routing (answer in place, a new or an existing thread, suggestions), dispatch that runs once, and the fallback on failure. |
 | `tests/hub_lifecycle.rs` | Permissions, stop, crash recovery, pause and resume, rate limits, merge, resolve, memory, library, and schedules. |
 | `tests/hub_safety.rs` | Regression tests for slot accounting, fenced worktree setup, the thread-start guard, durable sending, and limit auto-continue. |

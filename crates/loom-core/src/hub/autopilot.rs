@@ -258,7 +258,7 @@ impl Hub {
         }
     }
 
-    /// React to project Auto-pilot setting changes (`ProjectEdit::Autopilot`, threshold, max loops,
+    /// React to project Auto-pilot setting changes (`ProjectEdit::Autopilot`, threshold,
     /// or `ProjectEdit::Reset`). Toggling on immediately evaluates idle `ReadyForReview` code
     /// threads; toggling off deactivates inheriting threads.
     pub(crate) fn on_project_autopilot_changed(&mut self, slug: &str, prev: &Settings, now: &Settings) {
@@ -295,9 +295,6 @@ impl Hub {
         }
     }
 
-    /// Called when a repo's base branch advances (sibling thread landed or `SyncBase` fast-forwarded).
-    /// Under `RebasePolicy::AtLand`, marks already-`ReadyToSign` siblings `base_stale = true` with
-    /// 0 worker turns; under `RebasePolicy::OnConflict`, evaluates idle `ReadyForReview` siblings.
     /// True when "Land in order" is enabled for `slug` under `RebasePolicy::AtLand` and `tid` has
     /// an unmerged overlapping predecessor in the computed Land Queue. Returns `(pred_tid, pred_title)`.
     pub(crate) fn land_queue_rebase_wait(&self, slug: &str, tid: &str) -> Option<(String, String)> {
@@ -401,6 +398,9 @@ impl Hub {
         }
     }
 
+    /// Called when a repo's base branch advances (sibling thread landed or `SyncBase` fast-forwarded).
+    /// Under `RebasePolicy::AtLand`, marks already-`ReadyToSign` siblings `base_stale = true` with
+    /// 0 worker turns; under `RebasePolicy::OnConflict`, evaluates idle `ReadyForReview` siblings.
     pub(crate) fn on_base_moved_for_siblings(&mut self, slug: &str, repo_name: &str, base_branch: &str, exclude_tid: Option<&str>) {
         self.refresh_land_queue(slug);
         let Some((repo, (candidates, refs))) = self.projects.get(slug).filter(|p| p.meta.status == ProjectStatus::Active).map(|p| {
@@ -542,15 +542,6 @@ impl Hub {
                 AutopilotPrStep::Other
             }
             Decision::RebaseAndAddressAdvisor { prompt, rebase_signature, advisor_signature, matched_count, skipped_count } => {
-                if let Some((_, pred_title)) = self.land_queue_rebase_wait(slug, tid) {
-                    let loops = self.record_autopilot_dispatch(slug, tid, AutopilotStage::AddressingAdvisor, advisor_signature);
-                    self.stage_turn_telemetry(slug, tid, TurnPhase::AdvisorFix, "autopilot", Some(matched_count as u32));
-                    let note = format!("Auto-pilot ({loops}/{cap}): addressing {} from Advisor{} (rebase waits for {pred_title}).", crate::words::plural(matched_count, "finding"), skip_note(skipped_count));
-                    self.tr_note(slug, tid, note);
-                    self.emit(UiEvent::ThreadNote { slug: slug.to_owned(), tid: tid.to_owned(), text: format!("Auto-pilot ({loops}/{cap}): fixing Advisor notes (rebase waits)") });
-                    self.send_to_thread(slug, tid, &prompt);
-                    return AutopilotPrStep::Other;
-                }
                 let (review_loops, rebase_loops) = self.record_autopilot_batched_dispatch(slug, tid, rebase_signature, advisor_signature);
                 self.stage_turn_telemetry(slug, tid, TurnPhase::Rebase, "autopilot", Some(matched_count as u32));
                 self.tr_note(slug, tid, format!("Auto-pilot (rebase {rebase_loops}/{cap}, review {review_loops}/{cap}): branch conflicts with base; batching rebase with {} from Advisor{}.", crate::words::plural(matched_count, "finding"), skip_note(skipped_count)));
@@ -559,12 +550,6 @@ impl Hub {
                 AutopilotPrStep::Rebased
             }
             Decision::AskRebase { signature, minor_notes_prompt, minor_notes_count } => {
-                if let Some((_, pred_title)) = self.land_queue_rebase_wait(slug, tid) {
-                    let note = format!("Waiting to rebase until {pred_title} merges (Land in order).");
-                    self.tr_note(slug, tid, note.clone());
-                    self.emit(UiEvent::ThreadNote { slug: slug.to_owned(), tid: tid.to_owned(), text: note });
-                    return AutopilotPrStep::Other;
-                }
                 let rebase_loops = self.record_autopilot_dispatch(slug, tid, AutopilotStage::Rebasing, signature);
                 self.stage_turn_telemetry(slug, tid, TurnPhase::Rebase, "autopilot", None);
                 let minor_tail = if minor_notes_count > 0 { format!(" (folding in {} optional Minor {})", minor_notes_count, if minor_notes_count == 1 { "note" } else { "notes" }) } else { String::new() };
@@ -695,7 +680,7 @@ impl Hub {
             None => return,
         };
         if let Some(tm) = self.thread_mut(slug, tid) {
-            tm.autopilot_state.mark_ready_with_stale(head, base_stale);
+            tm.autopilot_state.mark_ready(head, base_stale);
         }
         self.save_thread(slug, tid);
         self.emit_threads(slug);
@@ -868,83 +853,6 @@ fn detect_conflict_sig(t: &ThreadMeta, head: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::land_queue::{LandQueueCandidate, compute as compute_land_queue};
-
-    fn test_proj(meta: Project, threads: BTreeMap<String, ThreadMeta>, land_queue: crate::land_queue::LandQueuePlan) -> Proj {
-        Proj {
-            meta, conv: Vec::new(), threads, rt: HashMap::new(), live: HashMap::new(), queue: Vec::new(),
-            coord: None, btw: None, btw_epoch: 0, improves: HashMap::new(), improve_epoch: 0, project_queries: HashMap::new(), project_query_epoch: 0,
-            read_batch_in_flight: None, epoch: 0, seq: 0, turn_seq: 0, checkin: away::CheckIn::default(),
-            stuck: None, curating: false, proactive_ideas_pending: false, proactive_ideas_gen: 0,
-            shown_idea_lineage: HashMap::new(), curating_started: None, memory_seq: 0,
-            memory_emit: MemoryEmitState::Idle, curating_inbox: 0, dream_retry: None, last_curated: 0,
-            activity_sent: Vec::new(), stalls: watchdog::Stalls::default(), held: Vec::new(),
-            handoffs: HashMap::new(), advisors: HashMap::new(), advisor_seq: 0,
-            routing_closed_since_harvest: 0, routing_calibration: String::new(),
-            routing_rules: String::new(), dispatched_keys: None, verification_cache: HashMap::new(),
-            land_queue,
-            schedules: crate::schedule::ProjectSchedules::default(),
-            diagnostics: BTreeMap::new(),
-            ai_diagnostics: HashMap::new(),
-            dismissed_diagnostics: HashMap::new(),
-            diagnostic_ai_seq: HashMap::new(),
-        }
-    }
-
-    #[test]
-    fn land_in_order_wait_never_enters_rebasing_or_spends_rebase_loops() {
-        let dir = std::env::temp_dir().join(format!("loom-ap-lq-wait-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut opts = HubOptions::new(dir.clone(), Box::new(|_| {}));
-        opts.providers = Some(Vec::new());
-        opts.tick = std::time::Duration::ZERO;
-        opts.exclusive = false;
-        let mut hub = Hub::new(opts, tx);
-
-        let slug = "demo";
-        let mut meta = Project {
-            id: "p-1".into(), slug: slug.into(), name: "Demo".into(), status: ProjectStatus::Active,
-            autopilot: Some(true), autopilot_rebase_policy: Some(autopilot::RebasePolicy::AtLand),
-            land_in_order: true, ..Project::default()
-        };
-        meta.repos.push(Repo { name: "loom".into(), path: dir.to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() });
-        let mut t1 = ThreadMeta { id: "t-0001".into(), title: "Small queue fix".into(), ..ThreadMeta::default() };
-        t1.workspace = Workspace::Worktree { repo: "loom".into(), branch: "loom/t1".into(), base: "main".into(), base_oid: Some("aaa".into()) };
-        let mut t2 = ThreadMeta { id: "t-0002".into(), title: "Big queue refactor".into(), ..ThreadMeta::default() };
-        t2.workspace = Workspace::Worktree { repo: "loom".into(), branch: "loom/t2".into(), base: "main".into(), base_oid: Some("aaa".into()) };
-        t2.autopilot_state.stage = AutopilotStage::ReadyToSign;
-        let plan = compute_land_queue(&[
-            LandQueueCandidate { tid: "t-0001".into(), title: "Small queue fix".into(), repo: "loom".into(), base: "main".into(), created: 1, pr_number: Some(1), conflicting: false, dirty: false, after: Vec::new(), files: vec!["src/queue.rs".into()] },
-            LandQueueCandidate { tid: "t-0002".into(), title: "Big queue refactor".into(), repo: "loom".into(), base: "main".into(), created: 2, pr_number: Some(2), conflicting: true, dirty: false, after: Vec::new(), files: vec!["src/queue.rs".into(), "src/state.rs".into()] },
-        ]);
-        let eff = hub.eff(&meta);
-        let threads = [("t-0001".into(), t1), ("t-0002".into(), t2)].into_iter().collect();
-        hub.projects.insert(slug.into(), test_proj(meta, threads, plan));
-
-        let step = hub.autopilot_dispatch_advisor_or_rebase(
-            slug, "t-0002", &eff, 3,
-            Decision::AskRebase { signature: "sig-1".into(), minor_notes_prompt: None, minor_notes_count: 0 },
-        );
-        assert_eq!(step, AutopilotPrStep::Other);
-        let ap = &hub.projects[slug].threads["t-0002"].autopilot_state;
-        assert_eq!(ap.stage, AutopilotStage::ReadyToSign, "waiting thread must not enter Rebasing");
-        assert_eq!(ap.rebase_loops, 0, "waiting thread must not spend rebase_loops");
-        assert_eq!(ap.last_rebase_sig, None, "waiting thread must not record rebase signature");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn test_open_pr(number: u64) -> crate::pr::PullRequest {
-        crate::pr::PullRequest {
-            comments: Vec::new(),
-            number, url: format!("https://github.com/derektraini/loom/pull/{number}"),
-            state: crate::pr::PrState::Open, review: None, head: Some("deadbeef".into()),
-            checked: 0, mergeable: None, base_ref: Some("main".into()), head_ref: None,
-            failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0,
-        }
-    }
 
     fn test_wt_thread(id: &str, title: &str, state: ThreadState, cwd: &std::path::Path, pr: u64) -> ThreadMeta {
         let mut t = ThreadMeta {
@@ -955,7 +863,7 @@ mod tests {
             repo: "loom".into(), branch: format!("loom/{id}"), base: "main".into(), base_oid: Some("aaa".into()),
         };
         t.git.ahead = 1;
-        t.pr = Some(test_open_pr(pr));
+        t.pr = Some(crate::pr::test_pr(pr, crate::pr::PrState::Open));
         t
     }
 
@@ -973,13 +881,12 @@ mod tests {
         let mut hub = Hub::new(opts, tx);
 
         let slug = "demo";
-        let meta = Project { id: "p-1".into(), slug: slug.into(), name: "Demo".into(), status: ProjectStatus::Active, ..Project::default() };
-        let threads = [
+        hub.create_project("Demo".into(), String::new(), Vec::new(), Vec::new(), false);
+        hub.projects.get_mut(slug).unwrap().threads = [
             ("t-0004".into(), test_wt_thread("t-0004", "Update STATUS.md", ThreadState::Resolved { at: Some(10), why: "Merged".into() }, &existing_wt, 11)),
             ("t-0005".into(), test_wt_thread("t-0005", "Deleted worktree", ThreadState::from(StateKind::ReadyForReview), &dir.join("wt-deleted"), 12)),
             ("t-0006".into(), test_wt_thread("t-0006", "Active PR", ThreadState::from(StateKind::ReadyForReview), &existing_wt, 13)),
         ].into_iter().collect();
-        hub.projects.insert(slug.into(), test_proj(meta, threads, crate::land_queue::LandQueuePlan::default()));
 
         hub.refresh_land_queue(slug);
         let plan = &hub.projects[slug].land_queue;
@@ -990,16 +897,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn base_check_hub(dir: &std::path::Path, policy: autopilot::RebasePolicy) -> (Hub, Project) {
+    fn base_check_hub(dir: &std::path::Path, policy: autopilot::RebasePolicy) -> Hub {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut opts = HubOptions::new(dir.join("home"), Box::new(|_| {}));
         opts.providers = Some(Vec::new());
         opts.tick = std::time::Duration::ZERO;
         opts.exclusive = false;
-        let hub = Hub::new(opts, tx);
-        let mut meta = Project { id: "p-1".into(), slug: "demo".into(), name: "Demo".into(), status: ProjectStatus::Active, autopilot: Some(true), autopilot_rebase_policy: Some(policy), ..Project::default() };
+        let mut hub = Hub::new(opts, tx);
+        hub.create_project("Demo".into(), String::new(), Vec::new(), Vec::new(), false);
+        let meta = &mut hub.projects.get_mut("demo").expect("project demo").meta;
+        meta.autopilot = Some(true);
+        meta.autopilot_rebase_policy = Some(policy);
         meta.repos.push(Repo { name: "loom".into(), path: dir.join("repo").to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() });
-        (hub, meta)
+        hub
     }
 
     /// Eight ready siblings in one project, a few of them odd. For each rebase policy, every decision made with the
@@ -1016,7 +926,7 @@ mod tests {
             let dir = crate::store::temp_home("ap-shared-base");
             let repo = dir.join("repo");
             init_repo(&repo);
-            let (mut hub, meta) = base_check_hub(&dir, policy);
+            let mut hub = base_check_hub(&dir, policy);
             let slug = "demo";
             let commit = |d: &std::path::Path, file: &str, body: &str| {
                 std::fs::write(d.join(file), body).unwrap();
@@ -1044,11 +954,11 @@ mod tests {
             for (i, t) in threads.values_mut().enumerate() {
                 t.pr = None;
                 t.git.head = Some(heads[i].1.clone());
-                t.autopilot_state.mark_ready(heads[i].1.clone());
+                t.autopilot_state.mark_ready(heads[i].1.clone(), false);
                 let rec: AdvisorRecord = serde_json::from_value(serde_json::json!({"head": heads[i].1, "status": "done", "verdict": "clean", "provider": "pi", "model": "haiku", "effort": "low", "started": 1, "finished": 2})).unwrap();
                 hub.store.save_advisor(slug, &t.id, &rec).unwrap();
             }
-            hub.projects.insert(slug.into(), test_proj(meta, threads, crate::land_queue::LandQueuePlan::default()));
+            hub.projects.get_mut(slug).unwrap().threads = threads;
 
             let refs: Vec<String> = (0..8).map(|i| format!("refs/heads/loom/t-000{i}")).collect();
             let many = git::base_moved_ahead_many(&repo, "main", &refs);

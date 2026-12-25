@@ -178,16 +178,6 @@ impl Memory {
         write_atomic(&self.dir.join(INDEX), out.as_bytes())
     }
 
-    /// Build a worker-brief memory index bounded to `max_bytes` UTF-8 bytes with reserved bucket
-    /// quotas:
-    /// 1. Pinned cache-stable prefix: unscoped `preferences.md`, `requirements.md`, `tier=core`,
-    ///    and unscoped subsystem hubs (file order).
-    /// 2. Matching path-scoped entries (hubs and topic sections; core/prefs/reqs/hubs first, then
-    ///    newest-first).
-    /// 3. Recency-ordered (newest-first) global `pitfalls.md`, `decisions.md`, and other files.
-    ///
-    /// Entries with `tier=archive` are excluded without consuming budget, and path-scoped entries
-    /// that do not match `target_paths` are omitted.
     fn collect_brief_buckets(&self, target_paths: &[String]) -> ([Vec<String>; 3], [Vec<String>; 4], usize) {
         let (mut prefs, mut reqs, mut core) = (Vec::new(), Vec::new(), Vec::new());
         let (mut matched_pinned, mut matched_recent) = (Vec::new(), Vec::new());
@@ -250,6 +240,16 @@ impl Memory {
         ([prefs, reqs, core], [matched_pinned, pitfalls, decisions, other], omitted_scoped)
     }
 
+    /// Build a worker-brief memory index bounded to `max_bytes` UTF-8 bytes with reserved bucket
+    /// quotas:
+    /// 1. Pinned cache-stable prefix: unscoped `preferences.md`, `requirements.md`, `tier=core`,
+    ///    and unscoped subsystem hubs (file order).
+    /// 2. Matching path-scoped entries (hubs and topic sections; core/prefs/reqs/hubs first, then
+    ///    newest-first).
+    /// 3. Recency-ordered (newest-first) global `pitfalls.md`, `decisions.md`, and other files.
+    ///
+    /// Entries with `tier=archive` are excluded without consuming budget, and path-scoped entries
+    /// that do not match `target_paths` are omitted.
     pub fn brief_index(&self, target_paths: &[String], max_bytes: usize) -> String {
         if max_bytes == 0 {
             return String::new();
@@ -277,16 +277,9 @@ impl Memory {
             }
         }
         let header_bytes = header.len();
-        let all_lines_bytes: usize = pinned.iter().chain(&rest).flat_map(|b| b.iter()).map(|l| l.len() + 1).sum();
         const FOOTER_RESERVE: usize = 140;
-        let needs_footer_reserve = omitted_scoped > 0 || header_bytes + all_lines_bytes > max_bytes;
-        let reserve = if needs_footer_reserve { FOOTER_RESERVE.min(max_bytes / 2) } else { 0 };
-        let usable = max_bytes.saturating_sub(header_bytes + reserve);
-        let (pinned_taken, rest_taken) = if all_lines_bytes <= usable {
-            (pinned.iter().map(Vec::len).collect(), rest.iter().map(Vec::len).collect())
-        } else {
-            allocate_pinned_then_rest(&pinned, &PINNED_WEIGHTS, PINNED_PCT, &rest, &REST_WEIGHTS, usable, String::len)
-        };
+        let usable = max_bytes.saturating_sub(header_bytes + FOOTER_RESERVE.min(max_bytes / 2));
+        let (pinned_taken, rest_taken) = allocate_pinned_then_rest(&pinned, &PINNED_WEIGHTS, PINNED_PCT, &rest, &REST_WEIGHTS, usable, String::len);
         let mut out = String::from(header);
         let (mut used, mut included) = (header_bytes, 0usize);
         for (bucket, &count) in pinned.iter().zip(&pinned_taken).chain(rest.iter().zip(&rest_taken)) {
@@ -437,7 +430,7 @@ impl Memory {
     /// Compute a `<memory_update>` block for a running thread and the updated `memory_index.md`
     /// snapshot to persist.
     ///
-    /// Unlike raw [`update_block`], `removed:` is matched by `(file, normalized title)` against the
+    /// `removed:` is matched by `(file, normalized title)` against the
     /// full project memory rather than by rendered line text:
     /// - Genuinely deleted entries emit `removed:`.
     /// - Edited entries that remain in `current` emit `removed: <old>` + `added: <new>`.

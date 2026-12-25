@@ -27,12 +27,11 @@ impl Skill {
 }
 
 /// A folder of skills (one subfolder per skill, or a single skill folder with `SKILL.md`) and
-/// the provider that reads it. `plugin` is the name prefix for a plugin's skills.
+/// the provider that reads it.
 #[derive(Clone, Debug)]
 pub(crate) struct Root {
     pub(crate) dir: PathBuf,
     provider: &'static str,
-    plugin: Option<String>,
     exclude: Vec<String>,
 }
 
@@ -67,7 +66,7 @@ fn roots(d: &Dirs) -> Vec<Root> { roots_at(&d.home.join(".agents/skills"), &d.pi
 
 fn roots_with_repos(d: &Dirs, repos: &[PathBuf]) -> Vec<Root> {
     let mut out: Vec<Root> = repos.iter().flat_map(|r| {
-        std::iter::once(Root { dir: r.join(".claude/skills"), provider: "pi", plugin: None, exclude: Vec::new() })
+        std::iter::once(Root { dir: r.join(".claude/skills"), provider: "pi", exclude: Vec::new() })
             .chain(roots_at(&r.join(".agents/skills"), &r.join(".pi"), &d.home))
     }).collect();
     out.extend(roots(d));
@@ -79,8 +78,8 @@ fn roots_with_repos(d: &Dirs, repos: &[PathBuf]) -> Vec<Root> {
 /// folder `~/` expands to. A repository's scope is `roots_at(repo/.agents/skills, repo/.pi, home)`.
 pub(crate) fn roots_at(agents: &Path, pi: &Path, home: &Path) -> Vec<Root> {
     let mut out = vec![
-        Root { dir: agents.to_owned(), provider: "pi", plugin: None, exclude: Vec::new() },
-        Root { dir: pi.join("skills"), provider: "pi", plugin: None, exclude: Vec::new() },
+        Root { dir: agents.to_owned(), provider: "pi", exclude: Vec::new() },
+        Root { dir: pi.join("skills"), provider: "pi", exclude: Vec::new() },
     ];
     out.extend(pi_package_roots(pi, home));
     out
@@ -249,7 +248,7 @@ fn pi_package_roots(pi: &Path, home: &Path) -> Vec<Root> {
         }
         for pat in patterns {
             for dir in expand_pattern(&pkg_dir, &pat) {
-                out.push(Root { dir, provider: "pi", plugin: None, exclude: exclude.clone() });
+                out.push(Root { dir, provider: "pi", exclude: exclude.clone() });
             }
         }
     }
@@ -371,64 +370,39 @@ pub fn valid_name(n: &str) -> bool {
     !n.is_empty() && !n.contains('/') && n.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
 }
 
-/// Read every skill under `home` (the default layout below it). One name is one entry; a skill
-/// folder linked into several roots (same real path) is one entry too, under its short name,
-/// since workers resolve a unique plugin skill by its short name.
+/// Read every skill under `home` (the default layout below it). One name is one entry.
 pub fn scan(home: &Path) -> Vec<Skill> {
     scan_roots(&roots(&Dirs::under(home)))
 }
 
 /// A skill's name (what follows the slash) and description, or `None` when its file cannot be
 /// read or no usable name exists.
-fn read_skill(root: &Root, folder: String, file: &Path) -> Option<(String, Option<String>)> {
+fn read_skill(folder: String, file: &Path) -> Option<(String, Option<String>)> {
     let text = std::fs::read_to_string(file).ok()?;
     let (name, description) = frontmatter(&text);
     // A frontmatter name that could not be typed after a slash falls back to the folder.
-    let short = name.filter(|n| valid_name(n)).or_else(|| valid_name(&folder).then_some(folder))?;
-    let name = match &root.plugin {
-        Some(p) => format!("{p}:{short}"),
-        None => short,
-    };
-    valid_name(&name).then_some((name, description))
+    let name = name.filter(|n| valid_name(n)).or_else(|| valid_name(&folder).then_some(folder))?;
+    Some((name, description))
 }
 
 fn scan_roots(roots: &[Root]) -> Vec<Skill> {
-    let mut by_name: BTreeMap<String, (Skill, Vec<PathBuf>)> = BTreeMap::new();
+    let mut by_name: BTreeMap<String, Skill> = BTreeMap::new();
     for root in roots {
         for (folder, file) in skill_files(root) {
-            let Some((name, description)) = read_skill(root, folder, &file) else { continue };
-            let real = std::fs::canonicalize(&file).unwrap_or(file);
-            let e = by_name.entry(name.clone()).or_insert_with(|| (Skill { name, description: String::new(), providers: Vec::new() }, Vec::new()));
-            if e.0.description.is_empty() {
-                e.0.description = description.unwrap_or_default();
+            let Some((name, description)) = read_skill(folder, &file) else { continue };
+            let e = by_name.entry(name.clone()).or_insert_with(|| Skill { name, description: String::new(), providers: Vec::new() });
+            if e.description.is_empty() {
+                e.description = description.unwrap_or_default();
             }
-            if !e.0.providers.contains(&root.provider) {
-                e.0.providers.push(root.provider);
-            }
-            e.1.push(real);
-        }
-    }
-    // A plugin skill also linked in as a plain skill of the same short name: fold the plugin
-    // entry into the plain one.
-    let plugin_names: Vec<String> = by_name.keys().filter(|n| n.contains(':')).cloned().collect();
-    for pn in plugin_names {
-        let short = pn.split_once(':').map(|(_, s)| s.to_owned()).unwrap_or_default();
-        let same = by_name.get(&short).zip(by_name.get(&pn)).is_some_and(|(a, b)| a.1.iter().any(|p| b.1.contains(p)));
-        if same && let Some((plug, _)) = by_name.remove(&pn) && let Some((plain, _)) = by_name.get_mut(&short) {
-            for p in plug.providers {
-                if !plain.providers.contains(&p) {
-                    plain.providers.push(p);
-                }
-            }
-            if plain.description.is_empty() {
-                plain.description = plug.description;
+            if !e.providers.contains(&root.provider) {
+                e.providers.push(root.provider);
             }
         }
     }
-    let mut out: Vec<Skill> = by_name.into_values().map(|(mut s, _)| {
+    let mut out: Vec<Skill> = by_name.into_values().collect();
+    for s in &mut out {
         s.providers.sort();
-        s
-    }).collect();
+    }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
@@ -448,12 +422,6 @@ fn signature_of(d: &Dirs, roots: &[Root]) -> u64 {
         }
     }
     h.finish()
-}
-
-/// `signature_of` for the default layout below `home`.
-pub fn signature(home: &Path) -> u64 {
-    let d = Dirs::under(home);
-    signature_of(&d, &roots(&d))
 }
 
 /// The skill list, kept until the folders change.
@@ -479,10 +447,7 @@ impl Catalog {
         self.sig = Some(sig);
         true
     }
-    fn refresh_dirs(&mut self, d: &Dirs) -> bool { self.refresh_dirs_with_repos(d, &[]) }
-    pub fn refresh_in(&mut self, home: &Path) -> bool { self.refresh_dirs(&Dirs::under(home)) }
-    pub fn refresh_in_with_repos(&mut self, home: &Path, repos: &[PathBuf]) -> bool { self.refresh_dirs_with_repos(&Dirs::under(home), repos) }
-    pub fn refresh(&mut self) -> bool { self.refresh_dirs(&Dirs::from_env()) }
+    pub fn refresh(&mut self) -> bool { self.refresh_dirs_with_repos(&Dirs::from_env(), &[]) }
     pub fn refresh_for_repos(&mut self, repos: &[PathBuf]) -> bool { self.refresh_dirs_with_repos(&Dirs::from_env(), repos) }
     pub fn get(&self, name: &str) -> Option<&Skill> {
         self.skills.iter().find(|s| s.name == name).or_else(|| {
@@ -495,8 +460,6 @@ impl Catalog {
 }
 
 /// The process-wide catalog the coordinator prompt reads (refreshed on each use).
-pub fn lookup(name: &str) -> Option<Skill> { lookup_in(name, &[]) }
-
 pub fn lookup_in(name: &str, repos: &[PathBuf]) -> Option<Skill> {
     static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
     let mut c = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
@@ -683,10 +646,10 @@ mod tests {
 
         // The catalog re-reads only when the folders change.
         let mut c = Catalog::default();
-        assert!(c.refresh_in(&h));
-        assert!(!c.refresh_in(&h), "unchanged folders are not re-read");
+        assert!(c.refresh_dirs_with_repos(&Dirs::under(&h), &[]));
+        assert!(!c.refresh_dirs_with_repos(&Dirs::under(&h), &[]), "unchanged folders are not re-read");
         write(&h.join(".agents/skills"), "new-one", "---\nname: new-one\ndescription: New.\n---");
-        assert!(c.refresh_in(&h), "a new skill changes the signature");
+        assert!(c.refresh_dirs_with_repos(&Dirs::under(&h), &[]), "a new skill changes the signature");
         assert!(c.get("new-one").is_some());
         let _ = std::fs::remove_dir_all(&h);
     }
@@ -736,12 +699,12 @@ mod tests {
         write(&d.pi.join("skills"), "p", "---\nname: p\n---");
         write(&d.home.join(".pi/agent/skills"), "ignored", "---\nname: ignored\n---");
         let mut c = Catalog::default();
-        assert!(c.refresh_dirs(&d));
-        assert!(!c.refresh_dirs(&d));
+        assert!(c.refresh_dirs_with_repos(&d, &[]));
+        assert!(!c.refresh_dirs_with_repos(&d, &[]));
         let names: Vec<&str> = c.skills.iter().filter(|s| s.loads_on("pi")).map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["c", "p"], "{names:?}");
         let mut pinned = Catalog::pinned(vec![Skill { name: "only".into(), description: String::new(), providers: vec!["pi"] }]);
-        assert!(!pinned.refresh_dirs(&d) && pinned.skills.len() == 1, "a pinned list is never re-read");
+        assert!(!pinned.refresh_dirs_with_repos(&d, &[]) && pinned.skills.len() == 1, "a pinned list is never re-read");
         let _ = std::fs::remove_dir_all(&h);
     }
 
@@ -906,8 +869,8 @@ mod tests {
         );
 
         let mut c = Catalog::default();
-        assert!(c.refresh_in_with_repos(&home, std::slice::from_ref(&repo)));
-        assert!(!c.refresh_in_with_repos(&home, std::slice::from_ref(&repo)), "unchanged repo does not re-read");
+        assert!(c.refresh_dirs_with_repos(&Dirs::under(&home), std::slice::from_ref(&repo)));
+        assert!(!c.refresh_dirs_with_repos(&Dirs::under(&home), std::slice::from_ref(&repo)), "unchanged repo does not re-read");
         let names: Vec<&str> = c.skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["release", "repo-agent", "rex"], "{names:?}");
         assert!(c.get("release").is_some_and(|s| s.loads_on("pi")));
@@ -915,7 +878,7 @@ mod tests {
         assert_eq!(ranked.first().map(|&i| c.skills[i].name.as_str()), Some("release"));
 
         // Switching to no repos drops repo-local skills and re-reads.
-        assert!(c.refresh_in_with_repos(&home, &[]));
+        assert!(c.refresh_dirs_with_repos(&Dirs::under(&home), &[]));
         assert!(c.get("release").is_none());
         let _ = std::fs::remove_dir_all(&h);
     }

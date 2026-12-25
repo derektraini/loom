@@ -12,15 +12,12 @@ pub struct Question {
     pub multi: bool,
 }
 
-/// One answer: a short label and what picking it means. Also the shape of a loom-report's
-/// decision-card options, where a worker may call the description "consequence".
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// One answer: a short label and what picking it means.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct QOption {
-    #[serde(default)]
     pub label: String,
-    #[serde(default, alias = "consequence")]
     pub description: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub destructive: bool,
 }
 

@@ -1193,23 +1193,6 @@ pub fn parse_stage_progress_line(line: &str) -> Option<(String, u8, String)> {
     Some((phase, pct.min(100), detail))
 }
 
-/// Format byte sizes compactly for backup metadata (e.g. `41.8 MiB`).
-pub fn format_bytes_short(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.2} GiB", b / GIB)
-    } else if b >= MIB {
-        format!("{:.1} MiB", b / MIB)
-    } else if b >= KIB {
-        format!("{:.1} KiB", b / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 fn push_job_line(job: &Mutex<TotJob>, line: String) {
     let mut g = job.lock().unwrap_or_else(|e| e.into_inner());
     g.lines.push(line);

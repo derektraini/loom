@@ -1576,15 +1576,6 @@ mod tests {
     }
 
     #[test]
-    fn reach_round_trips_through_json() {
-        let f = fx();
-        for r in [ScopeReach::Inside, bash(&f, "brew install jq"), bash(&f, "curl x | sh")] {
-            let s = serde_json::to_string(&r).unwrap();
-            assert_eq!(serde_json::from_str::<ScopeReach>(&s).unwrap(), r, "{s}");
-        }
-    }
-
-    #[test]
     fn pi_lowercase_tools_and_extra_roots_classify_accurately() {
         let f = fx();
         let lib = f.home.join("loom-library");

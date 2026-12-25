@@ -758,7 +758,7 @@ fn memory_review_card(k: &Kit, v: &crate::state::ProjectView, needs_review: &[&l
     let mut rows = col().w_full().gap(6.0);
     for (idx, f) in needs_review.iter().enumerate() {
         let sec = by_file.get(f.file.as_str()).and_then(|secs| secs.iter().find(|sec| loom_core::memory::norm_title(&sec.title) == loom_core::memory::norm_title(&f.title)));
-        let source_link = sec.and_then(|sec| sec.source_thread()).map(|tid| {
+        let source_link = sec.and_then(|sec| sec.source.as_deref()).map(|tid| {
             let tid_owned = tid.to_owned();
             let turn_suffix = sec.and_then(|s| s.source_turn).map(|n| format!(" · turn {n}")).unwrap_or_default();
             if let Some(th) = v.threads.iter().find(|t| t.id == tid) {
@@ -1419,7 +1419,7 @@ fn usage_summary(s: &UiState, k: &Kit) -> El {
     let ink_for = |cov| if cov == usage::Coverage::Priced { k.c.text_base } else { k.c.text_muted };
     let total_cost = format_cost(all.cost_usd, all.coverage(), all.unpriced_turns, 2, "");
     let detail = if all.turns == 0 { "No usage recorded yet.".to_owned() } else if cpl.landed_threads > 0 {
-        format!("{} · {} tokens · {} ({} landed)", loom_core::words::plural(all.turns as usize, "turn"), theme::tokens(all.tokens()), format_cost(cpl.cost_usd_per_landed, cpl.coverage(), cpl.total.unpriced_turns, 2, "/landed"), loom_core::words::number(cpl.landed_threads as usize))
+        format!("{} · {} tokens · {} ({} landed)", loom_core::words::plural(all.turns as usize, "turn"), theme::tokens(all.tokens()), format_cost(cpl.cost_usd_per_landed, cpl.total.coverage(), cpl.total.unpriced_turns, 2, "/landed"), loom_core::words::number(cpl.landed_threads as usize))
     } else { format!("{} · {} tokens", loom_core::words::plural(all.turns as usize, "turn"), theme::tokens(all.tokens())) };
     let mut card_body = col().w_full().child(row().key("settings-usage-cost-per-landed").w_full().px(theme::CARD_PAD).py(10.0).gap(12.0).center_y()
         .child(col().grow(1.0).shrink().gap(2.0).child(text("Usage").font(k.ty.ui_medium).color(k.c.text_base)).child(text(detail).font(k.ty.caption()).color(k.c.text_muted).wrap()))
@@ -1428,9 +1428,9 @@ fn usage_summary(s: &UiState, k: &Kit) -> El {
         let rows = cpl.by_effort.iter().fold(col().key("settings-usage-by-effort").w_full().py(4.0).role("list").label("Usage by effort"), |list, e| {
             let landed_str = if e.landed_threads > 0 { format!("{} landed", loom_core::words::number(e.landed_threads as usize)) } else { "–".to_owned() };
             let turns_str = loom_core::words::plural(e.total.turns as usize, "turn");
-            let per_landed_str = if e.landed_threads > 0 { format_cost(e.cost_usd_per_landed, e.coverage(), e.total.unpriced_turns, 2, "/landed") } else { String::new() };
-            let value = format_cost(e.total.cost_usd, e.coverage(), e.total.unpriced_turns, 2, "");
-            let ink = if e.landed_threads > 0 { ink_for(e.coverage()) } else { k.c.text_muted };
+            let per_landed_str = if e.landed_threads > 0 { format_cost(e.cost_usd_per_landed, e.total.coverage(), e.total.unpriced_turns, 2, "/landed") } else { String::new() };
+            let value = format_cost(e.total.cost_usd, e.total.coverage(), e.total.unpriced_turns, 2, "");
+            let ink = if e.landed_threads > 0 { ink_for(e.total.coverage()) } else { k.c.text_muted };
             let tab_cap = k.ty.caption().features(theme::ALLO_TABULAR_FEATURES);
             list.child(row().key(format!("settings-usage-effort:{}", e.effort)).w_full().px(theme::CARD_PAD).py(5.0).gap(10.0).center_y().role("listitem")
                 .child(text(super::model_deck::effort_spoken(&e.effort)).font(k.ty.ui_medium).color(k.c.text_base).w(76.0).nowrap())

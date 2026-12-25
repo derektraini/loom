@@ -336,7 +336,7 @@ impl Hub {
         if !self.has_thread(slug, tid) {
             return Vec::new();
         }
-        let norm = |t: &str| -> String { t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
+        use crate::advisor::finding_norm_key;
         let mut all = self.store.checks(slug, tid);
         let now = self.now();
         let mut added = Vec::new();
@@ -345,8 +345,8 @@ impl Hub {
                 break;
             }
             let Some(text) = checks::clean_text(raw) else { continue };
-            let key = norm(&text);
-            if all.iter().any(|c| norm(&c.text) == key) {
+            let key = finding_norm_key(&text);
+            if all.iter().any(|c| finding_norm_key(&c.text) == key) {
                 continue;
             }
             let id = checks::next_id(&all);
