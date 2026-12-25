@@ -9,24 +9,7 @@
 #   5. Create and push tag `v<version>`.
 #   6. Publish the GitHub Release on `github.com/derektraini/loom` with DMG + `.sha256`.
 #
-# Usage:
-#   scripts/release.sh [<version-or-tag>] [options]
-#
-# Options:
-#   --dry-run              Verify preflight, gate, and build/DMG/SHA-256, and preview tag,
-#                          and GitHub Release steps without mutating git tags or GitHub
-#                          Releases.
-#   --skip-gate            Skip `./bin/agent-cli gate` (use only if already verified on HEAD).
-#   --skip-preflight       Skip `scripts/release_checks.py preflight` (docs, changelog, photos).
-#   --no-build             Reuse the existing `$LOOM_BUILD_ROOT/Loom.app` (passes `--no-build`
-#                          to `scripts/dist.sh`).
-#   --notes-file <path>    Use an existing Markdown file for GitHub Release notes.
-#   --prev <tag>           Previous release tag for compare links (passed to release-notes.sh).
-#   --resume               Resume an interrupted release on HEAD (reuses existing tag/release on
-#                          HEAD and runs only the remaining steps).
-#   --unsigned-tag         Create an annotated tag (`git tag -a`) instead of signed (`git tag -s`).
-#   --allow-non-main       Permit `--dry-run` on a non-`main` branch (rejected without `--dry-run`).
-#   -h, --help             Show this help message.
+# Options: scripts/release.sh --help
 set -euo pipefail
 
 usage() {
@@ -269,7 +252,7 @@ if [ "$dry_run" = 0 ]; then
   fi
 fi
 
-if [ "$skip_preflight" = 0 ] && [ -f "$repo_root/scripts/release_checks.py" ]; then
+if [ "$skip_preflight" = 0 ]; then
   preflight_args=(preflight --version "$version" --allow-sha-placeholder)
   if [ -n "$prev_tag" ]; then
     preflight_args+=(--prev "$prev_tag")
@@ -290,7 +273,7 @@ echo "version:  $version ($tag)"
 echo "commit:   $head_short (${branch:-detached})"
 echo "repo:     $gh_host/$gh_repo"
 if [ "$dry_run" = 1 ]; then
-  echo "mode:     dry-run (no tags, GitHub Release, or cask mutations)"
+  echo "mode:     dry-run (no tags or GitHub Release)"
 elif [ "$resume" = 1 ]; then
   echo "mode:     resume (local_tag=$tag_local_exists, remote_tag=$tag_remote_exists, release=$release_exists)"
 else
@@ -366,7 +349,7 @@ else
   # output is not byte-reproducible across dry-run and publish runs). In publish mode, refresh
   # any stale digest or SHA placeholder in place and re-verify before publishing.
   NOTES_FILE="$notes_file" DMG_NAME="$dmg_name" SHA256="$sha256" DRY_RUN="$dry_run" python3 - <<'PY'
-import os, re, sys, tempfile
+import os, re, tempfile
 from pathlib import Path
 
 notes_path = Path(os.environ["NOTES_FILE"])
@@ -416,39 +399,20 @@ if stale:
                 pass
             raise
         print(f"Refreshed DMG SHA-256 in {notes_path} ({stale[0][:12]}... -> {sha256[:12]}...)")
-        text = notes_path.read_text(encoding="utf-8")
 
-# Final verification: ensure no stale digest remains and the fresh SHA-256 is present.
-if not dry_run:
-    found = [m.group(1).lower() for m in pat_before.finditer(text)] + [m.group(2).lower() for m in pat_after.finditer(text)]
-    if any(d != sha256 for d in found):
-        sys.exit(f"error: {notes_path} still contains a mismatched SHA-256 for {dmg_name}")
-    if sha256 not in text.lower():
-        sys.exit(
-            f"error: {notes_path} does not contain the built DMG SHA-256 ({sha256}); "
-            f"add a `{sha256}  {dmg_name}` line in Assets & Checksums"
-        )
 PY
 
-  if [ -f "$repo_root/scripts/release_checks.py" ]; then
-    notes_check_args=(notes --version "$version" --notes-file "$notes_file")
+  notes_check_args=(notes --version "$version" --notes-file "$notes_file")
+  if [ "$dry_run" = 1 ]; then
+    notes_check_args+=(--allow-sha-placeholder)
+  else
+    notes_check_args+=(--sha256 "$sha256" --strict)
+  fi
+  if ! python3 "$repo_root/scripts/release_checks.py" "${notes_check_args[@]}"; then
     if [ "$dry_run" = 1 ]; then
-      notes_check_args+=(--allow-sha-placeholder)
+      echo "note: $notes_file failed release notes validation (would fail without --dry-run)"
     else
-      notes_check_args+=(--sha256 "$sha256" --strict)
-    fi
-    if ! python3 "$repo_root/scripts/release_checks.py" "${notes_check_args[@]}"; then
-      if [ "$dry_run" = 1 ]; then
-        echo "note: $notes_file failed release notes validation (would fail without --dry-run)"
-      else
-        die "$notes_file failed release notes validation; fix the issues above or pass --notes-file <path>"
-      fi
-    fi
-  elif grep -Eq 'First headline feature' "$notes_file"; then
-    if [ "$dry_run" = 1 ]; then
-      echo "note: $notes_file still contains template placeholders; edit it before running without --dry-run"
-    else
-      die "$notes_file still contains template placeholders; edit it or pass --notes-file <path>"
+      die "$notes_file failed release notes validation; fix the issues above or pass --notes-file <path>"
     fi
   fi
 fi

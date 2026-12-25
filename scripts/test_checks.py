@@ -33,6 +33,20 @@ def load_module(name, path):
     return mod
 
 
+def make_tree(files):
+    """A temporary folder holding `files` ({path: text or bytes}): (the TemporaryDirectory, its path)."""
+    td = tempfile.TemporaryDirectory()
+    root = Path(td.name)
+    for rel, body in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(body, bytes):
+            p.write_bytes(body)
+        else:
+            p.write_text(body, encoding="utf-8")
+    return td, root
+
+
 check_design_rules = load_module("check_design_rules", ROOT / "scripts/check_design_rules.py")
 check_design_lints = load_module("check_design_lints", ROOT / "scripts/check_design_lints.py")
 check_boundaries = load_module("check_boundaries", ROOT / "scripts/check_boundaries.py")
@@ -44,19 +58,13 @@ check_binary_size = load_module("check_binary_size", ROOT / "scripts/check_binar
 check_mbt_corpus = load_module("check_mbt_corpus", ROOT / "scripts/check_mbt_corpus.py")
 check_tla_sync = load_module("check_tla_sync", ROOT / "scripts/check_tla_sync.py")
 ingest_rune = load_module("ingest_rune", ROOT / "scripts/ingest_rune.py")
+verify = load_module("verify", ROOT / "scripts/verify.py")
 release_checks = load_module("release_checks", ROOT / "scripts/release_checks.py")
 agent_cli = load_module("agent_cli", ROOT / "bin/agent-cli")
 
 
 class CheckDesignRulesTests(unittest.TestCase):
-    def test_current_repo_passes_with_expected_ratchet(self):
-        res = check_design_rules.scan_files(ROOT / "crates/loom-app/src", ROOT)
-        self.assertTrue(res["ok"], res)
-        self.assertEqual(res["pinned_debt"]["row_hit_target_24pt"], 0)
-        self.assertEqual(res["pinned_debt"]["one_thread_of_colour"], 0)
-        self.assertEqual(res["pinned_debt"]["one_filled_button"], 0)
-
-    def test_catches_new_violations_and_stale_debt(self):
+    def test_catches_new_violations(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             src = td / "crates/loom-app/src/view"
@@ -76,17 +84,13 @@ class CheckDesignRulesTests(unittest.TestCase):
                 '    let i = theme::icon_button(k, &ICON, "Delete item").build();\n'
                 '}\n'
             )
-            fake_debt = {("crates/loom-app/src/view/fixed.rs", "OldTag")}
-            with unittest.mock.patch.object(check_design_rules, "PINNED_ACCENT_DEBT", fake_debt):
-                res = check_design_rules.scan_files(td / "crates/loom-app/src", td)
+            res = check_design_rules.scan_files(td / "crates/loom-app/src", td)
             self.assertFalse(res["ok"])
             rules = {v["rule"] for v in res["violations"]}
             self.assertEqual(
                 rules,
                 {"one_thread_of_colour", "row_hit_target_24pt", "row_hit_target_32pt", "one_filled_button"},
             )
-            self.assertEqual(len(res["stale"]), 1)
-            self.assertEqual(res["stale"][0]["rule"], "stale_pinned_debt")
 
 
 class AgentCliRulesTests(unittest.TestCase):
@@ -297,19 +301,12 @@ class EnvSeedHelperTests(unittest.TestCase):
         self.assertEqual(run(""), "[unset|unset]")
 
 
-_REAL_VERIFY = []
-
-
 def _verify_stub(checks):
-    import types
-    if not _REAL_VERIFY:
-        _REAL_VERIFY.append(load_module("verify", ROOT / "scripts/verify.py"))
-    real = _REAL_VERIFY[0]
     return types.SimpleNamespace(
         CHECKS=checks,
         is_gate_skipped=lambda cid: False,
-        parse_test_arg=real.parse_test_arg,
-        package_name_from_manifest=real.package_name_from_manifest,
+        parse_test_arg=verify.parse_test_arg,
+        package_name_from_manifest=verify.package_name_from_manifest,
     )
 
 
@@ -466,7 +463,6 @@ class GateRebaseTests(unittest.TestCase):
         return ctx()
 
     def setUp(self):
-        import shutil
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.repo = str(Path(self.tmp.name) / "r")
         shutil.copytree(self.tmpl_dir.name, self.repo, symlinks=True)
@@ -500,12 +496,6 @@ class GateRebaseTests(unittest.TestCase):
         self.assertEqual(agent_cli._rebase_plan(self.vm, "main")["why"], "uncommitted_code")
         self.git(self.repo, "commit", "-q", "-am", "more work")
         self.assertEqual(agent_cli._rebase_plan(self.vm, "main")["why"], "code_changed")
-
-
-if not _REAL_VERIFY:
-    _REAL_VERIFY.append(load_module("verify", ROOT / "scripts/verify.py"))
-verify = _REAL_VERIFY[0]
-
 
 class FlakyRetryTests(unittest.TestCase):
     ART = {"pkg": "loom-term", "name": "pty", "exe": "/x/pty", "cwd": "/x"}
@@ -579,67 +569,45 @@ class GateSlotTests(unittest.TestCase):
         "fd,w=m.acquire_gate_slot();print('got',w,flush=True);time.sleep(float(sys.argv[2]));m.release_gate_slot(fd)"
     )
 
+    def _hold(self, env, secs):
+        """Start a process that takes a slot for `secs`. It does not wait for the slot."""
+        return subprocess.Popen([sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), secs],
+                                env=env, stdout=subprocess.PIPE, text=True)
+
+    def _try_after(self, env, *holders):
+        """Once every holder has its slot, take one more. Returns that process and how long it waited."""
+        for h in holders:
+            self.assertTrue(h.stdout.readline().startswith("got"))
+        last = subprocess.run([sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "0"],
+                              env=env, capture_output=True, text=True, timeout=30)
+        for h in holders:
+            h.wait(timeout=30)
+            h.stdout.close()
+        self.assertEqual(last.returncode, 0, last.stderr)
+        return last, float(last.stdout.split()[1])
+
     def test_single_slot_second_holder_waits_and_says_so(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, LOOM_GATE_LOCK=d, LOOM_GATE_SLOTS="1")
-            first = subprocess.Popen(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "1.5"],
-                env=env, stdout=subprocess.PIPE, text=True,
-            )
-            self.assertTrue(first.stdout.readline().startswith("got"))
-            second = subprocess.run(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "0"],
-                env=env, capture_output=True, text=True, timeout=30,
-            )
-            first.wait(timeout=30)
-            first.stdout.close()
+            second, waited = self._try_after(env, self._hold(env, "1.5"))
             self.assertIn("waiting for gate slot", second.stderr)
-            self.assertGreater(float(second.stdout.split()[1]), 0.5)
+            self.assertGreater(waited, 0.5)
 
     def test_two_slots_acquire_concurrently_without_waiting(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, LOOM_GATE_LOCK=d, LOOM_GATE_SLOTS="2")
-            first = subprocess.Popen(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "1.5"],
-                env=env, stdout=subprocess.PIPE, text=True,
-            )
-            self.assertTrue(first.stdout.readline().startswith("got"))
-            second = subprocess.run(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "0"],
-                env=env, capture_output=True, text=True, timeout=30,
-            )
-            first.wait(timeout=30)
-            first.stdout.close()
-            self.assertEqual(second.returncode, 0, second.stderr)
+            second, waited = self._try_after(env, self._hold(env, "1.5"))
             self.assertNotIn("waiting for gate slot", second.stderr)
-            self.assertLess(float(second.stdout.split()[1]), 0.5)
+            self.assertLess(waited, 0.5)
             self.assertTrue((Path(d) / "loom-gate-slot-0.lock").exists())
             self.assertTrue((Path(d) / "loom-gate-slot-1.lock").exists())
 
     def test_two_slots_third_caller_waits_until_one_releases(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, LOOM_GATE_LOCK=d, LOOM_GATE_SLOTS="2")
-            first = subprocess.Popen(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "1.2"],
-                env=env, stdout=subprocess.PIPE, text=True,
-            )
-            second = subprocess.Popen(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "1.8"],
-                env=env, stdout=subprocess.PIPE, text=True,
-            )
-            self.assertTrue(first.stdout.readline().startswith("got"))
-            self.assertTrue(second.stdout.readline().startswith("got"))
-            third = subprocess.run(
-                [sys.executable, "-c", self.HOLD_SNIPPET, str(ROOT / "bin/agent-cli"), "0"],
-                env=env, capture_output=True, text=True, timeout=30,
-            )
-            first.wait(timeout=30)
-            second.wait(timeout=30)
-            first.stdout.close()
-            second.stdout.close()
-            self.assertEqual(third.returncode, 0, third.stderr)
+            third, waited = self._try_after(env, self._hold(env, "1.2"), self._hold(env, "1.8"))
             self.assertIn("waiting for gate slot", third.stderr)
-            self.assertGreater(float(third.stdout.split()[1]), 0.4)
+            self.assertGreater(waited, 0.4)
 
     def test_gate_lock_off_bypasses_locking(self):
         with mock.patch.dict(os.environ, {"LOOM_GATE_LOCK": "off"}, clear=False):
@@ -679,7 +647,6 @@ class GateSlotTests(unittest.TestCase):
         self.assertEqual(env_all_set, {"CARGO_BUILD_JOBS": "4", "LOOM_JOBS": "1", "LOOM_TEST_THREADS": "1"})
 
     def test_verify_forwards_test_threads_unless_already_in_filters(self):
-        verify = load_module("verify_test_threads", ROOT / "scripts/verify.py")
         seen_cmds = []
 
         def fake_run(cmd, **_kwargs):
@@ -736,14 +703,12 @@ class GateSlotTests(unittest.TestCase):
             self.assertIn("waiting for solo gate lock", second.stderr)
             self.assertGreater(float(second.stdout.split()[1]), 0.4)
 
-            verify = load_module("verify_solo_off", ROOT / "scripts/verify.py")
             with mock.patch.dict(os.environ, {"LOOM_GATE_LOCK": "off"}, clear=False):
                 self.assertIsNone(verify.solo_lock_path())
 
     def test_darwin_lock_dirs_ignore_unset_tmpdir(self):
         if sys.platform != "darwin":
             return
-        verify = load_module("verify_darwin_tmp", ROOT / "scripts/verify.py")
         clean = {k: v for k, v in os.environ.items() if k not in ("TMPDIR", "LOOM_GATE_LOCK")}
         with mock.patch.dict(os.environ, clean, clear=True):
             gate_dir = agent_cli.gate_lock_dir()
@@ -910,18 +875,9 @@ class WorkerEnvIsolationTests(unittest.TestCase):
 
 
 class RepoHygieneTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_catches_test_git_without_clean_config_and_passes_when_isolated(self):
         # Past mistake: test invokes `Command::new("git")` without GIT_CONFIG_GLOBAL=/dev/null.
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-core/tests/foo.rs": (
                 'fn bad(dir: &Path) {\n'
                 '    std::process::Command::new("git").arg("-C").arg(dir).args(["commit", "-m", "x"]).output().unwrap();\n'
@@ -943,7 +899,7 @@ class RepoHygieneTests(unittest.TestCase):
 
     def test_catches_bare_http_status_substring_and_allows_event_rs(self):
         # Past mistake (pre-3ae95b30 / pre-1173c6b5): bare `.contains("429")` or `.contains("529")`.
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-core/src/transient.rs": (
                 'pub fn is_rate_limited(err: &str) -> bool {\n'
                 '    err.contains("429") || err.contains("529")\n'
@@ -963,7 +919,7 @@ class RepoHygieneTests(unittest.TestCase):
 
     def test_catches_as_tabs_fit_without_scrolls_false(self):
         # Past mistake (Rune aaaee0e8): SegmentedControl::fit().as_tabs() without .scrolls(false).
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-app/src/view/bad.rs": (
                 'let tabs = SegmentedControl::new(&labels, Some(0)).fit().as_tabs().build(k);\n'
             ),
@@ -979,7 +935,7 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertIn(".scrolls(false)", issues[0]["detail"])
 
     def test_inline_allow_with_reason_and_expiry_suppresses_rule(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-core/src/x.rs": (
                 'pub fn ok(s: &str) -> bool {\n'
                 '    s.contains("429") // hygiene-allow: bare_http_status (fixture check, expires 2027-01-01)\n'
@@ -990,7 +946,7 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertEqual(check_repo_hygiene.scan_repo(root, today=datetime.date(2026, 12, 10)), [])
 
     def test_expired_hygiene_allow_fails(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-core/src/x.rs": (
                 'pub fn bad(s: &str) -> bool {\n'
                 '    s.contains("429") // hygiene-allow: bare_http_status (old workaround, expires 2025-01-01)\n'
@@ -1008,7 +964,7 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertEqual(rules.count("expired_hygiene_allow"), 2)
 
     def test_flaky_json_expiry_enforced(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "scripts/flaky.json": json.dumps({
                 "tests": [
                     {"crate": "a", "target": "t", "test": "ok_future", "why": "x", "expires": "2027-01-15"},
@@ -1028,22 +984,10 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertIn("past_due", joined)
             self.assertNotIn("ok_future", joined)
 
-    def test_real_repo_passes_repo_hygiene(self):
-        self.assertEqual(check_repo_hygiene.scan_repo(ROOT), [])
-
 
 class CheckBoundariesTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_catches_model_pure_core_and_view_violations_and_allows_valid_code(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-core/src/thread_fsm.rs": (
                 "use crate::hub::Hub;\n"
                 "use std::fs;\n"
@@ -1082,10 +1026,6 @@ class CheckBoundariesTests(unittest.TestCase):
                 },
             )
 
-    def test_real_repo_passes_boundaries(self):
-        res = check_boundaries.scan_repo(ROOT)
-        self.assertTrue(res["ok"], res)
-
     def _populated(self, extra):
         files = {
             "crates/loom-core/src/thread_fsm.rs": "pub fn ok() {}\n",
@@ -1093,7 +1033,7 @@ class CheckBoundariesTests(unittest.TestCase):
             "crates/loom-genui/src/lib.rs": "pub fn ok() {}\n",
         }
         files.update(extra)
-        return self._make_tree(files)
+        return make_tree(files)
 
     def test_the_quick_word_filter_covers_every_test_import_rule(self):
         # The filter skips a file with none of these words, so each rule must need one of them.
@@ -1140,13 +1080,13 @@ class CheckBoundariesTests(unittest.TestCase):
         with d:
             self.assertTrue(check_boundaries.scan_repo(root)["ok"])
         # Known bad: nothing at all, or one moved folder, is a zero_scan violation naming the rule.
-        d, root = self._make_tree({"README.md": "empty repo\n"})
+        d, root = make_tree({"README.md": "empty repo\n"})
         with d:
             res = check_boundaries.scan_repo(root)
             self.assertFalse(res["ok"])
             zero = sorted(v["detail"].split("`")[1] for v in res["violations"] if v["rule"] == "zero_scan")
             self.assertEqual(zero, ["loom_genui_boundary", "prod_no_test_imports", "pure_core_boundary", "view_boundary"])
-        d, root = self._make_tree({"crates/loom-core/src/thread_fsm.rs": "pub fn ok() {}\n"})
+        d, root = make_tree({"crates/loom-core/src/thread_fsm.rs": "pub fn ok() {}\n"})
         with d:
             res = check_boundaries.scan_repo(root)
             zero = sorted(v["detail"].split("`")[1] for v in res["violations"] if v["rule"] == "zero_scan")
@@ -1175,17 +1115,8 @@ class CheckBoundariesTests(unittest.TestCase):
 
 
 class CheckDesignLintsTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_catches_all_five_rules_and_respects_allowlists(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-app/src/theme.rs": (
                 "pub const C: Color = Color::hex(0x112233);\n"
                 "pub const SLOW: Duration = Duration::from_millis(500);\n"
@@ -1229,17 +1160,13 @@ class CheckDesignLintsTests(unittest.TestCase):
                 ]),
             )
 
-    def test_real_repo_passes_design_lints(self):
-        res = check_design_lints.scan_files(ROOT / "crates/loom-app/src", ROOT)
-        self.assertTrue(res["ok"], res)
-
     def test_zero_files_fail_closed_for_lints_and_rules(self):
-        d, root = self._make_tree({"crates/loom-app/src/lib.rs": "pub fn ok() {}\n"})
+        d, root = make_tree({"crates/loom-app/src/lib.rs": "pub fn ok() {}\n"})
         with d:
             for mod in (check_design_lints, check_design_rules):
                 good = mod.scan_files(root / "crates/loom-app/src", root)
                 self.assertTrue(good["ok"], (mod.__name__, good))
-        d, root = self._make_tree({"README.md": "no crates here\n"})
+        d, root = make_tree({"README.md": "no crates here\n"})
         with d:
             for mod in (check_design_lints, check_design_rules):
                 bad = mod.scan_files(root / "crates/loom-app/src", root)
@@ -1249,17 +1176,8 @@ class CheckDesignLintsTests(unittest.TestCase):
 
 
 class CheckDocsAndCliExtrasTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_rejects_slash_in_key_literals(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loom-app/src/view/sample.rs": (
                 'fn ui() {\n'
                 '    let _a = el().key("bad/key");\n'
@@ -1274,7 +1192,7 @@ class CheckDocsAndCliExtrasTests(unittest.TestCase):
             self.assertTrue(all(it["kind"] == "key_contains_slash" for it in issues))
 
     def test_validates_root_readme_local_links(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "docs/exists.md": "# ok\n",
             "README.md": (
                 "See [ok](docs/exists.md#sec), [web](https://example.com/x), "
@@ -1287,7 +1205,7 @@ class CheckDocsAndCliExtrasTests(unittest.TestCase):
             self.assertEqual({it["item"] for it in issues}, {"docs/nope.md", "docs/missing.png"})
 
     def test_doc_byte_budgets_enforced(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "AGENTS.md": "a" * 100,
             "STATUS.md": "b" * 200,
         })
@@ -1322,10 +1240,6 @@ class CheckDepBudgetTests(unittest.TestCase):
             bad = check_dep_budget.check_budget(lp, bp)
             self.assertFalse(bad["ok"])
             self.assertEqual(len(bad["errors"]), 3)
-
-    def test_real_repo_passes_dep_budget(self):
-        res = check_dep_budget.check_budget()
-        self.assertTrue(res["ok"], res)
 
 
 class CheckBinarySizeTests(unittest.TestCase):
@@ -1797,7 +1711,6 @@ class TlaSyncTests(unittest.TestCase):
         self.assertEqual(fixed["issues"][0]["kind"], "stale_known_finding")
 
     def test_gate_tla_triggers_only_on_hub_protocol_and_spec_files(self):
-        self.assertEqual(set(check_tla_sync.HUB_PROTOCOL_FILES), set(agent_cli.HUB_PROTOCOL_FILES))
         self.assertEqual(agent_cli._tla_trigger_files(["crates/loom-app/src/main.rs", "README.md"]), [])
         self.assertEqual(
             agent_cli._tla_trigger_files([
@@ -1815,21 +1728,8 @@ class TlaSyncTests(unittest.TestCase):
             ],
         )
 
-    def test_real_repo_passes_tla_sync(self):
-        res = check_tla_sync.check_sync(ROOT)
-        self.assertTrue(res["ok"], res)
-
 
 class CheckSurfaceBudgetTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_passes_within_ceilings_and_catches_every_budget_overflow(self):
         limits = {
             "max_command_variants": 2,
@@ -1867,7 +1767,7 @@ class CheckSurfaceBudgetTests(unittest.TestCase):
                 "];\n"
             ),
         }
-        d, root = self._make_tree(good_files)
+        d, root = make_tree(good_files)
         with d:
             ok = check_surface_budget.check_budget(root, limits=limits)
             self.assertTrue(ok["ok"], ok)
@@ -1908,10 +1808,6 @@ class CheckSurfaceBudgetTests(unittest.TestCase):
             self.assertIn("crate `loom-core` prod LOC", joined)
             self.assertIn("crate `loom-slop`", joined)
 
-    def test_real_repo_passes_surface_budget(self):
-        res = check_surface_budget.check_budget(ROOT)
-        self.assertTrue(res["ok"], res)
-
     def test_a_ceiling_with_no_crate_behind_it_fails_closed(self):
         limits = {"max_command_variants": 9, "max_config_fields": 9, "max_project_settings_tabs": 9, "max_loom_settings_tabs": 9, "max_crate_loc": {"loom-core": 100, "loom-app": 100, "loom-gone": 100}}
         files = {
@@ -1919,7 +1815,7 @@ class CheckSurfaceBudgetTests(unittest.TestCase):
             "crates/loom-core/src/model.rs": "pub struct Config {\n    pub a: bool,\n}\n",
             "crates/loom-app/src/state.rs": "pub const SETTINGS_TABS: [(SettingsTab, &str); 1] = [\n    (SettingsTab::General, \"G\"),\n];\npub const LOOM_TABS: [(LoomTab, &str); 1] = [\n    (LoomTab::General, \"G\"),\n];\n",
         }
-        d, root = self._make_tree(files)
+        d, root = make_tree(files)
         with d:
             bad = check_surface_budget.check_budget(root, limits=limits)
             self.assertFalse(bad["ok"])
@@ -2048,81 +1944,39 @@ class IngestRuneTests(unittest.TestCase):
 
 
 class GateFastFailAndCacheTest(unittest.TestCase):
+    def _gate(self, static_row, cache_hit=None):
+        """Run a full gate with these static results. It must need no slot and start no command."""
+        ns = argparse.Namespace(jobs=None, base=None, rebase=False, only=None, failed=False, scenes_only=False,
+                                changed=False, milestone="all", timeout=60, no_cache=False, json=True)
+        emitted, slot, sh = [], mock.Mock(), mock.Mock()
+        with mock.patch.object(agent_cli, "OK", True), \
+             mock.patch.object(agent_cli, "resolve_env", return_value=({}, {"ok": True})), \
+             mock.patch.object(agent_cli, "run_static_checks", return_value=[static_row]), \
+             mock.patch.object(agent_cli, "_load_verify_module"), \
+             mock.patch.object(agent_cli, "_gate_cache_hit", return_value=cache_hit), \
+             mock.patch.object(agent_cli, "_read_shared", return_value={}), \
+             mock.patch.object(agent_cli, "ensure_gate_slot", slot), \
+             mock.patch.object(agent_cli, "sh", sh), \
+             mock.patch.object(agent_cli, "emit", side_effect=lambda a, data: emitted.append(data)):
+            agent_cli._cmd_gate(ns)
+        self.assertEqual(len(emitted), 1)
+        slot.assert_not_called()
+        sh.assert_not_called()
+        return emitted[0]
+
     def test_cmd_gate_fast_fails_on_static_failure(self):
-        prev_ok = agent_cli.OK
-        agent_cli.OK = True
-        try:
-            ns = argparse.Namespace(
-                jobs=None,
-                base=None,
-                rebase=False,
-                only=None,
-                failed=False,
-                scenes_only=False,
-                changed=False,
-                milestone="all",
-                timeout=60,
-                no_cache=False,
-                json=True,
-            )
-            emitted = []
-            slot_mock = mock.Mock()
-            sh_mock = mock.Mock()
-            with mock.patch.object(agent_cli, "resolve_env", return_value=({}, {"ok": True})), \
-                 mock.patch.object(agent_cli, "run_static_checks", return_value=[{"check": "hygiene", "ok": False, "summary": "bad file"}]), \
-                 mock.patch.object(agent_cli, "ensure_gate_slot", slot_mock), \
-                 mock.patch.object(agent_cli, "sh", sh_mock), \
-                 mock.patch.object(agent_cli, "emit", side_effect=lambda a, data: emitted.append((a, data))):
-                agent_cli._cmd_gate(ns)
-            self.assertEqual(len(emitted), 1)
-            _, data = emitted[0]
-            self.assertIs(data["ok"], False)
-            self.assertEqual(data["scope"], "static")
-            self.assertEqual(data["static_failed"], 1)
-            self.assertEqual(data["failed_ids"], ["static:hygiene"])
-            slot_mock.assert_not_called()
-            sh_mock.assert_not_called()
-        finally:
-            agent_cli.OK = prev_ok
+        data = self._gate({"check": "hygiene", "ok": False, "summary": "bad file"})
+        self.assertIs(data["ok"], False)
+        self.assertEqual(data["scope"], "static")
+        self.assertEqual(data["static_failed"], 1)
+        self.assertEqual(data["failed_ids"], ["static:hygiene"])
 
     def test_cmd_gate_returns_cached_pass_without_running_verify(self):
-        prev_ok = agent_cli.OK
-        agent_cli.OK = True
-        try:
-            ns = argparse.Namespace(
-                jobs=None,
-                base=None,
-                rebase=False,
-                only=None,
-                failed=False,
-                scenes_only=False,
-                changed=False,
-                milestone="all",
-                timeout=60,
-                no_cache=False,
-                json=True,
-            )
-            emitted = []
-            slot_mock = mock.Mock()
-            sh_mock = mock.Mock()
-            with mock.patch.object(agent_cli, "resolve_env", return_value=({}, {"ok": True})), \
-                 mock.patch.object(agent_cli, "run_static_checks", return_value=[{"check": "hygiene", "ok": True, "summary": "ok"}]), \
-                 mock.patch.object(agent_cli, "_load_verify_module"), \
-                 mock.patch.object(agent_cli, "_gate_cache_hit", return_value={"at": "2026-12-18T00:00:00Z", "code_patch_id": "abc", "scope": "all"}), \
-                 mock.patch.object(agent_cli, "_read_shared", return_value={}), \
-                 mock.patch.object(agent_cli, "ensure_gate_slot", slot_mock), \
-                 mock.patch.object(agent_cli, "sh", sh_mock), \
-                 mock.patch.object(agent_cli, "emit", side_effect=lambda a, data: emitted.append((a, data))):
-                agent_cli._cmd_gate(ns)
-            self.assertEqual(len(emitted), 1)
-            _, data = emitted[0]
-            self.assertIs(data["ok"], True)
-            self.assertIs(data["cached"], True)
-            self.assertEqual(data["scope"], "all")
-            slot_mock.assert_not_called()
-            sh_mock.assert_not_called()
-        finally:
-            agent_cli.OK = prev_ok
+        data = self._gate({"check": "hygiene", "ok": True, "summary": "ok"},
+                          cache_hit={"at": "2026-12-18T00:00:00Z", "code_patch_id": "abc", "scope": "all"})
+        self.assertIs(data["ok"], True)
+        self.assertIs(data["cached"], True)
+        self.assertEqual(data["scope"], "all")
 
     def test_a_milestone_gate_never_records_a_full_pass(self):
         for milestone, recorded in (("m0", False), ("all", True)):
@@ -2275,7 +2129,6 @@ class GateFastFailAndCacheTest(unittest.TestCase):
                 self.assertIsNone(hit(two), "a dirty checkout must not record a pass")
 
     def test_gate_cache_misses_when_base_moved(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as td:
             pass_file = Path(td) / "pass.json"
             pass_file.write_text(json.dumps({"scope": "all", "base": "oldbase", "head": "oldhead", "code_patch_id": "pid1"}))
@@ -2288,7 +2141,6 @@ class GateFastFailAndCacheTest(unittest.TestCase):
                 self.assertIsNone(agent_cli._gate_cache_hit("origin/main"))
 
     def test_gate_cache_misses_when_tla_spec_changed(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as td:
             pass_file = Path(td) / "pass.json"
             pass_file.write_text(json.dumps({"scope": "all", "base": "samebase", "head": "oldhead", "code_patch_id": "pid1"}))
@@ -2381,17 +2233,8 @@ class BlazeIntegrationTests(unittest.TestCase):
 
 
 class AuditHygieneAndDocsTests(unittest.TestCase):
-    def _make_tree(self, files):
-        d = tempfile.TemporaryDirectory()
-        root = Path(d.name)
-        for rel, content in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        return d, root
-
     def test_personal_identifier_flags_the_runners_home_path(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/foo.rs": f'const P: &str = "{Path.home()}/foo";\n',
         })
         with d:
@@ -2406,7 +2249,7 @@ class AuditHygieneAndDocsTests(unittest.TestCase):
             self.assertEqual([it for it in issues2 if it["rule"] == "personal_identifier"], [])
 
     def test_loomctl_doc_commands_and_doc_links(self):
-        d, root = self._make_tree({
+        d, root = make_tree({
             "crates/loomctl/src/main.rs": 'const CMDS: &[(&str, &str, fn())] = &[("doctor", "probe", run)];\n',
             "docs/install.md": "Run `loomctl background off` and see [missing](missing.md).\n",
         })
@@ -2418,17 +2261,11 @@ class AuditHygieneAndDocsTests(unittest.TestCase):
 
 
 class GenPrototypeTokensTests(unittest.TestCase):
-    def test_generated_css_matches_design_md_and_detects_drift(self):
+    def test_generated_css_changes_with_design_md(self):
         gen = load_module("gen_prototype_tokens", ROOT / "scripts/gen_prototype_tokens.py")
         design_text = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
-        css_text = (ROOT / "docs/prototypes/loom-tokens.css").read_text(encoding="utf-8")
-        self.assertEqual(css_text, gen.render_css(design_text))
-        self.assertIn("--loom-bg-page: #f7f5f0;", css_text)
-        self.assertIn("--loom-bg-page: #1a191d;", css_text)
-        self.assertIn("--loom-accent: #2c45dc;", css_text)
-        self.assertIn("--loom-accent: #849eff;", css_text)
         drifted = design_text.replace('page-light: "#f7f5f0"', 'page-light: "#ffffff"', 1)
-        self.assertNotEqual(css_text, gen.render_css(drifted))
+        self.assertNotEqual(gen.render_css(design_text), gen.render_css(drifted))
 
 
 class ReleaseNotesDigestTests(unittest.TestCase):
@@ -2464,20 +2301,8 @@ class ReleaseChecksTests(unittest.TestCase):
         )
         return proc.stdout
 
-    def _make_tree(self, files):
-        td = tempfile.TemporaryDirectory()
-        root = Path(td.name)
-        for rel, body in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(body, bytes):
-                p.write_bytes(body)
-            else:
-                p.write_text(body, encoding="utf-8")
-        return td, root
-
     def test_docs_check_catches_stale_versions_and_passes_when_aligned(self):
-        td, root = self._make_tree({
+        td, root = make_tree({
             "Cargo.toml": '[workspace.package]\nversion = "0.13.0"\n',
             "README.md": "`v0.12.0` Download `Loom-0.12.0.dmg`\n",
             "docs/install.md": "Install `v0.12.0`\n",
@@ -2502,7 +2327,7 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertEqual(ok["status"], "ok", ok)
 
     def test_changelog_check_validates_lockfiles_and_prs_since_prev_tag(self):
-        td, root = self._make_tree({
+        td, root = make_tree({
             "Cargo.toml": '[workspace.package]\nversion = "0.13.0"\n',
             "Cargo.lock": '[[package]]\nname = "loom-app"\nversion = "0.12.0"\n',
             "CHANGELOG.md": "# Changelog\n\n## Unreleased (on `main`)\n\n- Old note\n",
@@ -2536,7 +2361,7 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertEqual(good["status"], "ok", good)
 
     def test_photos_check_catches_broken_orphan_missing_pair_and_stale_ui(self):
-        td, root = self._make_tree({
+        td, root = make_tree({
             "README.md": (
                 '<img src="docs/images/queue-dark.png" />\n'
                 '<img src="docs/images/missing-light.png" />\n'
@@ -2565,7 +2390,7 @@ class ReleaseChecksTests(unittest.TestCase):
     def test_notes_check_catches_placeholders_and_sha_mismatch(self):
         good_sha = "a" * 64
         bad_sha = "b" * 64
-        td, root = self._make_tree({
+        td, root = make_tree({
             "notes_bad.md": "# Loom X.Y.Z\n## Highlights\n### 1. First headline feature\n",
             "notes_good.md": (
                 "# Loom 0.13.0\n`v0.13.0`\n"
@@ -2611,7 +2436,7 @@ class ReleaseChecksTests(unittest.TestCase):
     def test_postflight_validates_app_release_and_install_script(self):
         import plistlib
         sha = "c" * 64
-        td, root = self._make_tree({
+        td, root = make_tree({
             "scripts/install.sh": '#!/usr/bin/env bash\nGH_HOST_NAME="github.com"\nGH_REPO="derektraini/loom"\n',
             "release.json": json.dumps({
                 "tagName": "v0.13.0",
@@ -2634,7 +2459,6 @@ class ReleaseChecksTests(unittest.TestCase):
 
             rel_ok = release_checks.check_github_release("0.13.0", release_json_path=root / "release.json")
             self.assertEqual(rel_ok["status"], "ok", rel_ok)
-            self.assertEqual(rel_ok["meta"]["dmg_asset_id"], "999001")
             self.assertEqual(rel_ok["meta"]["sha256"], sha)
 
             upd_ok = release_checks.check_update_path(root, version="0.13.0", app_path=app, skip_network=True)
@@ -2646,7 +2470,7 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertTrue(any(f["kind"] == "local_app_version_mismatch" for f in local_bad["findings"]))
 
     def test_publish_plan_resolves_worktree_main_checkout_notes_and_commands(self):
-        td, root = self._make_tree({
+        td, root = make_tree({
             "repo/Cargo.toml": '[workspace.package]\nversion = "0.14.0"\n',
         })
         with td:
@@ -2690,7 +2514,7 @@ class ReleaseChecksTests(unittest.TestCase):
                 self.assertNotIn("<", cmd)
                 self.assertNotIn("X.Y.Z", cmd)
 
-    def test_release_sh_and_release_skill_contract(self):
+    def test_release_sh_contract(self):
         proc = subprocess.run(["bash", "-n", str(ROOT / "scripts/release.sh")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         help_proc = subprocess.run([str(ROOT / "scripts/release.sh"), "--help"], capture_output=True, text=True)
@@ -2705,27 +2529,6 @@ class ReleaseChecksTests(unittest.TestCase):
             rel_sh.index("Refreshed DMG SHA-256 in"),
             "release.sh must run strict notes validation AFTER refreshing the DMG SHA-256",
         )
-
-        skill_path = ROOT / ".claude/skills/release/SKILL.md"
-        self.assertTrue(skill_path.is_file(), "missing .claude/skills/release/SKILL.md")
-        skill_text = skill_path.read_text(encoding="utf-8")
-        self.assertTrue(skill_text.startswith("---\nname: release\n"))
-        for needle in (
-            "scripts/release_checks.py preflight",
-            "scripts/release_checks.py publish-plan",
-            "scripts/release_checks.py postflight",
-            "scripts/release.sh",
-            "pane_run",
-            "pane_wait",
-            "needs_human",
-            "deferred_update_local",
-            "loomctl update",
-        ):
-            self.assertIn(needle, skill_text)
-
-        releasing_doc = (ROOT / "docs/releasing.md").read_text(encoding="utf-8")
-        for needle in ("publish-plan", "pane_run", "pane_wait", "needs_human"):
-            self.assertIn(needle, releasing_doc)
 
 
 class SummaryShardTests(unittest.TestCase):

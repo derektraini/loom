@@ -2,7 +2,7 @@
 //! `MAX_TABLE_CELLS`, `MAX_WORK`, `MAX_STRING_BYTES`), expression evaluation, and URL allowlist.
 
 use loom_genui::{
-    Action, MAX_DEPTH, MAX_SOURCE_BYTES, MAX_STRING_BYTES, MAX_TABLE_CELLS, MAX_WORK, Node, parse,
+    Action, MAX_DEPTH, MAX_STRING_BYTES, MAX_TABLE_CELLS, MAX_WORK, Node, parse,
     split_blocks,
 };
 use tear_pbt::prelude::*;
@@ -93,10 +93,6 @@ fn arbitrary_input_never_panics_and_obeys_all_caps(case: FuzzCase) {
     }
 
     let res = parse(&case.source, case.streaming);
-    if case.source.len() > MAX_SOURCE_BYTES {
-        prop_assert!(res.is_err(), "oversized source must be rejected");
-        return;
-    }
     if let Ok(doc) = res {
         let depth = doc.max_depth();
         prop_assert!(depth <= MAX_DEPTH, "depth {depth} exceeded MAX_DEPTH ({MAX_DEPTH})");

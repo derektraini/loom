@@ -26,12 +26,6 @@ and phase build reports are preserved in git history.
 | [pi-protocol.md](pi-protocol.md) | Facts about the `pi` CLI that shape Loom's adapter: processes, turns and usage, Loom's extensions, structured output, and the captures. |
 | Crate READMEs | [loom-engine](../crates/loom-engine/README.md), [loom-core](../crates/loom-core/README.md), [loom-app](../crates/loom-app/README.md), [loom-playground](../crates/loom-playground/README.md), [loomctl](../crates/loomctl/README.md), [loom-fakeagent](../crates/loom-fakeagent/README.md), [loom-term](../crates/loom-term/README.md), [loom-genui](../crates/loom-genui/README.md). |
 
-## Research
-
-| Document | What is in it |
-|---|---|
-| [research/rune-betterui.md](research/rune-betterui.md) | Architectural evaluation of Rune and BetterUI. |
-
 ## Images
 
 [images/](images/) has the screenshots that the README uses. They are headless renders of fixture

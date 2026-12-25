@@ -28,22 +28,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+from check_binary_size import resolve_target_dir
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CORPUS = ROOT / "fixtures" / "mbt-corpus.json"
 # Standard skip/defer exit code recognized by scripts/verify.py (`cmd` checks -> DEFERRED).
 EXIT_DEFERRED = 77
-
-
-def resolve_target_dir(root=ROOT, override=None):
-    if override:
-        return Path(override)
-    env_dir = os.environ.get("CARGO_TARGET_DIR")
-    if env_dir:
-        return Path(env_dir)
-    own = root / ".loom-target"
-    if own.is_file():
-        return Path(own.read_text().strip())
-    return root / "target"
 
 
 def find_tear_cmd(override=None, npx_cache_root=None):
@@ -354,14 +344,16 @@ def main():
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = ap.parse_args()
 
-    corpus_path = Path(args.corpus)
-    if not corpus_path.is_file():
-        msg = f"missing corpus file: {corpus_path}"
+    def fail(msg):
         if args.json:
-            print(json.dumps({"ok": False, "error": msg}))
+            print(json.dumps({"ok": False, "error": str(msg)}))
         else:
             print(f"FAIL: {msg}", file=sys.stderr)
         return 1
+
+    corpus_path = Path(args.corpus)
+    if not corpus_path.is_file():
+        return fail(f"missing corpus file: {corpus_path}")
 
     # Check for a local tear CLI before building tear-hub-host so offline/fresh runners defer
     # immediately without spending build time or touching npm.
@@ -374,11 +366,7 @@ def main():
             else:
                 print(f"DEFERRED: {msg}")
             return EXIT_DEFERRED
-        if args.json:
-            print(json.dumps({"ok": False, "error": msg}))
-        else:
-            print(f"FAIL: {msg}", file=sys.stderr)
-        return 1
+        return fail(msg)
 
     corpus_data = json.loads(corpus_path.read_text())
     target_dir = resolve_target_dir(ROOT, args.target_dir)
@@ -390,20 +378,11 @@ def main():
         try:
             build_binaries(corpus_data, target_dir, ROOT)
         except RuntimeError as e:
-            if args.json:
-                print(json.dumps({"ok": False, "error": str(e)}))
-            else:
-                print(f"FAIL: {e}", file=sys.stderr)
-            return 1
+            return fail(e)
         host_bin = resolve_host_bin(corpus_data, target_dir, ROOT)
 
     if not fakeagent_bin.is_file() or not host_bin.is_file():
-        msg = f"missing binaries (fakeagent={fakeagent_bin.is_file()}, host={host_bin.is_file()}); pass --build"
-        if args.json:
-            print(json.dumps({"ok": False, "error": msg}))
-        else:
-            print(f"FAIL: {msg}", file=sys.stderr)
-        return 1
+        return fail(f"missing binaries (fakeagent={fakeagent_bin.is_file()}, host={host_bin.is_file()}); pass --build")
 
     report = run_corpus(corpus_data, tear_cmd, host_bin, fakeagent_bin, ROOT, timeout=args.timeout)
     if args.json:

@@ -71,10 +71,6 @@ impl Pi {
         Self::from_resolved(Some(Resolved { path: path.into(), source: "config".into() }))
     }
 
-    pub fn bin(&self) -> Option<&Resolved> {
-        self.bin.as_ref()
-    }
-
     fn bin_path(&self) -> anyhow::Result<PathBuf> {
         match &self.bin {
             Some(r) => Ok(r.path.clone()),
@@ -85,18 +81,15 @@ impl Pi {
 
 /// Loom's model names are claude aliases; pi wants `provider/id`. Anything with a `/` passes
 /// through, an empty name lets pi use its own default.
-pub fn model_arg_for_provider(model: &str, provider: &str) -> Option<String> {
+pub fn model_arg(model: &str) -> Option<String> {
     let m = model.trim();
     Some(match m {
         "" => return None,
-        "opus" => format!("{provider}/claude-opus-5-5"),
-        "sonnet" => format!("{provider}/claude-sonnet-5-5"),
-        "haiku" => format!("{provider}/claude-haiku-5-5"),
-        "fable" => format!("{provider}/claude-fable-5-2"),
-        other => match other.strip_prefix("anthropic/") {
-            Some(id) if provider != "anthropic" => format!("{provider}/{id}"),
-            _ => other.to_owned(),
-        },
+        "opus" => format!("{DEFAULT_PROVIDER}/claude-opus-5-5"),
+        "sonnet" => format!("{DEFAULT_PROVIDER}/claude-sonnet-5-5"),
+        "haiku" => format!("{DEFAULT_PROVIDER}/claude-haiku-5-5"),
+        "fable" => format!("{DEFAULT_PROVIDER}/claude-fable-5-2"),
+        other => other.to_owned(),
     })
 }
 
@@ -152,13 +145,13 @@ pub fn parse_models_with_thinking(list_models_output: &str) -> (Vec<String>, BTr
     (out, thinking)
 }
 
-/// `(wanted_models, thinking_levels_by_model, expected_provider_present)` returned from Pi's
+/// `(wanted_models, thinking_levels_by_model, default_provider_present)` returned from Pi's
 /// `get_available_models` RPC probe.
 pub type AvailableModels = (Vec<String>, BTreeMap<String, Vec<String>>, bool);
 
 /// Parse Pi's RPC `get_available_models` response (`data.models`) into wanted `provider/id` model
-/// ids, exact per-model supported thinking levels, and whether `expected_provider` has any model.
-pub fn parse_available_models_rpc(stdout: &str, expected_provider: &str) -> Option<AvailableModels> {
+/// ids, exact per-model supported thinking levels, and whether [`DEFAULT_PROVIDER`] has any model.
+pub fn parse_available_models_rpc(stdout: &str) -> Option<AvailableModels> {
     let resp = stdout
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
@@ -169,7 +162,7 @@ pub fn parse_available_models_rpc(stdout: &str, expected_provider: &str) -> Opti
     let mut has_expected = false;
     for m in arr {
         let (Some(provider), Some(id)) = (m["provider"].as_str(), m["id"].as_str()) else { continue };
-        if provider == expected_provider {
+        if provider == DEFAULT_PROVIDER {
             has_expected = true;
         }
         let full = format!("{provider}/{id}");
@@ -183,7 +176,7 @@ pub fn parse_available_models_rpc(stdout: &str, expected_provider: &str) -> Opti
 
 /// Run a quick ephemeral RPC `get_available_models` probe so Settings knows exact per-model
 /// thinking levels (including `thinkingLevelMap` removals such as Neon having no `off`/`minimal`/`max`).
-fn probe_available_models(bin: &Path, expected_provider: &str) -> Option<AvailableModels> {
+fn probe_available_models(bin: &Path) -> Option<AvailableModels> {
     let args: Vec<String> = [
         "--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills",
         "--no-context-files", "--no-prompt-templates", "--no-approve",
@@ -192,28 +185,9 @@ fn probe_available_models(bin: &Path, expected_provider: &str) -> Option<Availab
     .map(|s| (*s).to_owned())
     .collect();
     let spawn = SpawnSpec { bin: bin.to_path_buf(), args, cwd: None, env: Vec::new(), path_env: None, env_remove: Vec::new() };
-    let Spawned { proc, mut stdin, mut stdout, mut stderr } = proc::spawn(&spawn).ok()?;
-    let _ = stdin.write_all(b"{\"id\":\"probe-models\",\"type\":\"get_available_models\"}\n");
-    let _ = stdin.flush();
-    drop(stdin);
-    let out_reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        s
-    });
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut sink = Vec::new();
-        let _ = stderr.read_to_end(&mut sink);
-    });
-    if proc.wait_timeout(Duration::from_secs(20)).is_none() {
-        proc.terminate();
-        return None;
-    }
-    proc.clear_group();
-    let text = out_reader.join().ok()?;
-    parse_available_models_rpc(&text, expected_provider)
+    let request = b"{\"id\":\"probe-models\",\"type\":\"get_available_models\"}\n";
+    let (_, text, _) = proc::run_spec_capture(&spawn, request, Duration::from_secs(20)).ok()?;
+    parse_available_models_rpc(&text)
 }
 
 /// The parts of a pi model id that a label is built from.
@@ -714,17 +688,18 @@ fn session_dir(spec: &SessionSpec) -> PathBuf {
     spec.brief_file.as_ref().and_then(|b| b.parent()).map(|d| d.join("pi-sessions")).unwrap_or_else(|| spec.cwd.join(".pi-sessions"))
 }
 
+/// The folder for Loom's pi extensions: beside the file `beside`, else in the system temp dir.
+fn ext_dir(beside: Option<&Path>) -> PathBuf {
+    beside.and_then(Path::parent).map(|d| d.join("pi-extensions")).unwrap_or_else(|| std::env::temp_dir().join("loom-pi-extensions"))
+}
+
 /// Where Loom places its bundled worker extension for a pi thread: beside its brief
 /// (inside the thread folder under `LOOM_HOME`), else in the system temp dir (never `cwd`).
 pub fn worker_ext_path(spec: &SessionSpec) -> PathBuf {
-    spec.brief_file
-        .as_ref()
-        .and_then(|b| b.parent())
-        .map(|d| d.join("pi-extensions").join("loom-worker.mjs"))
-        .unwrap_or_else(|| std::env::temp_dir().join("loom-pi-extensions").join("loom-worker.mjs"))
+    ext_dir(spec.brief_file.as_deref()).join("loom-worker.mjs")
 }
 
-fn thread_argv_for_provider(spec: &SessionSpec, provider: &str, ext: Option<&Path>) -> Vec<String> {
+fn thread_argv(spec: &SessionSpec, ext: Option<&Path>) -> Vec<String> {
     let mut a: Vec<String> = ["--mode", "rpc"].iter().map(|s| (*s).to_owned()).collect();
     match &spec.start {
         // An imported session: continue that record in place (pi 1.7.0 appends to the same file).
@@ -736,7 +711,7 @@ fn thread_argv_for_provider(spec: &SessionSpec, provider: &str, ext: Option<&Pat
             a.extend(["--session-id".to_owned(), id.clone()]);
         }
     }
-    if let Some(m) = model_arg_for_provider(&spec.model, provider) {
+    if let Some(m) = model_arg(&spec.model) {
         a.extend(["--model".to_owned(), m]);
     }
     if let Some(t) = spec.effort {
@@ -868,11 +843,7 @@ export default function loomCoordinator(pi) {
 /// Where Loom places its bundled coordinator extension for structured one-shot calls: beside the
 /// system prompt file (under `LOOM_HOME`), else in the system temp dir (never `cwd`).
 pub fn coordinator_ext_path(spec: &Oneshot) -> PathBuf {
-    spec.system_prompt_file
-        .as_ref()
-        .and_then(|f| f.parent())
-        .map(|d| d.join("pi-extensions").join("loom-coordinator.mjs"))
-        .unwrap_or_else(|| std::env::temp_dir().join("loom-pi-extensions").join("loom-coordinator.mjs"))
+    ext_dir(spec.system_prompt_file.as_deref()).join("loom-coordinator.mjs")
 }
 
 fn ensure_ext(path: &Path, body: &str) -> anyhow::Result<()> {
@@ -895,12 +866,7 @@ struct SchemaTemp(PathBuf);
 
 impl SchemaTemp {
     fn write(spec: &Oneshot, schema: &str) -> anyhow::Result<Self> {
-        let dir = spec
-            .system_prompt_file
-            .as_ref()
-            .and_then(|f| f.parent())
-            .map(|d| d.join("pi-extensions"))
-            .unwrap_or_else(|| std::env::temp_dir().join("loom-pi-extensions"));
+        let dir = ext_dir(spec.system_prompt_file.as_deref());
         std::fs::create_dir_all(&dir)?;
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -940,7 +906,7 @@ pub fn map_oneshot_tools(tools: &[String]) -> Vec<&'static str> {
     out
 }
 
-fn oneshot_argv_for_provider(spec: &Oneshot, system_prompt: Option<&str>, provider: &str, ext: Option<&Path>) -> Vec<String> {
+fn oneshot_argv(spec: &Oneshot, system_prompt: Option<&str>, ext: Option<&Path>) -> Vec<String> {
     let mut a: Vec<String> = ["--mode", "json", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].iter().map(|s| (*s).to_owned()).collect();
     let mapped = map_oneshot_tools(&spec.tools);
     match (mapped.is_empty(), ext) {
@@ -960,7 +926,7 @@ fn oneshot_argv_for_provider(spec: &Oneshot, system_prompt: Option<&str>, provid
     if let Some(s) = system_prompt {
         a.extend(["--system-prompt".to_owned(), s.to_owned()]);
     }
-    if let Some(m) = model_arg_for_provider(&spec.model, provider) {
+    if let Some(m) = model_arg(&spec.model) {
         a.extend(["--model".to_owned(), m]);
     }
     if let Some(t) = spec.effort {
@@ -981,16 +947,6 @@ fn oneshot_argv_for_provider(spec: &Oneshot, system_prompt: Option<&str>, provid
 // Parser
 // ---------------------------------------------------------------------------------------------
 
-/// Monotonic RPC startup phase for [`PiParser`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StartupPhase {
-    /// No session announced yet.
-    #[default]
-    Starting,
-    /// Startup `get_state` succeeded and `SessionStarted` was emitted.
-    Announced,
-}
-
 /// Pure translation of pi's JSONL records into [`AgentEvent`]s.
 #[derive(Default)]
 pub struct PiParser {
@@ -1005,8 +961,6 @@ pub struct PiParser {
     final_text: String,
     error: Option<String>,
     model: String,
-    session_id: String,
-    startup: StartupPhase,
     /// Gated `tool_execution_start` events held until `loom-worker.mjs` reports approval (or
     /// flushed on `tool_execution_end` if `tool_call` was skipped). Keeps a tool waiting on
     /// permission from showing as running.
@@ -1111,15 +1065,13 @@ impl PiParser {
         let ok = v["success"].as_bool().unwrap_or(false);
         match (v["command"].as_str().unwrap_or(""), v["id"].as_str().unwrap_or("")) {
             ("get_state", STATE_ID) if ok => {
-                self.session_id = v["data"]["sessionId"].as_str().unwrap_or("").to_owned();
                 let _ = self.apply_model_info(&v["data"]["model"]);
                 if let Some(t) = v["data"]["thinkingLevel"].as_str().filter(|s| !s.is_empty()) {
                     self.thinking_level = Some(t.to_owned());
                 }
-                if self.startup != StartupPhase::Announced {
-                    self.startup = StartupPhase::Announced;
-                    out.push(AgentEvent::SessionStarted { native_id: self.session_id.clone(), model: self.model.clone() });
-                }
+                // Loom asks for `get_state` once per process, so the session is announced once.
+                let native_id = v["data"]["sessionId"].as_str().unwrap_or("").to_owned();
+                out.push(AgentEvent::SessionStarted { native_id, model: self.model.clone() });
                 if !self.model.is_empty() {
                     self.emit_model_changed(out);
                 }
@@ -1390,8 +1342,6 @@ impl PiParser {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return vec![AgentEvent::Raw { line: clip(line, 2000) }] };
         let mut out = Vec::new();
         match v["type"].as_str().unwrap_or("") {
-            // JSON mode's first record.
-            "session" => self.session_id = v["id"].as_str().unwrap_or("").to_owned(),
             "response" => self.feed_response(&v, line, &mut out),
             "agent_start" => self.begin(&mut out),
             "message_update" => self.feed_message_update(&v, &mut out),
@@ -1430,7 +1380,8 @@ impl PiParser {
             // follow. Only `agent_settled` means pi will not continue by itself.
             "agent_settled" => self.feed_agent_settled(&v, &mut out),
             "compaction_start" | "compaction_end" => out.push(AgentEvent::Raw { line: String::new() }),
-            "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_end" | "queue_update" | "session_info_changed" | "entry_appended" => {}
+            // `session` is JSON mode's first record.
+            "session" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_end" | "queue_update" | "session_info_changed" | "entry_appended" => {}
             _ => out.push(AgentEvent::Raw { line: clip(line, 2000) }),
         }
         out
@@ -1505,8 +1456,8 @@ pub(crate) fn parse_pi_version(out: &str) -> Option<String> {
         .map(|s| (*s).to_owned())
 }
 
-fn fetch_probe_models(bin: &Path, expected_provider: &str, p: &mut Probe) -> Option<bool> {
-    if let Some((models, thinking, has_expected)) = probe_available_models(bin, expected_provider) {
+fn fetch_probe_models(bin: &Path, p: &mut Probe) -> Option<bool> {
+    if let Some((models, thinking, has_expected)) = probe_available_models(bin) {
         p.models = models;
         p.model_thinking = thinking;
         return Some(has_expected);
@@ -1515,41 +1466,41 @@ fn fetch_probe_models(bin: &Path, expected_provider: &str, p: &mut Probe) -> Opt
         let (models, thinking) = parse_models_with_thinking(&out);
         p.models = models;
         p.model_thinking = thinking;
-        let has_expected = out.lines().skip(1).any(|l| l.split_whitespace().next() == Some(expected_provider));
+        let has_expected = out.lines().skip(1).any(|l| l.split_whitespace().next() == Some(DEFAULT_PROVIDER));
         return Some(has_expected);
     }
     None
 }
 
-fn check_probe_models(bin: &Path, expected_provider: &str, p: &mut Probe) {
-    match fetch_probe_models(bin, expected_provider, p) {
+fn check_probe_models(bin: &Path, p: &mut Probe) {
+    match fetch_probe_models(bin, p) {
         Some(true) => p.signed_in = Some(true),
         Some(false) => {
             p.signed_in = Some(false);
-            p.problems.push(format!("the {expected_provider} provider has no available models (run `pi` to sign in or configure a provider)"));
+            p.problems.push(format!("the {DEFAULT_PROVIDER} provider has no available models (run `pi` to sign in or configure a provider)"));
         }
         None => p.problems.push("could not determine sign-in state".into()),
     }
 }
 
-fn probe_anthropic_auth(bin: &Path, expected_provider: &str, p: &mut Probe) {
+fn probe_anthropic_auth(bin: &Path, p: &mut Probe) {
     // Readiness of the provider Loom's model aliases map to. Only the status word is read;
     // `--credentials` is never passed, so no token is printed or kept.
-    match proc::run_capture_output(bin, &["auth", "check", "--provider", "anthropic", "--json", "--no-refresh"], Duration::from_secs(20)) {
+    match proc::run_capture_output(bin, &["auth", "check", "--provider", DEFAULT_PROVIDER, "--json", "--no-refresh"], Duration::from_secs(20)) {
         Ok((_, out, err)) => {
             let status = out.lines().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).and_then(|v| v["status"].as_str().map(str::to_owned));
             match status.as_deref() {
                 Some("ready") => {
                     p.signed_in = Some(true);
                     // `auth check` does not list models; ask pi for them (best effort).
-                    let _ = fetch_probe_models(bin, expected_provider, p);
+                    let _ = fetch_probe_models(bin, p);
                 }
                 Some(other) => {
                     p.signed_in = Some(false);
                     p.problems.push(format!("the anthropic provider is {other} (run `pi auth login anthropic`)"));
                 }
                 None if err.contains("Unknown options") || out.contains("Unknown options") => {
-                    check_probe_models(bin, expected_provider, p);
+                    check_probe_models(bin, p);
                 }
                 None => p.problems.push("could not determine sign-in state".into()),
             }
@@ -1627,7 +1578,7 @@ impl Provider for Pi {
                 return p;
             }
         }
-        probe_anthropic_auth(&bin.path, DEFAULT_PROVIDER, &mut p);
+        probe_anthropic_auth(&bin.path, &mut p);
         p
     }
 
@@ -1649,7 +1600,7 @@ impl Provider for Pi {
         } else {
             (None, None)
         };
-        let spawn = SpawnSpec { bin: self.bin_path()?, args: oneshot_argv_for_provider(spec, system.as_deref(), DEFAULT_PROVIDER, ext.as_deref()), cwd: Some(spec.cwd.clone()), env, path_env: None, env_remove: inherited_build_env_to_remove() };
+        let spawn = SpawnSpec { bin: self.bin_path()?, args: oneshot_argv(spec, system.as_deref(), ext.as_deref()), cwd: Some(spec.cwd.clone()), env, path_env: None, env_remove: inherited_build_env_to_remove() };
         let Spawned { proc, mut stdin, stdout, stderr } = proc::spawn(&spawn)?;
         let cancel = Arc::new(OneshotCancel { proc: proc.clone(), cancelled: AtomicBool::new(false) });
         on_spawn(cancel.clone());
@@ -1685,7 +1636,7 @@ impl Provider for Pi {
         if let Some(budget) = spec.max_budget_usd {
             env.push(("LOOM_MAX_BUDGET_USD".to_owned(), budget.to_string()));
         }
-        let args = thread_argv_for_provider(spec, DEFAULT_PROVIDER, ext.as_deref());
+        let args = thread_argv(spec, ext.as_deref());
         let parser = PiParser::new();
         let spawn = SpawnSpec { bin: self.bin_path()?, args, cwd: Some(spec.cwd.clone()), env, path_env: None, env_remove: inherited_build_env_to_remove() };
         let Spawned { proc, stdin, stdout, stderr } = proc::spawn(&spawn)?;
@@ -1705,7 +1656,7 @@ impl Provider for Pi {
         let handler = Handler { parser, shared: Some(shared.clone()) };
         let handler = crate::archive::wrap_handler(Box::new(handler), spec.raw_log.as_deref());
         let reader = proc::pump(proc.clone(), stdout, stderr, handler, sink);
-        Ok(Box::new(PiSession { proc, shared, reader: Some(reader), default_provider: DEFAULT_PROVIDER.to_owned() }))
+        Ok(Box::new(PiSession { proc, shared, reader: Some(reader) }))
     }
 }
 
@@ -1849,7 +1800,6 @@ pub struct PiSession {
     proc: Arc<Proc>,
     shared: Arc<Shared>,
     reader: Option<JoinHandle<()>>,
-    default_provider: String,
 }
 
 impl Session for PiSession {
@@ -1923,8 +1873,8 @@ impl Session for PiSession {
         if !self.proc.is_alive() {
             anyhow::bail!("pi process has exited");
         }
-        let full = model_arg_for_provider(model, &self.default_provider).ok_or_else(|| anyhow::anyhow!("empty model"))?;
-        let (provider, model_id) = full.split_once('/').unwrap_or((&self.default_provider, &full));
+        let full = model_arg(model).ok_or_else(|| anyhow::anyhow!("empty model"))?;
+        let (provider, model_id) = full.split_once('/').unwrap_or((DEFAULT_PROVIDER, &full));
         let n = self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.write_line(&json!({"id": format!("loom-model-{n}"), "type": "set_model", "provider": provider, "modelId": model_id}))?;
         self.shared.write_line(&json!({"id": format!("loom-levels-{n}"), "type": "get_available_thinking_levels"}))
@@ -1951,12 +1901,12 @@ mod tests {
     use super::*;
 
     fn thread_argv(spec: &SessionSpec) -> Vec<String> {
-        thread_argv_for_provider(spec, "anthropic", Some(&worker_ext_path(spec)))
+        super::thread_argv(spec, Some(&worker_ext_path(spec)))
     }
 
     fn oneshot_argv(spec: &Oneshot, system_prompt: Option<&str>) -> Vec<String> {
         let ext = spec.json_schema.as_deref().filter(|s| !s.trim().is_empty()).map(|_| coordinator_ext_path(spec));
-        oneshot_argv_for_provider(spec, system_prompt, "anthropic", ext.as_deref())
+        super::oneshot_argv(spec, system_prompt, ext.as_deref())
     }
 
     fn parse_models(list_models_output: &str) -> Vec<String> {
@@ -1965,6 +1915,11 @@ mod tests {
 
     fn feed(p: &mut PiParser, lines: &[&str]) -> Vec<AgentEvent> {
         lines.iter().flat_map(|l| p.feed_line(l)).collect()
+    }
+
+    /// Feed pi's side (`<< ` lines) of a captured rpc session.
+    fn replay(p: &mut PiParser, capture: &str) -> Vec<AgentEvent> {
+        capture.lines().filter_map(|l| l.strip_prefix("<< ")).flat_map(|l| p.feed_line(l)).collect()
     }
 
     #[test]
@@ -2094,11 +2049,10 @@ mod tests {
         }, Some("SYS"));
         assert!(schema_only.contains(&"--no-builtin-tools".to_owned()) && !schema_only.contains(&"--no-tools".to_owned()), "{schema_only:?}");
         assert!(schema_only.windows(2).any(|w| w[0] == "--extension" && w[1] == "/p/coordinator/pi-extensions/loom-coordinator.mjs"), "{schema_only:?}");
-        assert_eq!(model_arg_for_provider("", "anthropic"), None);
-        assert_eq!(model_arg_for_provider("haiku", "anthropic").as_deref(), Some("anthropic/claude-haiku-5-5"));
-        assert_eq!(model_arg_for_provider("anthropic/claude-opus-5-5", "anthropic").as_deref(), Some("anthropic/claude-opus-5-5"));
-        assert_eq!(model_arg_for_provider("anthropic/claude-opus-5-5", "anthropic").as_deref(), Some("anthropic/claude-opus-5-5"));
-        assert_eq!(model_arg_for_provider("openai/gpt-x", "anthropic").as_deref(), Some("openai/gpt-x"));
+        assert_eq!(model_arg(""), None);
+        assert_eq!(model_arg("haiku").as_deref(), Some("anthropic/claude-haiku-5-5"));
+        assert_eq!(model_arg("anthropic/claude-opus-5-5").as_deref(), Some("anthropic/claude-opus-5-5"));
+        assert_eq!(model_arg("openai/gpt-x").as_deref(), Some("openai/gpt-x"));
     }
 
     #[test]
@@ -2290,12 +2244,7 @@ mod tests {
     fn parses_real_captured_pi_question_extension_ui_requests() {
         let capture = include_str!("../../../fixtures/pi/pi-1.7.0-rpc-question.capture.txt");
         let mut p = PiParser::new();
-        let mut evs = Vec::new();
-        for line in capture.lines() {
-            if let Some(json_line) = line.strip_prefix("<< ") {
-                evs.extend(p.feed_line(json_line));
-            }
-        }
+        let evs = replay(&mut p, capture);
         // Fire-and-forget setStatus lines are ignored silently; the two AskUserQuestion requests
         // become PermissionRequested events with their full questions payloads.
         assert_eq!(evs.len(), 2, "{evs:?}");
@@ -2320,8 +2269,7 @@ mod tests {
         assert!(p.feed_line(r#"{"type":"extension_ui_request","id":"n-1","method":"notify","message":"hi"}"#).is_empty());
     }
 
-    /// A [`Handler`] for a stand-in pi (`/bin/sh -c script`) that is never pumped, with a short
-    /// startup-question grace.
+    /// A [`Handler`] for a stand-in pi (`/bin/sh -c script`) that is never pumped.
     fn handler_over(script: &str) -> (Handler, Arc<Proc>) {
         let Spawned { proc, stdin, .. } = proc::spawn(&SpawnSpec { bin: PathBuf::from("/bin/sh"), args: vec!["-c".into(), script.into()], path_env: Some("/usr/bin:/bin".into()), ..Default::default() }).unwrap();
         let shared = Arc::new(Shared {
@@ -2362,12 +2310,7 @@ mod tests {
     fn parses_real_captured_pi_tool_gate_and_task_create() {
         let capture = include_str!("../../../fixtures/pi/pi-1.7.0-rpc-tool-gate.capture.txt");
         let mut p = PiParser::new();
-        let mut evs = Vec::new();
-        for line in capture.lines() {
-            if let Some(json_line) = line.strip_prefix("<< ") {
-                evs.extend(p.feed_line(json_line));
-            }
-        }
+        let evs = replay(&mut p, capture);
         // The captured TaskCreate call needs no permission: ToolStarted, no PermissionRequested.
         assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolStarted { name, .. } if name == "TaskCreate")), "{evs:?}");
         assert!(!evs.iter().any(|e| matches!(e, AgentEvent::PermissionRequested { tool, .. } if tool == "TaskCreate")));
@@ -2456,12 +2399,7 @@ mod tests {
     fn parses_real_captured_pi_set_model_session() {
         let capture = include_str!("../../../fixtures/pi/pi-1.7.0-rpc-set-model.capture.txt");
         let mut p = PiParser::new();
-        let mut evs = Vec::new();
-        for line in capture.lines() {
-            if let Some(json_line) = line.strip_prefix("<< ") {
-                evs.extend(p.feed_line(json_line));
-            }
-        }
+        let evs = replay(&mut p, capture);
         assert!(evs.iter().any(|e| matches!(e, AgentEvent::ModelChanged { model, available_levels, .. } if model == "google/gemini-4-neon" && available_levels == &vec!["low".to_string(), "medium".to_string(), "high".to_string(), "xhigh".to_string()])), "{evs:?}");
         assert!(matches!(evs.last(), Some(AgentEvent::TurnEnded { reason: EndReason::Completed, final_text, .. }) if final_text.trim() == "cobalt"), "{evs:?}");
     }
@@ -2517,58 +2455,52 @@ mod tests {
         assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolOutput { id, output } if id == "c1" && output == "18:23:02 info ready\n")), "{evs:?}");
     }
 
-    #[test]
-    fn coordinator_ext_enforces_max_tool_turns_and_worktree_boundary() {
-        let dir = std::env::temp_dir().join(format!("loom-coord-ext-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let wt = dir.join("wt");
-        let repo = dir.join("repo");
-        let outside = dir.join("outside.txt");
-        std::fs::create_dir_all(&wt).unwrap();
-        std::fs::create_dir_all(&repo).unwrap();
-        std::fs::write(wt.join("ok.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(repo.join("lib.rs"), "pub fn ok() {}\n").unwrap();
-        std::fs::write(&outside, "secret\n").unwrap();
+    /// Load the coordinator extension in node from `dir`, with `cwd` as the target folder and
+    /// `roots` as the extra read root. `script` sees its `handlers` and prints one JSON value.
+    fn run_coordinator_ext(dir: &Path, cwd: &Path, roots: Option<&Path>, max_turns: &str, script: &str) -> Value {
         let ext = dir.join("loom-coordinator.mjs");
         let schema = dir.join("schema.json");
         std::fs::write(&ext, LOOM_COORDINATOR_EXT).unwrap();
         std::fs::write(&schema, r#"{"type":"object"}"#).unwrap();
-        let script = r#"
+        let load = r#"
             import { pathToFileURL } from "node:url";
             const { default: mod } = await import(pathToFileURL(process.argv[1]).href);
             const handlers = {};
-            const pi = {
-              on(ev, fn) { handlers[ev] = fn; },
-              registerTool() {},
-            };
-            mod(pi);
-            handlers.turn_start();
-            const r1 = handlers.tool_call({ toolName: "read", input: { path: "ok.rs" } });
-            const rRepo = handlers.tool_call({ toolName: "read", input: { path: "../repo/lib.rs" } });
-            const rOut = handlers.tool_call({ toolName: "read", input: { path: "../outside.txt" } });
-            handlers.turn_start();
-            const r2 = handlers.tool_call({ toolName: "grep", input: { path: "." } });
-            handlers.turn_start();
-            const rOver = handlers.tool_call({ toolName: "read", input: { path: "ok.rs" } });
-            const rBadAction = handlers.tool_call({ toolName: "loom_respond", input: { say: "x", actions: [{ type: "start_thread", title: "Only title" }] } });
-            const rRespond = handlers.tool_call({ toolName: "loom_respond", input: { say: "x", actions: [{ type: "start_thread", title: "T", prompt: "P" }] } });
-            console.log(JSON.stringify({ r1: r1 ?? null, rRepo: rRepo ?? null, rOut, r2: r2 ?? null, rOver, rBadAction, rRespond }));
+            mod({ on(ev, fn) { handlers[ev] = fn; }, registerTool() {} });
+            const call = (toolName, input) => handlers.tool_call({ toolName, input }) ?? null;
         "#;
-        let out = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", script, &ext.to_string_lossy()])
-            .current_dir(&wt)
+        let mut cmd = std::process::Command::new("node");
+        cmd.args(["--input-type=module", "-e", &format!("{load}{script}"), &ext.to_string_lossy()])
+            .current_dir(cwd)
             .env(SCHEMA_FILE_ENV, &schema)
-            .env(MAX_TOOL_TURNS_ENV, "2")
-            .env(ALLOWED_READ_ROOTS_ENV, &repo)
-            .output();
-        let _ = std::fs::remove_dir_all(&dir);
-        let Ok(out) = out else { return };
+            .env(MAX_TOOL_TURNS_ENV, max_turns)
+            .env_remove(ALLOWED_READ_ROOTS_ENV);
+        if let Some(roots) = roots {
+            cmd.env(ALLOWED_READ_ROOTS_ENV, roots);
+        }
+        let out = cmd.output().expect("node must be available to test LOOM_COORDINATOR_EXT");
         assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(v["r1"].is_null(), "turn 1 inside worktree allowed: {v}");
-        assert!(v["rRepo"].is_null(), "path inside LOOM_ALLOWED_READ_ROOTS allowed: {v}");
-        assert_eq!(v["rOut"]["block"], true, "path outside roots blocked: {v}");
-        assert!(v["r2"].is_null(), "turn 2 inside worktree allowed: {v}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    #[test]
+    fn coordinator_ext_enforces_max_tool_turns_and_checks_loom_respond() {
+        let dir = std::env::temp_dir().join(format!("loom-coord-ext-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = run_coordinator_ext(&dir, &dir, None, "2", r#"
+            handlers.turn_start();
+            const r1 = call("read", { path: "ok.rs" });
+            handlers.turn_start();
+            const r2 = call("grep", { path: "." });
+            handlers.turn_start();
+            const rOver = call("read", { path: "ok.rs" });
+            const rBadAction = call("loom_respond", { say: "x", actions: [{ type: "start_thread", title: "Only title" }] });
+            const rRespond = call("loom_respond", { say: "x", actions: [{ type: "start_thread", title: "T", prompt: "P" }] });
+            console.log(JSON.stringify({ r1, r2, rOver, rBadAction, rRespond }));
+        "#);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v["r1"].is_null() && v["r2"].is_null(), "turns 1 and 2 allowed: {v}");
         assert_eq!(v["rOver"]["block"], true, "turn 3 exceeds cap of 2: {v}");
         assert_eq!(v["rBadAction"]["block"], true, "incomplete action blocked in-turn: {v}");
         assert!(v["rBadAction"].get("terminate").is_none(), "incomplete action must not terminate: {v}");
@@ -2601,24 +2533,15 @@ mod tests {
         std::fs::write(&outside, "outside secret\n").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, target_dir.join("escape-link.txt")).unwrap();
-        let ext = dir.join("loom-coordinator.mjs");
-        let schema = dir.join("schema.json");
-        std::fs::write(&ext, LOOM_COORDINATOR_EXT).unwrap();
-        std::fs::write(&schema, r#"{"type":"object"}"#).unwrap();
         let script = r#"
-            import { pathToFileURL } from "node:url";
-            const { default: mod } = await import(pathToFileURL(process.argv[1]).href);
-            const handlers = {};
-            mod({ on(ev, fn) { handlers[ev] = fn; }, registerTool() {} });
             handlers.turn_start();
-            const call = (toolName, input) => handlers.tool_call({ toolName, input }) ?? null;
             console.log(JSON.stringify({
               inTarget: call("read", { path: "plan.md" }),
               inTargetDot: call("ls", { path: "." }),
               inTargetRepo: call("read", { path: "../target-repo/lib.rs" }),
               siblingProj: call("read", { path: "../requester-proj/secret.md" }),
               outsideRel: call("read", { path: "../outside.txt" }),
-              outsideAbs: call("read", { file_path: process.argv[2] }),
+              outsideAbs: call("read", { file_path: process.cwd() + "/../outside.txt" }),
               outsideHome: call("find", { path: "~", pattern: "*.md" }),
               symlinkEscape: call("read", { path: "escape-link.txt" }),
               grepGlobEscape: call("grep", { pattern: "secret", glob: "../*.txt" }),
@@ -2626,16 +2549,7 @@ mod tests {
             }));
         "#;
         // Mode 1: LOOM_ALLOWED_READ_ROOTS set to target_repo -> target_dir + target_repo allowed, everything else blocked.
-        let with_repo = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", script, &ext.to_string_lossy(), &outside.to_string_lossy()])
-            .current_dir(&target_dir)
-            .env(SCHEMA_FILE_ENV, &schema)
-            .env(MAX_TOOL_TURNS_ENV, "3")
-            .env(ALLOWED_READ_ROOTS_ENV, &target_repo)
-            .output()
-            .expect("node must be available to test LOOM_COORDINATOR_EXT");
-        assert!(with_repo.status.success(), "node failed: {}", String::from_utf8_lossy(&with_repo.stderr));
-        let v1: Value = serde_json::from_slice(&with_repo.stdout).unwrap();
+        let v1 = run_coordinator_ext(&dir, &target_dir, Some(&target_repo), "3", script);
         assert!(v1["inTarget"].is_null() && v1["inTargetDot"].is_null(), "reads inside target dir allowed: {v1}");
         assert!(v1["inTargetRepo"].is_null(), "read inside target repo allowed: {v1}");
         for key in ["siblingProj", "outsideRel", "outsideAbs", "outsideHome", "symlinkEscape", "grepGlobEscape", "dirEscape"] {
@@ -2643,17 +2557,8 @@ mod tests {
         }
 
         // Mode 2: LOOM_ALLOWED_READ_ROOTS unset (zero-repo target) -> only target_dir allowed; target_repo and all outside paths blocked.
-        let unset_env = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", script, &ext.to_string_lossy(), &outside.to_string_lossy()])
-            .current_dir(&target_dir)
-            .env(SCHEMA_FILE_ENV, &schema)
-            .env(MAX_TOOL_TURNS_ENV, "3")
-            .env_remove(ALLOWED_READ_ROOTS_ENV)
-            .output()
-            .expect("node must be available to test LOOM_COORDINATOR_EXT");
+        let v2 = run_coordinator_ext(&dir, &target_dir, None, "3", script);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(unset_env.status.success(), "node failed: {}", String::from_utf8_lossy(&unset_env.stderr));
-        let v2: Value = serde_json::from_slice(&unset_env.stdout).unwrap();
         assert!(v2["inTarget"].is_null() && v2["inTargetDot"].is_null(), "zero-repo target dir reads allowed: {v2}");
         for key in ["inTargetRepo", "siblingProj", "outsideRel", "outsideAbs", "outsideHome", "symlinkEscape", "grepGlobEscape", "dirEscape"] {
             assert_eq!(v2[key]["block"], true, "unset env (zero-repo): {key} must be blocked: {v2}");

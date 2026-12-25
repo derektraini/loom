@@ -13,7 +13,7 @@ use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{self, Term, TermMode};
+use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
@@ -326,10 +326,6 @@ impl Session {
     /// The shared screen model. Hold the lock briefly: the IO thread parses under it.
     pub fn term(&self) -> &Arc<FairMutex<Term<Proxy>>> {
         &self.term
-    }
-
-    pub fn mode(&self) -> TermMode {
-        *self.term.lock().mode()
     }
 
     /// Bytes to the shell (keys, paste, commands).

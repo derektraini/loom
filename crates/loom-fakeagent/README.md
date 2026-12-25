@@ -27,7 +27,7 @@ let calls = loom_fakeagent::invocations(&log_dir);   // what the app actually se
 | `pi.rs` | The pi mode: `--mode rpc` (long-lived) and `--mode json` (one-shot). |
 | `scenario.rs` | Loads the scenario file and matches `when` rules. |
 | `store.rs` | The invocation log and the per-session state that outlive one process. |
-| `native.rs` | Writes pi's own session store in its real on-disk format, for resume tests. |
+| `native.rs` | Reads and appends to pi's own session files in their real on-disk format, for resume tests. |
 
 ## Invocations it answers
 
@@ -54,7 +54,6 @@ It accepts every other flag and only logs it.
 | `LOOM_ROLE` | `coordinator` or `thread`: which rules apply. The engine sets it. The default is `thread` for sessions and `coordinator` for one-shots. |
 | `LOOM_THREAD_ID` | The value that `when.thread` matches. |
 | `LOOM_OUTBOX` | The folder that the `outbox` step writes into. |
-| `PI_CODING_AGENT_DIR` | If set, it writes native session records (`src/native.rs`) for resume tests. It never falls back to the real `~/.pi`. |
 
 ## Scenario format
 
@@ -84,14 +83,13 @@ An unknown key never matches, so a typo cannot turn a rule into a catch-all. A r
 | key | effect |
 |---|---|
 | `"envelope": {...}` | With Loom's `loom_respond` extension (a schema one-shot), it calls `loom_respond` with the object, streamed as `toolcall_delta` chunks. Without it, it writes a fenced ```` ```json ```` text answer. |
-| `"text": "..."` | A plain text answer with no `structured_output`, for the fenced-JSON fallback path. |
-| `"fail": "message"` | A `result` with `subtype:"success"` and `is_error:true`. A one-shot then exits 1. |
-| `"exit_code": n` | The process exits after `init`, with no `result`. |
+| `"text": "..."` | A plain text answer with no `loom_respond` call, for the fenced-JSON fallback path. |
+| `"fail": "message"` | An error stop with this message. A one-shot then exits 1. |
+| `"exit_code": n` | The process exits with this code before it answers. |
 | `"hang": true` | It never answers (for timeout tests). It still obeys an interrupt. |
 | `"ignore_abort": true` | With `hang`. The turn hangs inside a tool call. It acknowledges an abort but never ends the turn. Only a signal ends the process. |
 | `"delay_ms": n` | It waits before any of the above. You can combine it with them. |
 | `"wait_for": "/path"` | It waits until the file exists before any of the above. An interrupt ends the wait. |
-| `"usage": {...}` | Overrides `result.usage` fields. It also accepts `total_cost_usd` and `context_window`. |
 
 ### `"script": [ ...steps ]` (usually thread rules)
 
@@ -100,7 +98,6 @@ The steps run in order. The stream has the shape of the real CLI's stream.
 | step | effect |
 |---|---|
 | `{"text":"...","delay_ms":20,"repeat":1}` | One assistant text message, streamed as deltas. With `repeat > 1`, it writes `text` once per tick, `delay_ms` apart: a long turn that you can interrupt. |
-| `{"thinking":"..."}` | A thinking block (deltas and message). |
 | `{"tool":"Bash","input":{...},"ask_permission":true,"result":"ok","is_error":false}` | A tool call. See the next list. |
 | `{"fs":{"write":"rel/path","content":"..."}}` | Writes a file relative to the cwd. |
 | `{"git_commit":"message"}` | Runs `git add -A && git commit -m` in the cwd as `fake <fake@example.invalid>`. |
@@ -109,8 +106,8 @@ The steps run in order. The stream has the shape of the real CLI's stream.
 | `{"sleep_ms":n}` | Waits. An interrupt ends the wait. |
 | `{"wait_for":"/path"}` | Waits until the file exists. An interrupt ends the wait. |
 | `{"rate_limit":{"status":"rejected","resets_in_secs":2}}` | Ends the run on a usage-limit error. A reset time (`resets_in_secs` or `resets_at`) reaches Loom through `__loom_retry_after__` like a 429 `retry-after`. With none, or `"no_reset": true`, resume is manual. A `status` other than `rejected` does nothing (pi has no meter events). |
-| `{"result_error":"text"}` | Ends the turn with `is_error:true` and this text. |
-| `{"exit":3}` | The process exits at once, mid-turn, with no `result`. |
+| `{"result_error":"text"}` | Ends the turn with an error stop and this text. |
+| `{"exit":3}` | The process exits at once, mid-turn. |
 | `{"extension_ui_dialog":{"method":"confirm","title":"..."}}` | A third-party pi extension opens a blocking dialog (`extension_ui_request`). It waits for the answer and logs it under `ui_dialogs`. |
 
 A `tool` step works like this:
@@ -136,8 +133,8 @@ A `tool` step works like this:
 - **Interrupt.** An `abort` at any time ends the running turn. An `abort` that arrives before the run starts aborts it.
 - **Steering.** Matches real pi 1.7 (`fixtures/pi/pi-1.7.0-rpc-steer.capture.txt`). A mid-turn steer runs at the next tool boundary (`steered`, `at: "tool"`, reply `Noted: <text>`). Queued messages at turn end run as an inner turn (`at: "end"`, `followed_up`). Each run ends with `agent_settled`, and remaining messages log under `dropped`.
 - **stdin EOF.** It exits 0 once idle. It finishes a turn in progress first.
-- **Usage.** Every turn reports `{input_tokens:100, output_tokens:20, cache_read_input_tokens:1000, cache_creation_input_tokens:50}`. `total_cost_usd` is **cumulative for each session id across respawns** (+0.001 per turn, kept in the state folder), so tests can check delta accounting. One-shots report a flat `0.0005`. `contextWindow` is 200000.
-- **Ids.** Ids are deterministic for each process: `msg_fake_000001`, `toolu_fake_000002`, `perm_fake_000003`, and so on. A run with no session id gets `pi-fake-<log index>`, with the index in 6 digits (`pi-fake-000001`).
+- **Usage.** Every assistant message reports `{input:100, output:20, cacheRead:1000, cacheWrite:50}` and a cost of `0.001`. The session cost is **cumulative for each session id across respawns** (kept in the state folder), so tests can check delta accounting.
+- **Ids.** A run with no session id gets `pi-fake-<log index>`, with the index in 6 digits (`pi-fake-000001`).
 
 ## Invocation log (`$FAKEAGENT_LOG/<n>.json`)
 
@@ -150,7 +147,7 @@ It rewrites the log as input arrives, so a test can read it while the process ru
   "prompt": "one-shots only: the whole stdin",
   "stdin": [ { "type": "prompt", "message": "…" }, { "type": "extension_ui_response", … } ],
   "turns": [ { "turn": 3, "rule": 12, "text": "the message" } ],
-  "permissions": [ { "request_id": "perm_fake_000003", "tool": "Bash", "behavior": "allow", "session": true, "response": { … } } ] }
+  "permissions": [ { "req": "…", "tool": "bash", "response": { … } } ] }
 ```
 
 `env` holds only the variables that start with `LOOM_`. `turns[].rule` is the index of the matched rule. `null` means the default behaviour. Some runs add `steered`, `followed_up`, `dropped`, `model_changes`, `thinking_changes`, `ui_dialogs`, and `tool_blocked`.
@@ -163,4 +160,4 @@ It rewrites the log as input arrives, so a test can read it while the process ru
 ./bin/agent-cli test -p loom-fakeagent
 ```
 
-The unit tests cover scenario matching (`src/scenario.rs`), the pi mode (`src/pi.rs`), and native session-store records (`src/native.rs`). The `loom-engine`, `loom-core`, `loom-app`, and `loomctl` integration tests cover the behaviour end to end.
+The unit tests cover scenario matching (`src/scenario.rs`). The `loom-engine`, `loom-core`, `loom-app`, and `loomctl` integration tests cover the behaviour end to end.

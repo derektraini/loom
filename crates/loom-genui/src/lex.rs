@@ -116,38 +116,18 @@ fn lex_number(b: &[char], i: &mut usize, line: usize) -> Result<Token, ParseErro
     }
 }
 
-fn lex_at(b: &[char], i: &mut usize, line: usize, streaming: bool) -> Result<Option<Token>, ParseError> {
+/// A name after a sigil (`@` or `$`). `missing` is the error when no name follows it.
+fn lex_sigil(b: &[char], i: &mut usize, line: usize, streaming: bool, tok: fn(String) -> Tok, missing: &str) -> Result<Option<Token>, ParseError> {
     let start = *i + 1;
     let mut j = start;
     while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == '_') {
         j += 1;
     }
     if j == start {
-        return if streaming && j == b.len() {
-            Ok(None)
-        } else {
-            err(line, "`@` must be followed by a built-in or action name")
-        };
+        return if streaming && j == b.len() { Ok(None) } else { err(line, missing) };
     }
     *i = j;
-    Ok(Some(Token { tok: Tok::At(b[start..j].iter().collect()), line }))
-}
-
-fn lex_var(b: &[char], i: &mut usize, line: usize, streaming: bool) -> Result<Option<Token>, ParseError> {
-    let start = *i + 1;
-    let mut j = start;
-    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == '_') {
-        j += 1;
-    }
-    if j == start {
-        return if streaming && j == b.len() {
-            Ok(None)
-        } else {
-            err(line, "`$` must be followed by a variable name (e.g. `$env`)")
-        };
-    }
-    *i = j;
-    Ok(Some(Token { tok: Tok::Var(b[start..j].iter().collect()), line }))
+    Ok(Some(Token { tok: tok(b[start..j].iter().collect()), line }))
 }
 
 fn lex_punct(b: &[char], i: &mut usize, line: usize) -> Result<Option<Token>, ParseError> {
@@ -206,11 +186,11 @@ pub(crate) fn lex(src: &str, streaming: bool) -> Result<Vec<Token>, ParseError> 
                 Some(tok) => out.push(tok),
                 None => break,
             },
-            '@' => match lex_at(&b, &mut i, line, streaming)? {
+            '@' => match lex_sigil(&b, &mut i, line, streaming, Tok::At, "`@` must be followed by a built-in or action name")? {
                 Some(tok) => out.push(tok),
                 None => break,
             },
-            '$' => match lex_var(&b, &mut i, line, streaming)? {
+            '$' => match lex_sigil(&b, &mut i, line, streaming, Tok::Var, "`$` must be followed by a variable name (e.g. `$env`)")? {
                 Some(tok) => out.push(tok),
                 None => break,
             },

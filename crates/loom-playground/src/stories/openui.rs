@@ -3,12 +3,12 @@
 //! parse-fallback inspection.
 
 use crate::side;
-use crate::stories::ui_stage_frame;
+use crate::stories::{demo_state, ui_stage_frame};
 use loom_app::bridge;
 use loom_app::state::UiState;
 use loom_app::theme;
 use loom_app::view::openui::{self, ActionTarget};
-use loom_core::model::{Project, ProjectStatus};
+use loom_core::model::ProjectStatus;
 use rune::{Cx, El, Story, TextEdit, Tx, col, row, text};
 use rune_kit::{ButtonVariant, TextArea};
 
@@ -122,51 +122,7 @@ pub fn story() -> Story<UiState> {
 }
 
 fn init() -> UiState {
-    let mut s = bridge::initial_state(bridge::Boot { home: None, providers: None, hub: false });
-    s.current = Some("demo".to_owned());
-    s.projects.push(Project {
-        id: "p-demo".to_owned(),
-        slug: "demo".to_owned(),
-        name: "Checkout redesign".to_owned(),
-        icon: String::new(),
-        goal: String::new(),
-        status: ProjectStatus::Active,
-        created: 0,
-        coordinator: None,
-        threads: None,
-        advisor: None,
-        advisor_review: None,
-        permission_mode: None,
-        max_parallel_threads: None,
-        require_go_ahead: None,
-        auto_continue_on_limit: None,
-        memory_enabled: None,
-        notifications: None,
-        pull_requests: None,
-        pr_landing_mode: None,
-        safeguard_nudge: None,
-        autopilot: None,
-        autopilot_advisor_threshold: None,
-        autopilot_max_loops: None,
-        autopilot_fix_verification: None,
-        autopilot_rebase_policy: None,
-        repos: Vec::new(),
-        env: Default::default(),
-        next_thread: 1,
-        fuse_day: 0,
-        fuse_count: 0,
-        always_allow_tools: Vec::new(),
-        outside_grants: Vec::new(),
-        permission_policy: Default::default(),
-        pre_tool: None,
-        worktree_root: None,
-        freeze_new_threads: false,
-        prompt_snapshots: false,
-        land_in_order: false,
-        is_tour: false,
-        cross_project_policy: None,
-        trusted_query_pairs: Vec::new(),
-    });
+    let mut s = demo_state();
     s.draft = TextEdit::new(PRESET_RELEASE);
     s.set_lab(OpenUiLab::default());
     s

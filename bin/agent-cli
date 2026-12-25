@@ -23,6 +23,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT / "scripts"))
+from check_tla_sync import HUB_PROTOCOL_FILES, TLA_SPEC_FILES  # noqa: E402
+
 HOME = Path.home()
 CANONICAL_HOST = "github.com"
 CANONICAL_REPO = "github.com/derektraini/loom"
@@ -527,6 +530,16 @@ def _workspace_reverse_deps(env):
     return closure
 
 
+def _worktree_files():
+    """Paths with staged, unstaged or untracked changes."""
+    files = set()
+    for args in (["diff", "--name-only"], ["diff", "--cached", "--name-only"], ["ls-files", "--others", "--exclude-standard"]):
+        rc, out, _ = sh(["git", *args])
+        if rc == 0:
+            files.update(l.strip() for l in out.splitlines() if l.strip())
+    return files
+
+
 def _changed_files_and_ref(base=None):
     """Return (changed paths, the git ref they are diffed against)."""
     if base:
@@ -534,11 +547,7 @@ def _changed_files_and_ref(base=None):
         if rc == 0:
             rc2, mb, _ = sh(["git", "merge-base", base, "HEAD"])
             return [l.strip() for l in out.splitlines() if l.strip()], (mb.strip() if rc2 == 0 else None)
-    files = set()
-    for cmd in (["git", "diff", "--name-only"], ["git", "diff", "--cached", "--name-only"], ["git", "ls-files", "--others", "--exclude-standard"]):
-        rc, out, _ = sh(cmd)
-        if rc == 0:
-            files.update(l.strip() for l in out.splitlines() if l.strip())
+    files = _worktree_files()
     if files:
         return sorted(files), "HEAD"
     # Clean tree: fall back to HEAD~1 so `--changed` still works right after a commit.
@@ -546,10 +555,6 @@ def _changed_files_and_ref(base=None):
     if rc == 0:
         return [l.strip() for l in out.splitlines() if l.strip()], "HEAD~1"
     return [], None
-
-
-def _changed_files(base=None):
-    return _changed_files_and_ref(base)[0]
 
 
 def _verify_rows(text):
@@ -717,10 +722,6 @@ PASS_RECORD = ROOT / "evidence" / "gate" / "pass.json"
 CODE_PATHSPEC = [".", ":(exclude)*.md", ":(exclude)docs", ":(exclude).claude"]
 # A base move that touches one of these can change how the code builds or what the gate checks.
 REBASE_HARNESS = HARNESS_FILES | {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "scripts/env.sh", "scripts/deferred.json"}
-
-
-def _is_code_path(f):
-    return not (f.endswith(".md") or f.startswith(("docs/", ".claude/")))
 
 
 def _git_lines(args):
@@ -1041,26 +1042,10 @@ def apply_gate_budget(env, slots=None, ncpu=None):
     return defaults
 
 
-def _darwin_user_temp_dir():
-    """Return macOS `_CS_DARWIN_USER_TEMP_DIR` via libc `confstr` (Python's `os.confstr` lacks it)."""
-    if sys.platform != "darwin":
-        return None
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None)
-        buf = ctypes.create_string_buffer(1024)
-        n = libc.confstr(65537, buf, len(buf))
-        if 0 < n <= len(buf):
-            return buf.value.decode("utf-8", errors="surrogateescape") or None
-    except (OSError, AttributeError, ValueError):
-        pass
-    return None
-
-
 def gate_lock_dir():
     """The per-user Darwin temp dir is the one folder that thread sandboxes and terminal panes both
     can write and lock (Loom Dev's folder and the repo .git are read-only inside a thread sandbox)."""
-    tmp = _darwin_user_temp_dir()
+    tmp = _load_verify_module()._darwin_user_temp_dir() if sys.platform == "darwin" else None
     return Path(tmp or os.environ.get("TMPDIR") or "/tmp")
 
 
@@ -1078,11 +1063,6 @@ def gate_lock_paths(slots=None, env=None):
         return [p.parent / f"{p.stem}-slot-{i}{p.suffix}" for i in range(n_slots)]
     base = gate_lock_dir()
     return [base / f"loom-gate-slot-{i}.lock" for i in range(n_slots)]
-
-
-def gate_lock_path():
-    """First machine-wide gate slot path."""
-    return gate_lock_paths()[0]
 
 
 def acquire_gate_slot():
@@ -1173,13 +1153,6 @@ def ensure_gate_slot(a):
     return a._gate_waited
 
 
-TLA_SPEC_FILES = {
-    ".claude/skills/verify-hub-protocol/spec/LoomHubProtocol.tla",
-    ".claude/skills/verify-hub-protocol/spec/LoomHubProtocol.cfg",
-    ".claude/skills/verify-hub-protocol/spec/view.mjs",
-}
-
-
 def _is_tla_trigger(path):
     return path in HUB_PROTOCOL_FILES or path in TLA_SPEC_FILES or (
         path.startswith(".claude/skills/verify-hub-protocol/") and path.endswith((".tla", ".cfg"))
@@ -1194,15 +1167,7 @@ def _gate_tla_candidates(changed, use_changed, base_ref):
     """Files to inspect for conditional TLC execution in gate."""
     if use_changed:
         return list(changed)
-    files = set()
-    for cmd in (
-        ["git", "diff", "--name-only"],
-        ["git", "diff", "--cached", "--name-only"],
-        ["git", "ls-files", "--others", "--exclude-standard"],
-    ):
-        rc, out, _ = sh(cmd)
-        if rc == 0:
-            files.update(l.strip() for l in out.splitlines() if l.strip())
+    files = _worktree_files()
     for ref in (base_ref, "main"):
         if not ref:
             continue
@@ -1233,7 +1198,6 @@ def _cmd_gate(a):
         emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
         return
     _clean_test_git_env(env)
-    env["LOOM_NO_BASELINE"] = "1"
     if a.jobs is not None:
         env["LOOM_JOBS"] = str(max(1, a.jobs))
     apply_gate_budget(env)
@@ -1643,18 +1607,16 @@ def cmd_playground(a):
         emit(a, {"ok": True, "count": len(stories), "rows": rows})
         return
 
+    extra = []
+    for flag, value in (("--variant", a.variant), ("--theme", a.theme), ("--size", a.size), ("--stage", a.stage)):
+        if value:
+            extra += [flag, value]
+
     if a.snap or a.tree:
         cmd = [str(pg_bin), "--playground"]
         if a.story:
             cmd.append(a.story)
-        if a.variant:
-            cmd += ["--variant", a.variant]
-        if a.theme:
-            cmd += ["--theme", a.theme]
-        if a.size:
-            cmd += ["--size", a.size]
-        if a.stage:
-            cmd += ["--stage", a.stage]
+        cmd += extra
         if a.snap:
             Path(a.snap).parent.mkdir(parents=True, exist_ok=True)
             cmd += ["--snap", a.snap]
@@ -1690,15 +1652,6 @@ def cmd_playground(a):
         cmd.append("--release")
     if a.story:
         cmd.append(a.story)
-    extra = []
-    if a.variant:
-        extra += ["--variant", a.variant]
-    if a.theme:
-        extra += ["--theme", a.theme]
-    if a.size:
-        extra += ["--size", a.size]
-    if a.stage:
-        extra += ["--stage", a.stage]
     if extra:
         cmd += ["--"] + extra
     p = subprocess.run(cmd, cwd=ROOT, env=env)
@@ -1836,15 +1789,6 @@ def cmd_pr(a):
 
 
 # ---------- rules ----------
-
-HUB_PROTOCOL_FILES = {
-    "crates/loom-core/src/hub/threads.rs",
-    "crates/loom-core/src/hub/maint.rs",
-    "crates/loom-core/src/hub/mod.rs",
-    "crates/loom-core/src/hub/checkpoints.rs",
-    "crates/loom-core/src/hub/pr.rs",
-    "crates/loom-core/src/thread_fsm.rs",
-}
 
 PATH_RULES = [
     (
@@ -2202,6 +2146,36 @@ def _blaze_bin(role, env=None):
     return p if rc == 0 and p and Path(p).is_file() else None
 
 
+def _need_blaze(a, role, env):
+    """The path of a Blaze binary; reports the failure and returns None when it is not installed."""
+    path = _blaze_bin(role, env=env)
+    if not path:
+        fail()
+        why = "blaze_query_not_installed" if role == "query" else "blaze_not_installed"
+        emit(a, {"ok": False, "why": why, "fix": "./bin/agent-cli blaze install"})
+    return path
+
+
+def _run_blaze(a, cmd, why, env, digits=2):
+    """Run `cmd` and return (secs, stdout, stderr); reports the failure and returns None on an error exit."""
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+    secs = round(time.monotonic() - t0, digits)
+    if rc != 0:
+        fail()
+        emit(a, {"ok": False, "cmd": " ".join(cmd), "secs": secs, "why": why,
+                 "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]]})
+        return None
+    return secs, out, err
+
+
+def _json_or_raw(out):
+    try:
+        return json.loads(out)
+    except ValueError:
+        return {"raw": out.splitlines()}
+
+
 def _is_known_blaze_gap_error(kind, loc, msg):
     return (
         kind == "macro-call-failed"
@@ -2288,10 +2262,8 @@ def _run_blaze_check(a):
         return
 
     env = os.environ.copy()
-    bin_path = _blaze_bin("compiler", env=env)
+    bin_path = _need_blaze(a, "compiler", env)
     if not bin_path:
-        fail()
-        emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
         return
 
     cmd = [bin_path, "check", "--view", "agent"]
@@ -2378,10 +2350,8 @@ def _run_blaze_test(a):
     if fake.is_file() and "LOOM_FAKEAGENT_BIN" not in env:
         env["LOOM_FAKEAGENT_BIN"] = str(fake)
 
-    bin_path = _blaze_bin("compiler", env=env)
+    bin_path = _need_blaze(a, "compiler", env)
     if not bin_path:
-        fail()
-        emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
         return
 
     cmd = [bin_path, "test", "-p", pkg]
@@ -2459,10 +2429,8 @@ def _run_blaze_test(a):
 
 def cmd_query(a):
     env = os.environ.copy()
-    bin_path = _blaze_bin("query", env=env)
+    bin_path = _need_blaze(a, "query", env)
     if not bin_path:
-        fail()
-        emit(a, {"ok": False, "why": "blaze_query_not_installed", "fix": "./bin/agent-cli blaze install"})
         return
 
     cmd = [bin_path, "query", a.expr]
@@ -2475,26 +2443,13 @@ def cmd_query(a):
     if a.json and not a.names:
         cmd.append("--json")
 
-    t0 = time.monotonic()
-    rc, out, err = sh(cmd, env=env, timeout=a.timeout)
-    secs = round(time.monotonic() - t0, 3)
-    if rc != 0:
-        fail()
-        emit(a, {
-            "ok": False,
-            "cmd": " ".join(cmd),
-            "secs": secs,
-            "why": "blaze_query_failed",
-            "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
-        })
+    ran = _run_blaze(a, cmd, "blaze_query_failed", env, digits=3)
+    if not ran:
         return
+    secs, out, _err = ran
 
     if a.json and not a.names:
-        try:
-            payload = json.loads(out)
-        except ValueError:
-            payload = {"raw": out.splitlines()}
-        emit(a, {"ok": True, "expr": a.expr, "secs": secs, "result": payload})
+        emit(a, {"ok": True, "expr": a.expr, "secs": secs, "result": _json_or_raw(out)})
         return
 
     lines = [l for l in out.splitlines() if l.strip()]
@@ -2570,10 +2525,8 @@ def cmd_blaze(a):
             fail()
             emit(a, {"ok": False, "why": why, "fix": fix})
             return
-        bin_path = _blaze_bin("compiler", env=env)
+        bin_path = _need_blaze(a, "compiler", env)
         if not bin_path:
-            fail()
-            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
             return
         cmd = [bin_path, "run", "-p", a.pkg]
         if a.bin:
@@ -2600,10 +2553,8 @@ def cmd_blaze(a):
         return
 
     if act == "inspect":
-        bin_path = _blaze_bin("compiler", env=env)
+        bin_path = _need_blaze(a, "compiler", env)
         if not bin_path:
-            fail()
-            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
             return
         cmd = [bin_path, "inspect", a.target, "--edition", "2024"]
         if a.lines:
@@ -2616,25 +2567,12 @@ def cmd_blaze(a):
             cmd.append("--no-outline")
         if a.json:
             cmd.append("--json")
-        t0 = time.monotonic()
-        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
-        secs = round(time.monotonic() - t0, 2)
-        if rc != 0:
-            fail()
-            emit(a, {
-                "ok": False,
-                "cmd": " ".join(cmd),
-                "secs": secs,
-                "why": "blaze_inspect_failed",
-                "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
-            })
+        ran = _run_blaze(a, cmd, "blaze_inspect_failed", env)
+        if not ran:
             return
+        secs, out, _err = ran
         if a.json:
-            try:
-                payload = json.loads(out)
-            except ValueError:
-                payload = {"raw": out.splitlines()}
-            emit(a, {"ok": True, "target": a.target, "secs": secs, "result": payload})
+            emit(a, {"ok": True, "target": a.target, "secs": secs, "result": _json_or_raw(out)})
             return
         lines = out.splitlines()
         emit(a, {
@@ -2647,10 +2585,8 @@ def cmd_blaze(a):
         return
 
     if act == "why":
-        bin_path = _blaze_bin("compiler", env=env)
+        bin_path = _need_blaze(a, "compiler", env)
         if not bin_path:
-            fail()
-            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
             return
         cmd = [bin_path, "why", a.path]
         t0 = time.monotonic()
@@ -2669,10 +2605,8 @@ def cmd_blaze(a):
         return
 
     if act == "codemod":
-        bin_path = _blaze_bin("query", env=env)
+        bin_path = _need_blaze(a, "query", env)
         if not bin_path:
-            fail()
-            emit(a, {"ok": False, "why": "blaze_query_not_installed", "fix": "./bin/agent-cli blaze install"})
             return
         cmd = [bin_path, "codemod"]
         if a.pattern:
@@ -2691,25 +2625,12 @@ def cmd_blaze(a):
             cmd.append("--apply")
         if a.json:
             cmd.append("--json")
-        t0 = time.monotonic()
-        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
-        secs = round(time.monotonic() - t0, 2)
-        if rc != 0:
-            fail()
-            emit(a, {
-                "ok": False,
-                "cmd": " ".join(cmd),
-                "secs": secs,
-                "why": "blaze_codemod_failed",
-                "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
-            })
+        ran = _run_blaze(a, cmd, "blaze_codemod_failed", env)
+        if not ran:
             return
+        secs, out, err = ran
         if a.json:
-            try:
-                payload = json.loads(out)
-            except ValueError:
-                payload = {"raw": out.splitlines()}
-            emit(a, {"ok": True, "applied": bool(a.apply), "secs": secs, "result": payload})
+            emit(a, {"ok": True, "applied": bool(a.apply), "secs": secs, "result": _json_or_raw(out)})
             return
         lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
         emit(a, {

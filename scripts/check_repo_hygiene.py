@@ -168,8 +168,8 @@ def _iter_repo_text_files(root):
     return scan_paths
 
 
-def _scan_personal(root, today=None):
-    issues = []
+def _repo_lines(root):
+    """(path, line number, line) of every scanned text file. The two files that hold the patterns are left out."""
     for p in _iter_repo_text_files(root):
         rel = p.relative_to(root).as_posix()
         if rel in ("scripts/check_repo_hygiene.py", "scripts/test_checks.py"):
@@ -179,53 +179,51 @@ def _scan_personal(root, today=None):
         except OSError:
             continue
         for i, line in enumerate(text.splitlines(), 1):
-            m = PERSONAL_RE.search(line)
-            if m and not _allowed(line, "personal_identifier", today):
-                issues.append({
-                    "rule": "personal_identifier",
-                    "file": rel,
-                    "line": i,
-                    "detail": (
-                        f"personal identifier `{m.group(0)}`; "
-                        "scrub or replace with a generic placeholder"
-                    ),
-                })
+            yield rel, i, line
+
+
+def _scan_personal(lines, today):
+    issues = []
+    for rel, i, line in lines:
+        m = PERSONAL_RE.search(line)
+        if m and not _allowed(line, "personal_identifier", today):
+            issues.append({
+                "rule": "personal_identifier",
+                "file": rel,
+                "line": i,
+                "detail": (
+                    f"personal identifier `{m.group(0)}`; "
+                    "scrub or replace with a generic placeholder"
+                ),
+            })
     return issues
 
 
-def _scan_expired_allows(root, today):
+def _scan_expired_allows(lines, today):
     issues = []
-    for p in _iter_repo_text_files(root):
-        rel = p.relative_to(root).as_posix()
-        if rel in ("scripts/check_repo_hygiene.py", "scripts/test_checks.py"):
+    for rel, i, line in lines:
+        m = ALLOW_RE.search(line)
+        if not m:
             continue
-        try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for i, line in enumerate(text.splitlines(), 1):
-            m = ALLOW_RE.search(line)
-            if not m:
-                continue
-            rule, date_str = m.group(1), m.group(2)
-            expiry = _parse_expiry(date_str)
-            if expiry is None:
-                issues.append({
-                    "rule": "expired_hygiene_allow",
-                    "file": rel,
-                    "line": i,
-                    "detail": f"hygiene-allow for `{rule}` has invalid expiry date `{date_str}`",
-                })
-            elif expiry < today:
-                issues.append({
-                    "rule": "expired_hygiene_allow",
-                    "file": rel,
-                    "line": i,
-                    "detail": (
-                        f"hygiene-allow for `{rule}` expired on {date_str} "
-                        f"(today is {today.isoformat()}); fix the underlying issue or renew with a reason"
-                    ),
-                })
+        rule, date_str = m.group(1), m.group(2)
+        expiry = _parse_expiry(date_str)
+        if expiry is None:
+            issues.append({
+                "rule": "expired_hygiene_allow",
+                "file": rel,
+                "line": i,
+                "detail": f"hygiene-allow for `{rule}` has invalid expiry date `{date_str}`",
+            })
+        elif expiry < today:
+            issues.append({
+                "rule": "expired_hygiene_allow",
+                "file": rel,
+                "line": i,
+                "detail": (
+                    f"hygiene-allow for `{rule}` expired on {date_str} "
+                    f"(today is {today.isoformat()}); fix the underlying issue or renew with a reason"
+                ),
+            })
     return issues
 
 
@@ -285,8 +283,9 @@ def scan_repo(root=ROOT, today=None):
                 issues.extend(_scan_tabs_scrolls_false(rel, prod, ref_day))
                 if test_part:
                     issues.extend(_scan_test_git_config(rel, test_part, test_start, ref_day))
-    issues.extend(_scan_personal(root, ref_day))
-    issues.extend(_scan_expired_allows(root, ref_day))
+    lines = list(_repo_lines(root))
+    issues.extend(_scan_personal(lines, ref_day))
+    issues.extend(_scan_expired_allows(lines, ref_day))
     issues.extend(_scan_flaky_expiry(root, ref_day))
     return issues
 

@@ -6,9 +6,6 @@
 //! reaped, however old.
 
 use std::collections::HashMap;
-use std::fmt;
-
-use crate::session::Session;
 
 /// Idle sessions kept alive before the least recently used one is ended.
 pub const IDLE_CAP: usize = 16;
@@ -61,19 +58,13 @@ impl ScopeKey {
         self.base_str().split(':').nth(1).unwrap_or("")
     }
 
-    /// The thread id when this scope is a thread (`thread:<slug>:<tid>` or `#<pane>`), else `None`.
+    /// The thread id when this scope is a thread (`thread:<slug>:<tid>`, any pane), else `None`.
     pub fn thread_id(&self) -> Option<&str> {
         let mut parts = self.base_str().splitn(3, ':');
         (parts.next() == Some("thread"))
             .then(|| parts.nth(1))
             .flatten()
             .filter(|s| !s.is_empty())
-    }
-}
-
-impl fmt::Display for ScopeKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
     }
 }
 
@@ -85,21 +76,12 @@ pub trait Managed {
     fn end(&self);
 }
 
-impl Managed for Session {
-    fn busy(&self) -> bool {
-        self.is_busy()
-    }
-    fn end(&self) {
-        self.kill();
-    }
-}
-
 struct Entry<S> {
     session: S,
     used: u64,
 }
 
-pub struct Manager<S: Managed = Session> {
+pub struct Manager<S: Managed> {
     entries: HashMap<ScopeKey, Entry<S>>,
     cap: usize,
     tick: u64,
@@ -158,7 +140,8 @@ impl<S: Managed> Manager<S> {
         }
     }
 
-    /// Add a session (ending any it replaces), then reap. Sibling split panes of `key.base()`
+    /// Add a session (ending any it replaces), then end idle sessions, least recently used
+    /// first, until at most `cap` idle ones remain. Sibling split panes of `key.base()`
     /// are never evicted by this insert. Returns the scopes that were ended.
     pub fn insert(&mut self, key: ScopeKey, session: S) -> Vec<ScopeKey> {
         let protect = key.base();
@@ -166,15 +149,6 @@ impl<S: Managed> Manager<S> {
         if let Some(old) = self.entries.insert(key, Entry { session, used: self.tick }) {
             old.session.end();
         }
-        self.reap_except(Some(&protect))
-    }
-
-    /// End idle sessions, least recently used first, until at most `cap` idle ones remain.
-    pub fn reap(&mut self) -> Vec<ScopeKey> {
-        self.reap_except(None)
-    }
-
-    fn reap_except(&mut self, protect_base: Option<&ScopeKey>) -> Vec<ScopeKey> {
         let total_idle = self.entries.values().filter(|e| !e.session.busy()).count();
         if total_idle <= self.cap {
             return Vec::new();
@@ -182,7 +156,7 @@ impl<S: Managed> Manager<S> {
         let mut candidates: Vec<(u64, ScopeKey)> = self
             .entries
             .iter()
-            .filter(|(k, e)| !e.session.busy() && protect_base.is_none_or(|b| k.base() != *b))
+            .filter(|(k, e)| !e.session.busy() && k.base() != protect)
             .map(|(k, e)| (e.used, k.clone()))
             .collect();
         candidates.sort();
@@ -210,18 +184,6 @@ impl<S: Managed> Manager<S> {
             }
             None => false,
         }
-    }
-
-    /// Scopes running a job, for the quit confirm ("2 terminal commands are running").
-    pub fn busy(&self) -> Vec<&ScopeKey> {
-        let mut v: Vec<&ScopeKey> = self
-            .entries
-            .iter()
-            .filter(|(_, e)| e.session.busy())
-            .map(|(k, _)| k)
-            .collect();
-        v.sort();
-        v
     }
 
     /// App quit: hang up every shell. Returns how many were ended.

@@ -30,11 +30,7 @@ impl Scenario {
         };
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read scenario {}: {e}", path.to_string_lossy()))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("scenario {} is not valid JSON: {e}", path.to_string_lossy()))?;
-        let rules = if let Value::Array(a) = &v {
-            a.clone()
-        } else {
-            v["rules"].as_array().cloned().ok_or_else(|| format!("scenario {} has no \"rules\" array", path.to_string_lossy()))?
-        };
+        let rules = v["rules"].as_array().cloned().ok_or_else(|| format!("scenario {} has no \"rules\" array", path.to_string_lossy()))?;
         Ok(Scenario { rules })
     }
 

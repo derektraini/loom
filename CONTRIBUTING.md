@@ -165,7 +165,7 @@ The static checks enforce these rules:
 | `tooltips` | Every icon-only button comes from `theme::icon_button`, with a label and a tooltip. |
 | `truncation` | All cut-short text goes through `trunc.rs` (middle, end, or wrap). |
 | `design_drift` | `DESIGN.md` values match `theme.rs`. |
-| `design_rules` | Ratchets `DESIGN.md` rules for Loom Indigo pills and code links, 24 pt row icon buttons, and one Contrast button per region. |
+| `design_rules` | Enforces `DESIGN.md` rules for Loom Indigo pills and code links, 24 pt row icon buttons, and one Contrast button per region. |
 | `design_lints` | Blocks raw `Color::rgb`/`rgba`/`hex`, `ease_in`, >300 ms durations outside `theme.rs`/allowlist, raw `t-NNNN` in `view/` `text()`, and direct `localtime_r`/`strftime` in `crates/loom-app/src/`. |
 | `script_tests` | Unit tests for the static check scripts, `agent-cli` helpers, and `scripts/env.sh`. The tests run in six processes at the same time. |
 | `boundaries` | Enforces import boundaries. `loom-app/src/model` never imports Rune. Pure `loom-core` modules never import `crate::hub`, `std::fs`, or `std::process`. `view/` never imports `loom_core::store`, `std::fs`, `std::process`, or `rune_kit::{Dialog,Toast}` outside `view/dialog.rs`. |

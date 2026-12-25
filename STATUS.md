@@ -147,7 +147,6 @@ Brief: t-0069 (terminal pane).
 - Composer braid: the "+N more" count (`composer-scope-more`) is a label, not a button.
 - `runnable` inline detection checks only the first word, so a `PATH` name in prose (`make sense of it`) can match. Clicking still requires a menu choice to run.
 - `pre_tool` policy scripts are tested under `node` via `fakeagent`. No real-pi smoke check runs them yet.
-- Every Loom-owned `DESIGN.md` rule debt item in `scripts/check_design_rules.py` is at 0. Only upstream `rune-kit`'s gutter `+` (`"comment on this line"`) stays in `KNOWN_DUPLICATES` for multi-line drag.
 - In prose, a thread link shows its state only through ink and tooltip, because Rune Markdown can wrap a dot away from its label.
 - A bare thread id without `@` stays an id in agent prose. Hub user-facing lines always use thread titles. Typing `@t-0025` by hand keeps plain text. Only picking from the `@` list creates a chip.
 
@@ -173,17 +172,9 @@ Brief: t-0069 (terminal pane).
   `review-file-toggle:<fi>` is keyboard-focusable with file-scoped labels. `decorate_row` adds
   keyboard-focusable `diff-comment` buttons. Only `rune-kit`'s gutter `+` stays in
   `KNOWN_DUPLICATES` for multi-line drag.
-- Accessibility audit (`ui_a11y_bridge.rs`): every scene in `scenes::SCENES` passes ARIA,
-  disclosure focus, and control-naming checks.
 - The app is not notarized, because this Mac has no Developer ID Application certificate.
   `scripts/dist.sh` notarizes, staples, and checks the disk image once a certificate and a
   notarytool profile exist (see [docs/releasing.md](docs/releasing.md)).
-- `scripts/sign.sh` signs builds with the builder's Apple Development identity when there is one,
-  so permissions survive rebuilds. Without one, builds are ad-hoc signed, and macOS treats each
-  rebuild as a new app for permissions.
-- `scripts/release.sh` automates releases without notarization (`--no-notarize`). It checks
-  clean `main` and `gate`, builds the signed DMG, checks SHA-256, tags `vX.Y.Z`, and publishes the
-  GitHub Release. Pass `--dry-run` to preview ([docs/releasing.md](docs/releasing.md)).
 - `main` does not compile on Linux: `builds.rs`, `hub/away.rs` and `loom-term/src/session.rs` call
   macOS-only APIs with no fallback. With those three stubbed, 27 tests still fail there (app
   bundles, code signing, process listing). Judge those tests on a Mac.
@@ -192,6 +183,18 @@ Brief: t-0069 (terminal pane).
 - Known heavy-load races: a message sent right after a worker crash can hit the dying process
   and end as "delivery uncertain" (`hub_peer::resume_picks_a_failed_thread_up…`). Also, the
   liveness check can report "disappeared" before the exit event arrives.
+
+### Generative UI, left out on purpose
+
+Loom's `openui` took ideas from BetterUI but leaves these out:
+
+- Themes and a themes page: `DESIGN.md` is the only palette.
+- Remote media (`Image`, `Gallery`, `Video`): it would fetch URLs the model picks, which breaks "Local".
+- Password fields: a model must never collect secrets in a chat card.
+- State shared between cards (`@shared`): it complicates replay, checkpoints and revert. `$var` stays inside one card.
+- A `Saved` panel and an import dialog: they repeat Plan, Files, Library and Memory.
+- `Kanban`, `DiffCard`, nested `Code` and `Markdown`, and consumer widgets: Loom draws these natively or does not need them.
+- Dropping unknown components in silence: a settled block that does not parse must fail (`loomctl smoke r26`).
 
 ### Lint ratchet (turn on after the simplify cuts)
 
@@ -204,18 +207,13 @@ defaults until code is clean at 5 arguments and complexity 150.
 
 | Lint | Hits | Note |
 |---|---|---|
-| `wildcard_enum_match_arm`, `match_wildcard_for_single_variants` | **deny** (5 `#[expect]` on external `rune::Key`) | Enabled at `deny` in `[workspace.lints.clippy]`. Every Loom enum variant is named explicitly so a new variant breaks the build. |
-| `struct_excessive_bools` (`max-struct-bools = 2`) | **deny** (5 `#[expect]` on persisted JSON schemas) | Enabled at `deny` in `[workspace.lints.clippy]`. Internal bool clusters refactored to enums, bitflags, and cohesive sub-structs. |
-| `too_many_lines` (60) | **deny** (0 `#[expect]`) | Enabled at `deny` in `[workspace.lints.clippy]`. Every production and integration-test function stays `<= 60` lines via cohesive helper extraction. |
 | `cognitive_complexity` (10) | 104 | Small functions. |
 | `too_many_arguments` (5 instead of 7), `type_complexity` (150 instead of 250) | 67, 35 | Pass a type, or name the alias. |
-| `unwrap_used` | **deny** (0 `#[expect]`) | Denied in `[workspace.lints.clippy]`. Production uses poison-safe locks and `?` propagation. Integration test helpers stay exempt via `#[cfg(test)]` in `clippy.toml`. |
-| `expect_used`, `unwrap_in_result`, `panic`, `unreachable` | **deny** (0 `#[expect]`) | Denied in `[workspace.lints.clippy]` with zero `#[expect]` silencers. Production uses `?` and fallible helpers. Test helpers carry `#[cfg(test)]`. |
 | `indexing_slicing`, `string_slice`, `let_underscore_must_use`, `cast_possible_truncation`, `cast_sign_loss`, `excessive_nesting` | 675, 276, 249, 91, 47, 1219 | Last. Count again after the cuts. |
 | `wildcard_imports`, `pub_use`, `multiple_inherent_impl`, `match_same_arms`, `redundant_clone`, `needless_pass_by_value`, `option_if_let_else`, `map_unwrap_or` | 33, 10, 20, 13, 42, 43, 77, 272 | Dead and duplicate code. |
 | rustc `unreachable_pub`, `unused_qualifications` | 105, 179 | `unreachable_pub` finds `pub` items nobody outside the module uses. |
 
-**Typed on-disk fields, still open (simplify P2.2).** `ConvEntry` and `TranscriptItem` still rewrite through `read_jsonl` and `write_jsonl`, which skip a line they cannot read. `Suggestion.kind` stays a string because the library writes `safeguard` there.
+**Typed on-disk fields, still open (simplify P2.2).** `Suggestion.kind` stays a string because the library writes `safeguard` there.
 
 ## Not proved
 

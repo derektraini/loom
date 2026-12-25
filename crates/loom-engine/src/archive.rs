@@ -1,7 +1,7 @@
 //! Per-thread archive of raw CLI stdout lines, with size cap and rotation.
 //!
 //! Loom's normalized transcript keeps what the UI shows; this archive keeps the verbatim stdout
-//! stream emitted by `claude` or `pi` (one line per record) so protocol issues can be diagnosed
+//! stream emitted by `pi` (one line per record) so protocol issues can be diagnosed
 //! after the fact. Writing is best-effort: an I/O error never interrupts a live worker session.
 //!
 //! Files open lazily on the first `write_line` in the stdout reader thread so spawning a session
@@ -61,14 +61,9 @@ impl RawArchive {
     }
 
     fn rotate(&mut self) {
-        if let Some(mut f) = self.file.take() {
-            let _ = f.flush();
-        }
+        self.file = None;
         let _ = fs::rename(&self.path, Self::backup_path(&self.path));
-        if let Ok(f) = OpenOptions::new().create(true).append(true).open(&self.path) {
-            self.written = f.metadata().map(|m| m.len()).unwrap_or(0);
-            self.file = Some(f);
-        }
+        self.open_append();
     }
 
     /// Write one raw stdout line (appending `\n`), rotating first if the file would exceed the cap.
@@ -77,21 +72,19 @@ impl RawArchive {
             self.open_append();
         }
         let need = line.len() as u64 + 1;
-        if self.max_bytes > 0 {
-            // Re-read the on-disk size before rotating so a brief overlap with an earlier reader
-            // (after force-stop, handoff, or restart) sees rotations or growth from the other
-            // writer instead of rotating twice on a stale local counter.
-            let disk_len = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-            if disk_len < self.written {
-                // Another writer rotated or truncated the file out from under our handle: reopen.
-                self.file = None;
-                self.open_append();
-            } else {
-                self.written = disk_len;
-            }
-            if self.written > 0 && self.written.saturating_add(need) > self.max_bytes {
-                self.rotate();
-            }
+        // Re-read the on-disk size before rotating so a brief overlap with an earlier reader
+        // (after force-stop, handoff, or restart) sees rotations or growth from the other
+        // writer instead of rotating twice on a stale local counter.
+        let disk_len = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        if disk_len < self.written {
+            // Another writer rotated or truncated the file out from under our handle: reopen.
+            self.file = None;
+            self.open_append();
+        } else {
+            self.written = disk_len;
+        }
+        if self.written > 0 && self.written.saturating_add(need) > self.max_bytes {
+            self.rotate();
         }
         let Some(f) = self.file.as_mut() else { return };
         let mut buf = Vec::with_capacity(line.len() + 1);
@@ -105,12 +98,6 @@ impl RawArchive {
     /// Record a marker when the stream reader dropped a line over `MAX_RECORD_BYTES`.
     pub fn write_oversized(&mut self, bytes: usize) {
         self.write_line(&format!("{{\"_loom\":\"oversized\",\"bytes\":{bytes}}}"));
-    }
-
-    pub fn flush(&mut self) {
-        if let Some(f) = self.file.as_mut() {
-            let _ = f.flush();
-        }
     }
 }
 
@@ -131,7 +118,6 @@ impl LineHandler for ArchivingHandler {
     }
 
     fn eof(&mut self, code: Option<i32>, stderr_tail: &[String]) -> Vec<AgentEvent> {
-        self.archive.flush();
         self.inner.eof(code, stderr_tail)
     }
 }
@@ -166,7 +152,6 @@ mod tests {
         assert!(!path.exists(), "open must not touch disk on the hub thread");
         a.write_line("line-0001");
         a.write_line("line-0002");
-        a.flush();
         drop(a);
 
         // Re-opening appends and picks up the existing on-disk size before rotating.
@@ -174,19 +159,16 @@ mod tests {
         // Writing a third 10-byte line exceeds 20 → rotates to raw.jsonl.1.
         a.write_line("line-0003");
         a.write_line("line-0004");
-        a.flush();
         assert_eq!(fs::read_to_string(&backup1).unwrap(), "line-0001\nline-0002\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "line-0003\nline-0004\n");
 
         // Another rotation overwrites raw.jsonl.1, bounding total disk use.
         a.write_line("line-0005");
-        a.flush();
         assert_eq!(fs::read_to_string(&backup1).unwrap(), "line-0003\nline-0004\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "line-0005\n");
 
         // An oversized-record marker rotates again when it crosses the cap and is kept intact.
         a.write_oversized(99999);
-        a.flush();
         assert_eq!(fs::read_to_string(&backup1).unwrap(), "line-0005\n");
         let active = fs::read_to_string(&path).unwrap();
         assert!(active.contains("\"_loom\":\"oversized\",\"bytes\":99999"), "{active}");
@@ -205,18 +187,15 @@ mod tests {
         let mut old_writer = RawArchive::with_max_bytes(path.clone(), 20);
         old_writer.write_line("aaaaaaaaa"); // 10 bytes
         old_writer.write_line("bbbbbbbbb"); // 20 bytes
-        old_writer.flush();
 
         // A new session rotates the file while old_writer still holds its open handle.
         let mut new_writer = RawArchive::with_max_bytes(path.clone(), 20);
         new_writer.write_line("ccccccccc"); // rotates a+b into .1, writes c (10 bytes)
-        new_writer.flush();
         assert_eq!(fs::read_to_string(&backup1).unwrap(), "aaaaaaaaa\nbbbbbbbbb\n");
 
         // old_writer sees disk_len (10) < self.written (20), reopens the new file, and appends
         // without clobbering .1 with a second rotation.
         old_writer.write_line("ddddddddd"); // 10 + 10 == 20: fits without rotating
-        old_writer.flush();
         assert_eq!(fs::read_to_string(&backup1).unwrap(), "aaaaaaaaa\nbbbbbbbbb\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "ccccccccc\nddddddddd\n");
     }
@@ -228,6 +207,5 @@ mod tests {
         // Passing a directory as the log file path cannot open for writing, and never panics.
         let mut bad = RawArchive::with_max_bytes(dir.clone(), 100);
         bad.write_line("ignored");
-        bad.flush();
     }
 }

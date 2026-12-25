@@ -354,16 +354,7 @@ fn r9(s: &mut S) -> Check {
 }
 
 fn r10(s: &mut S) -> Check {
-    let pi = loom_engine::pi::Pi::resolve().probe();
-    if pi.path.is_none() {
-        return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
-    }
-    if !pi.usable() {
-        return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
-    }
-    let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    s.hub.send(Command::UpdateProject { slug: "smoke".into(), edit: ProjectEdit::Threads(choice) });
-    s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.as_ref().is_some_and(|t| t.provider == "pi")))?;
+    let pi = use_pi()?;
     s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Pi ping".into(), prompt: "Do not use any tools. Reply with the single word PONG and remember the word BANANA.".into(), repo: None });
     s.wait("the pi turn", 240, |s| s.settled("t-0001"))?;
     let t = s.thread("t-0001").ok_or("no thread")?;
@@ -391,7 +382,7 @@ fn r10(s: &mut S) -> Check {
     Ok(format!("pi {} thread streamed PONG, usage {} in / {} out tokens (cost {:?}), follow-up resumed the session and recalled BANANA", pi.version.unwrap_or_default(), u.input, u.output, u.cost_usd))
 }
 
-/// P1: the activity stream behind the strip, from a real `claude` tool call.
+/// P1: the activity stream behind the strip, from a real `pi` tool call.
 fn r11(s: &mut S) -> Check {
     long_running(s)?;
     let named = |s: &S| s.events.iter().rev().find_map(|e| if let UiEvent::Activity { items, .. } = e { items.iter().find(|a| a.tid == "t-0001").cloned() } else { None });
@@ -406,7 +397,7 @@ fn r11(s: &mut S) -> Check {
     Ok(format!("a real Bash call was named {:?} with its turn start; the list emptied when the turn ended", a.action))
 }
 
-/// P3: Enter while a real `claude` turn runs steers that turn (no second turn).
+/// P3: Enter while a real `pi` turn runs steers that turn (no second turn).
 fn r13(s: &mut S) -> Check {
     long_running(s)?;
     s.hub.send(Command::Send { slug: "smoke".into(), target: Target::Thread("t-0001".into()), text: "One more instruction for this same task: when the command has finished, end your reply with the single word BANANA.".into(), mode: SendMode::Steer });
@@ -433,16 +424,7 @@ fn r13(s: &mut S) -> Check {
 
 /// P3: the same for a real `pi` thread, through pi's own steering channel.
 fn r14(s: &mut S) -> Check {
-    let pi = loom_engine::pi::Pi::resolve().probe();
-    if pi.path.is_none() {
-        return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
-    }
-    if !pi.usable() {
-        return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
-    }
-    let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    s.hub.send(Command::UpdateProject { slug: "smoke".into(), edit: ProjectEdit::Threads(choice) });
-    s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.as_ref().is_some_and(|t| t.provider == "pi")))?;
+    let pi = use_pi()?;
     s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Pi long task".into(), prompt: format!("Run exactly this shell command with your bash tool, in the foreground, and nothing else: `{LONG_COMMAND}`. When it finishes reply DONE."), repo: None });
     let running = |s: &S| s.thread("t-0001").is_some_and(|t| t.state.kind() == StateKind::Working) && s.store.transcript("smoke", "t-0001").iter().any(|i| i.tool_call().is_some_and(|c| c.status == ToolStatus::Running));
     s.wait("the pi thread in its tool call", 180, |s| running(s) || s.settled("t-0001"))?;
@@ -468,7 +450,7 @@ fn r14(s: &mut S) -> Check {
     Ok(format!("pi {} accepted a mid-run steer on its RPC steering channel: one settled run, and the reply shows it", pi.version.unwrap_or_default()))
 }
 
-/// P4: checkpoints and revert with a real `claude` thread in a real worktree.
+/// P4: checkpoints and revert with a real `pi` thread in a real worktree.
 fn r15(s: &mut S) -> Check {
     use loom_core::checkpoint::{Checkpoint, RevertWhat, list_refs};
     s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Hello file".into(), prompt: "Create a file named hello.txt containing exactly the text hello. Do not commit it. Then report.".into(), repo: Some("demo".into()) });
@@ -514,7 +496,7 @@ fn r15(s: &mut S) -> Check {
     Ok(format!("{} hidden refs; the turn's snapshot held an untracked file; files reverted to the start and back; chat reverted to the start ran on a fresh session, which answered {:?} when asked whether it had created a file", refs.len(), clip(&said.replace('\n', " "), 40)))
 }
 
-/// P5: a diff comment sent to a real `claude` thread is addressed in its worktree.
+/// P5: a diff comment sent to a real `pi` thread is addressed in its worktree.
 fn r16(s: &mut S) -> Check {
     s.hub.send(Command::StartThread { slug: "smoke".into(), title: "Greeting file".into(), prompt: "Create a file named greeting.txt whose only line is the word hello. Do not commit it. Then report.".into(), repo: Some("demo".into()) });
     s.wait("the first turn", 240, |s| s.settled("t-0001"))?;
@@ -652,7 +634,7 @@ fn r25(s: &mut S) -> Check {
 
 /// Standalone deterministic `TodoWrite` plumbing check on real pi (extension -> Hub -> UI).
 fn r25b(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     r25_plumbing(s, "t-0001").map(|d| format!("pi {} TodoWrite plumbing: {d}", pi.version.unwrap_or_default()))
 }
 
@@ -686,7 +668,7 @@ fn r24(s: &mut S) -> Check {
     Ok(format!("revision {} with sections {heads:?}, {done} of {total} steps done, {} linked to threads ({linked:?}; {threads} thread(s) started)", meta.revision, linked.len()))
 }
 
-/// A real claude thread asks a question mid-turn with AskUserQuestion: the card opens with the
+/// A real pi thread asks a question mid-turn with AskUserQuestion: the card opens with the
 /// model's own question and options, the thread waits on the user, the answer goes back, and the
 /// same turn acts on it.
 fn r22(s: &mut S) -> Check {
@@ -736,7 +718,7 @@ fn drive(s: &mut S, tid: &str, what: &str, secs: u64, done: impl Fn(&S) -> bool)
     s.wait(what, 5, done)
 }
 
-/// A real claude thread that needs a decision ends its turn with a needs_input report: the
+/// A real pi thread that needs a decision ends its turn with a needs_input report: the
 /// decision card has the model's own question, 2 to 4 options and a recommendation, and picking
 /// one starts the next turn on it. Says what the model wrote, to judge how well it fills a card.
 fn r23(s: &mut S) -> Check {
@@ -814,8 +796,8 @@ fn r26(base: &Path, model: Option<&str>) -> anyhow::Result<Check> {
     })
 }
 
-/// Run this project's threads on pi (haiku, low effort), or say why pi cannot run.
-fn use_pi(s: &mut S) -> Result<loom_engine::Probe, String> {
+/// The installed pi, or why it cannot run. `boot_model` already sets threads to pi on low effort.
+fn use_pi() -> Result<loom_engine::Probe, String> {
     let pi = loom_engine::pi::Pi::resolve().probe();
     if pi.path.is_none() {
         return Err("BLOCKED pi is not installed (LOOM_PI_BIN unset and `pi` not on PATH)".into());
@@ -823,9 +805,6 @@ fn use_pi(s: &mut S) -> Result<loom_engine::Probe, String> {
     if !pi.usable() {
         return Err(format!("BLOCKED pi is not ready: {}", pi.problems.join("; ")));
     }
-    let choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    s.hub.send(Command::UpdateProject { slug: "smoke".into(), edit: ProjectEdit::Threads(choice) });
-    s.wait("pi as the thread provider", 10, |s| s.store.load_project("smoke").is_ok_and(|p| p.threads.as_ref().is_some_and(|t| t.provider == "pi")))?;
     Ok(pi)
 }
 
@@ -880,7 +859,7 @@ fn drive_r27_permissions(s: &mut S) -> Result<R27Trace, String> {
 /// the user, the tool is not shown running, and Allow runs it; a write outside the home folder
 /// opens an always-ask card, and Deny keeps the file from being written.
 fn r27(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     // Outside the home folder, not a temp folder (those count as inside), and writable: a write
     // here that slipped past the gate would really land.
     let outside = PathBuf::from("/Users/Shared").join(unique("loom-smoke-outside"));
@@ -930,7 +909,7 @@ fn r27(s: &mut S) -> Check {
 /// Pi-only rollout gate: r22 on a real pi thread (the question card from Loom's bundled pi
 /// extension, answered, and acted on in the same turn).
 fn r28(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     r22(s).map(|d| format!("pi {}: {d}", pi.version.unwrap_or_default()))
 }
 
@@ -938,7 +917,7 @@ fn r28(s: &mut S) -> Check {
 /// `$LOOM_OUTBOX` (the thread's `outbox/` under `LOOM_HOME`, outside its worktree) and lists it in
 /// its report, and Loom files it in the project library.
 fn r30(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     s.hub.send(Command::StartThread {
         slug: "smoke".into(),
         title: "Deliverable".into(),
@@ -962,7 +941,7 @@ fn r30(s: &mut S) -> Check {
 /// Hub delivers it to a second live pi thread, wakes it for turn 2, and the receiver acts on the
 /// delivered payload in its worktree.
 fn r31(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     s.hub.send(Command::StartThread {
         slug: "smoke".into(),
         title: "Receiver".into(),
@@ -1049,7 +1028,7 @@ fn verify_soak_finish(s: &S, wt: &Path, turns: usize, sid: &str, version: Option
 /// (`LOOM_SOAK_TURNS`, default 4), committing incremental work each turn and verifying session
 /// continuity, checkpoints, usage accounting, and end-of-soak memory recall.
 fn r32(s: &mut S) -> Check {
-    let pi = use_pi(s)?;
+    let pi = use_pi()?;
     let turns: usize = std::env::var("LOOM_SOAK_TURNS").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 2).unwrap_or(4);
     s.hub.send(Command::StartThread {
         slug: "smoke".into(),

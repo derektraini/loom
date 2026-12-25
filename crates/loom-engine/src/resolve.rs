@@ -169,25 +169,7 @@ pub fn query_login_shell(shell: &Path, timeout: Duration) -> Option<String> {
         path_env: Some(current),
         ..Default::default()
     };
-    let crate::proc::Spawned { proc, stdin, mut stdout, mut stderr } = crate::proc::spawn(&spec).ok()?;
-    drop(stdin);
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        bytes
-    });
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut sink = Vec::new();
-        let _ = stderr.read_to_end(&mut sink);
-    });
-    if proc.wait_timeout(timeout).is_none() {
-        proc.terminate();
-        return None;
-    }
-    proc.clear_group();
-    let out = String::from_utf8_lossy(&reader.join().ok()?).into_owned();
+    let (_, out, _) = crate::proc::run_spec_capture(&spec, b"", timeout).ok()?;
     let start = out.rfind(MARK_START)? + MARK_START.len();
     let end = out[start..].find(MARK_END)? + start;
     let path = out[start..end].trim();
@@ -236,7 +218,7 @@ pub fn git_program() -> PathBuf {
         let path = std::env::var("PATH").unwrap_or_default();
         git_behind_stub(&path, std::env::var("LOOM_GIT_SHIM").is_ok_and(|v| v == "1"), || {
             let spec = crate::proc::SpawnSpec { bin: "/usr/bin/xcrun".into(), args: vec!["-f".into(), "git".into()], path_env: Some(path.clone()), ..Default::default() };
-            let (code, out, _) = crate::proc::run_spec_capture(&spec, Duration::from_secs(5)).ok()?;
+            let (code, out, _) = crate::proc::run_spec_capture(&spec, b"", Duration::from_secs(5)).ok()?;
             (code == Some(0)).then(|| PathBuf::from(out.trim()))
         })
     })

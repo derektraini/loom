@@ -59,23 +59,33 @@ ALLOWED_PURE_CORE_FS = {
 TEST_MOD_RE = re.compile(r"^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+", re.M)
 
 # Direct path patterns (match both `use foo::bar` and inline `foo::bar::...`).
-CRATE_HUB_RE = re.compile(r"\bcrate::hub\b")
-CRATE_USE_HUB_RE = re.compile(r"\buse\s+crate::\{[^}]*\bhub\b")
-STD_FS_RE = re.compile(r"\bstd::fs\b")
-STD_USE_FS_RE = re.compile(r"\buse\s+std::\{[^}]*\bfs\b")
-STD_PROCESS_RE = re.compile(r"\bstd::process\b")
-STD_USE_PROCESS_RE = re.compile(r"\buse\s+std::\{[^}]*\bprocess\b")
-STD_NET_RE = re.compile(r"\bstd::net\b")
-STD_USE_NET_RE = re.compile(r"\buse\s+std::\{[^}]*\bnet\b")
-LOOM_GENUI_FORBIDDEN_RE = (
-    (re.compile(r"\bloom_core\b"), "loom_core"),
-    (re.compile(r"\bloom_engine\b"), "loom_engine"),
-    (re.compile(r"\bloom_app\b"), "loom_app"),
+STD_FS_RES = (re.compile(r"\bstd::fs\b"), re.compile(r"\buse\s+std::\{[^}]*\bfs\b"))
+STD_PROCESS_RES = (re.compile(r"\bstd::process\b"), re.compile(r"\buse\s+std::\{[^}]*\bprocess\b"))
+
+# One rule: (patterns, "who must not import what", (file, symbol) pairs that may).
+PURE_CORE_RULES = (
+    ((re.compile(r"\bcrate::hub\b"), re.compile(r"\buse\s+crate::\{[^}]*\bhub\b")), "pure loom-core module must not import crate::hub", ()),
+    (STD_FS_RES, "pure loom-core module must not import std::fs", ALLOWED_PURE_CORE_FS),
+    (STD_PROCESS_RES, "pure loom-core module must not import std::process", ()),
 )
-LOOM_STORE_RE = re.compile(r"\bloom_core::store\b")
-LOOM_USE_STORE_RE = re.compile(r"\buse\s+loom_core::\{[^}]*\bstore\b")
-RUNE_KIT_DIALOG_TOAST_RE = re.compile(r"\brune_kit::(?:Dialog|Toast)\b")
-RUNE_KIT_USE_DIALOG_TOAST_RE = re.compile(r"\buse\s+rune_kit::\{[^}]*\b(?:Dialog|Toast)\b")
+VIEW_RULES = (
+    ((re.compile(r"\bloom_core::store\b"), re.compile(r"\buse\s+loom_core::\{[^}]*\bstore\b")), "view/ must not import loom_core::store", ()),
+    (STD_FS_RES, "view/ must not import std::fs", ()),
+    (STD_PROCESS_RES, "view/ must not import std::process", ()),
+    (
+        (re.compile(r"\brune_kit::(?:Dialog|Toast)\b"), re.compile(r"\buse\s+rune_kit::\{[^}]*\b(?:Dialog|Toast)\b")),
+        "view/ must not import rune_kit::{Dialog, Toast} outside view/dialog.rs",
+        (("crates/loom-app/src/view/dialog.rs", ""),),
+    ),
+)
+GENUI_RULES = (
+    (STD_FS_RES, "loom-genui must not import std::fs", ()),
+    (STD_PROCESS_RES, "loom-genui must not import std::process", ()),
+    ((re.compile(r"\bstd::net\b"), re.compile(r"\buse\s+std::\{[^}]*\bnet\b")), "loom-genui must not import std::net", ()),
+    ((re.compile(r"\bloom_core\b"),), "loom-genui must not import loom_core", ()),
+    ((re.compile(r"\bloom_engine\b"),), "loom-genui must not import loom_engine", ()),
+    ((re.compile(r"\bloom_app\b"),), "loom-genui must not import loom_app", ()),
+)
 
 
 def _strip_comment(line):
@@ -87,97 +97,28 @@ def _prod_only(text):
     return text[: m.start()] if m else text
 
 
-def _scan_pure_core(root):
+def _scan(root, files, name, rules):
+    violations = []
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        prod = _prod_only(path.read_text(encoding="utf-8", errors="ignore"))
+        for lineno, line in enumerate(prod.splitlines(), 1):
+            code = _strip_comment(line)
+            for regexes, message, allowed in rules:
+                if any(rx.search(code) for rx in regexes) and not any(rel == f and sym in code for f, sym in allowed):
+                    violations.append({"rule": name, "file": rel, "line": lineno, "detail": f"{message}: {line.strip()}"})
+    return len(files), violations
+
+
+def _pure_core_files(root):
     core_src = root / "crates/loom-core/src"
     files = []
     for mod in PURE_CORE_MODULES:
         f = core_src / f"{mod}.rs"
         if f.is_file():
             files.append(f)
-        d = core_src / mod
-        if d.is_dir():
-            files.extend(sorted(d.rglob("*.rs")))
-
-    violations = []
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        prod = _prod_only(path.read_text(encoding="utf-8", errors="ignore"))
-        for lineno, line in enumerate(prod.splitlines(), 1):
-            code = _strip_comment(line)
-            if not code.strip():
-                continue
-            if CRATE_HUB_RE.search(code) or CRATE_USE_HUB_RE.search(code):
-                violations.append({
-                    "rule": "pure_core_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"pure loom-core module must not import crate::hub: {line.strip()}",
-                })
-            if STD_FS_RE.search(code) or STD_USE_FS_RE.search(code):
-                allowed = any(
-                    rel == a_rel and sym in code
-                    for a_rel, sym in ALLOWED_PURE_CORE_FS
-                )
-                if not allowed:
-                    violations.append({
-                        "rule": "pure_core_boundary",
-                        "file": rel,
-                        "line": lineno,
-                        "detail": f"pure loom-core module must not import std::fs: {line.strip()}",
-                    })
-            if STD_PROCESS_RE.search(code) or STD_USE_PROCESS_RE.search(code):
-                violations.append({
-                    "rule": "pure_core_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"pure loom-core module must not import std::process: {line.strip()}",
-                })
-    return len(files), violations
-
-
-def _scan_view_boundary(root):
-    view_dir = root / "crates/loom-app/src/view"
-    if not view_dir.is_dir():
-        return 0, []
-    files = sorted(view_dir.rglob("*.rs"))
-    violations = []
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        prod = _prod_only(path.read_text(encoding="utf-8", errors="ignore"))
-        for lineno, line in enumerate(prod.splitlines(), 1):
-            code = _strip_comment(line)
-            if not code.strip():
-                continue
-            if LOOM_STORE_RE.search(code) or LOOM_USE_STORE_RE.search(code):
-                violations.append({
-                    "rule": "view_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"view/ must not import loom_core::store: {line.strip()}",
-                })
-            if STD_FS_RE.search(code) or STD_USE_FS_RE.search(code):
-                violations.append({
-                    "rule": "view_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"view/ must not import std::fs: {line.strip()}",
-                })
-            if STD_PROCESS_RE.search(code) or STD_USE_PROCESS_RE.search(code):
-                violations.append({
-                    "rule": "view_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"view/ must not import std::process: {line.strip()}",
-                })
-            if rel != "crates/loom-app/src/view/dialog.rs":
-                if RUNE_KIT_DIALOG_TOAST_RE.search(code) or RUNE_KIT_USE_DIALOG_TOAST_RE.search(code):
-                    violations.append({
-                        "rule": "view_boundary",
-                        "file": rel,
-                        "line": lineno,
-                        "detail": f"view/ must not import rune_kit::{{Dialog, Toast}} outside view/dialog.rs: {line.strip()}",
-                    })
-    return len(files), violations
+        files.extend(sorted((core_src / mod).rglob("*.rs")))
+    return files
 
 
 def _scan_prod_test_imports(root):
@@ -216,51 +157,6 @@ def _scan_prod_test_imports(root):
     return len(files), violations
 
 
-def _scan_loom_genui(root):
-    genui_dir = root / "crates/loom-genui/src"
-    if not genui_dir.is_dir():
-        return 0, []
-    files = sorted(genui_dir.rglob("*.rs"))
-    violations = []
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        prod = _prod_only(path.read_text(encoding="utf-8", errors="ignore"))
-        for lineno, line in enumerate(prod.splitlines(), 1):
-            code = _strip_comment(line)
-            if not code.strip():
-                continue
-            if STD_FS_RE.search(code) or STD_USE_FS_RE.search(code):
-                violations.append({
-                    "rule": "loom_genui_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"loom-genui must not import std::fs: {line.strip()}",
-                })
-            if STD_PROCESS_RE.search(code) or STD_USE_PROCESS_RE.search(code):
-                violations.append({
-                    "rule": "loom_genui_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"loom-genui must not import std::process: {line.strip()}",
-                })
-            if STD_NET_RE.search(code) or STD_USE_NET_RE.search(code):
-                violations.append({
-                    "rule": "loom_genui_boundary",
-                    "file": rel,
-                    "line": lineno,
-                    "detail": f"loom-genui must not import std::net: {line.strip()}",
-                })
-            for rx, what in LOOM_GENUI_FORBIDDEN_RE:
-                if rx.search(code):
-                    violations.append({
-                        "rule": "loom_genui_boundary",
-                        "file": rel,
-                        "line": lineno,
-                        "detail": f"loom-genui must not import {what}: {line.strip()}",
-                    })
-    return len(files), violations
-
-
 def _zero_scan(counts):
     """One violation per rule that scanned 0 files."""
     return [
@@ -277,10 +173,10 @@ def _zero_scan(counts):
 
 def scan_repo(root=ROOT):
     """Run all boundary checks under `root` and return a structured result dict."""
-    n_core, v_core = _scan_pure_core(root)
-    n_view, v_view = _scan_view_boundary(root)
+    n_core, v_core = _scan(root, _pure_core_files(root), "pure_core_boundary", PURE_CORE_RULES)
+    n_view, v_view = _scan(root, sorted((root / "crates/loom-app/src/view").rglob("*.rs")), "view_boundary", VIEW_RULES)
     n_prod, v_prod = _scan_prod_test_imports(root)
-    n_genui, v_genui = _scan_loom_genui(root)
+    n_genui, v_genui = _scan(root, sorted((root / "crates/loom-genui/src").rglob("*.rs")), "loom_genui_boundary", GENUI_RULES)
     counts = {
         "pure_core_boundary": n_core,
         "view_boundary": n_view,

@@ -77,35 +77,18 @@ RISK_RULES: list[tuple[str, re.Pattern[str], re.Pattern[str]]] = [
 ]
 
 
-def load_env(skip_rust_install: bool = False) -> dict[str, str]:
+def load_env() -> dict[str, str]:
     """Load Loom's build environment via scripts/env.sh so target/toolchain resolution agrees."""
-    env = dict(os.environ)
-    if skip_rust_install:
-        env["LOOM_NO_RUST_INSTALL"] = "1"
-    # Never let host git commit.gpgsign leak into test harnesses run through ingest_rune.
     py = shlex.quote(sys.executable)
     cmd = f'. scripts/env.sh && {py} -c "import os, json; print(json.dumps(dict(os.environ)))"'
-    p = subprocess.run(["bash", "-c", cmd], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+    p = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True, timeout=30)
     if p.returncode != 0:
         raise RuntimeError(f"scripts/env.sh failed (exit {p.returncode}): {p.stderr.strip()}")
-    loaded = json.loads(p.stdout)
-    # Keep LOOM_NO_RUST_INSTALL unset in child processes unless the caller set it.
-    if skip_rust_install and "LOOM_NO_RUST_INSTALL" not in os.environ:
-        loaded.pop("LOOM_NO_RUST_INSTALL", None)
-    return loaded
+    return json.loads(p.stdout)
 
 
 def resolve_paths(env: dict[str, str]) -> tuple[Path, Path, Path]:
-    build_root = Path(env.get("LOOM_BUILD_ROOT") or (ROOT / "target"))
-    own = ROOT / ".loom-target"
-    if env.get("CARGO_TARGET_DIR"):
-        target = Path(env["CARGO_TARGET_DIR"])
-    elif own.is_file():
-        target = Path(own.read_text().strip())
-    elif build_root != ROOT / "target":
-        target = build_root / "target"
-    else:
-        target = ROOT / "target"
+    build_root, target = Path(env["LOOM_BUILD_ROOT"]), Path(env["CARGO_TARGET_DIR"])
     cache = Path(env["LOOM_RUNE_CACHE"]) if env.get("LOOM_RUNE_CACHE") else (build_root / "rune-upstream.git")
     return build_root, target, cache
 
@@ -276,7 +259,7 @@ def run_pin_check(rune_manifest: Path) -> tuple[bool, str]:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    env = load_env(skip_rust_install=True)
+    env = load_env()
     _, _, cache = resolve_paths(env)
     info = current_pin_info()
     ok_pins, pin_msg = run_pin_check(PIN_SNAPSHOT) if PIN_SNAPSHOT.is_file() else (False, f"missing {PIN_SNAPSHOT.relative_to(ROOT)}")
@@ -329,7 +312,7 @@ def classify_text(files: list[str], title: str, body: str = "") -> list[str]:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    env = load_env(skip_rust_install=True)
+    env = load_env()
     _, _, cache = resolve_paths(env)
     info = current_pin_info()
     if len(info["revs"]) != 1:
@@ -553,7 +536,7 @@ def cargo_update_specs(lock_data: dict, rune_url: str, wanted_patches: set[str])
 
 
 def cmd_bump(args: argparse.Namespace) -> int:
-    env = load_env(skip_rust_install=args.offline)
+    env = load_env()
     _, _, cache = resolve_paths(env)
     info = current_pin_info()
 
@@ -642,7 +625,7 @@ def list_scenes(loom_bin: Path, env: dict[str, str]) -> list[str]:
 
 
 def cmd_baseline(args: argparse.Namespace) -> int:
-    env = load_env(skip_rust_install=False)
+    env = load_env()
     _, target, _ = resolve_paths(env)
     loom_bin = target / ("release" if args.release else "debug") / "loom"
     if not args.no_build:
@@ -946,7 +929,7 @@ def cmd_diff_scenes(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    env = load_env(skip_rust_install=False)
+    env = load_env()
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     _, target, _ = resolve_paths(env)

@@ -136,8 +136,3 @@ pub fn copy_btn<S: 'static>(
         .press_scale(theme::motion::PRESS_SCALE)
         .key(key)
 }
-
-/// A wrapped secondary note inside a side-panel section.
-pub fn note(k: &Kit, msg: impl Into<String>) -> El {
-    text(msg.into()).font(k.ty.text_xsmall).color(k.c.text_faint).wrap().w_full()
-}

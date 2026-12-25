@@ -128,51 +128,24 @@ pub fn compute_highlights(
 ) -> Vec<Vec<bool>> {
     let data_rows = if total_last_row && rows.len() > 1 { rows.len() - 1 } else { rows.len() };
     let mut out = vec![vec![false; cols]; rows.len()];
+    // Mark the best number among `cells`, ties included.
+    let mut mark = |cells: &[(usize, usize)], want_max: bool| {
+        let nums: Vec<(usize, usize, f64)> =
+            cells.iter().filter_map(|&(ri, ci)| Some((ri, ci, parse_cell_num(rows[ri].get(ci)?)?))).collect();
+        let Some(best) = nums.iter().map(|n| n.2).reduce(if want_max { f64::max } else { f64::min }) else { return };
+        for (ri, ci, v) in nums {
+            out[ri][ci] = (v - best).abs() < 1e-9;
+        }
+    };
     match mode {
         TableHighlight::Min | TableHighlight::Max => {
-            let want_max = matches!(mode, TableHighlight::Max);
             for ci in 0..cols {
-                let mut best: Option<f64> = None;
-                for row_cells in rows.iter().take(data_rows) {
-                    if let Some(v) = row_cells.get(ci).and_then(|c| parse_cell_num(c)) {
-                        best = Some(match best {
-                            Some(b) if want_max => b.max(v),
-                            Some(b) => b.min(v),
-                            None => v,
-                        });
-                    }
-                }
-                if let Some(b) = best {
-                    for (ri, row_cells) in rows.iter().enumerate().take(data_rows) {
-                        if row_cells.get(ci).and_then(|c| parse_cell_num(c)).is_some_and(|v| (v - b).abs() < 1e-9)
-                            && let Some(slot) = out.get_mut(ri).and_then(|r| r.get_mut(ci))
-                        {
-                            *slot = true;
-                        }
-                    }
-                }
+                mark(&(0..data_rows).map(|ri| (ri, ci)).collect::<Vec<_>>(), matches!(mode, TableHighlight::Max));
             }
         }
         TableHighlight::RowMin | TableHighlight::RowMax => {
-            let want_max = matches!(mode, TableHighlight::RowMax);
-            for (ri, row_out) in out.iter_mut().enumerate().take(data_rows) {
-                let mut best: Option<f64> = None;
-                for ci in 0..cols {
-                    if let Some(v) = rows[ri].get(ci).and_then(|c| parse_cell_num(c)) {
-                        best = Some(match best {
-                            Some(b) if want_max => b.max(v),
-                            Some(b) => b.min(v),
-                            None => v,
-                        });
-                    }
-                }
-                if let Some(b) = best {
-                    for (ci, slot) in row_out.iter_mut().enumerate().take(cols) {
-                        if rows[ri].get(ci).and_then(|c| parse_cell_num(c)).is_some_and(|v| (v - b).abs() < 1e-9) {
-                            *slot = true;
-                        }
-                    }
-                }
+            for ri in 0..data_rows {
+                mark(&(0..cols).map(|ci| (ri, ci)).collect::<Vec<_>>(), matches!(mode, TableHighlight::RowMax));
             }
         }
     }

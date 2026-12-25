@@ -8,7 +8,7 @@
 //!   engine on a normal exit.
 
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
@@ -373,7 +373,7 @@ pub fn pump(
                 sink(ev);
             }
         };
-        let _ = read_stdout(stdout, &mut |rec| match rec {
+        let _ = jsonl::read_records(stdout, &mut |rec| match rec {
             Record::Line(line) => emit(handler.line(&line)),
             Record::Oversized { bytes } => emit(handler.oversized(bytes)),
         });
@@ -390,11 +390,7 @@ pub fn pump(
     })
 }
 
-fn read_stdout(stdout: impl Read, out: &mut dyn FnMut(Record)) -> std::io::Result<()> {
-    jsonl::read_records(stdout, out)
-}
-
-/// Run a short helper command (`--version`, `auth status`) and capture its stdout.
+/// Run a short helper command (`--version`, `auth check`) and capture its stdout.
 /// Returns `(exit_code, stdout)`; the child is killed when `timeout` passes.
 pub fn run_capture(bin: &std::path::Path, args: &[&str], timeout: Duration) -> anyhow::Result<(Option<i32>, String)> {
     let (code, stdout, _) = run_capture_output(bin, args, timeout)?;
@@ -404,22 +400,25 @@ pub fn run_capture(bin: &std::path::Path, args: &[&str], timeout: Duration) -> a
 /// Run a short helper command and capture both stdout and stderr.
 /// Returns `(exit_code, stdout, stderr)`; the child is killed when `timeout` passes.
 pub fn run_capture_output(bin: &std::path::Path, args: &[&str], timeout: Duration) -> anyhow::Result<(Option<i32>, String, String)> {
-    run_spec_capture(&SpawnSpec { bin: bin.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect(), ..Default::default() }, timeout)
+    run_spec_capture(&SpawnSpec { bin: bin.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect(), ..Default::default() }, b"", timeout)
 }
 
-/// [`run_capture_output`] for a whole [`SpawnSpec`], with its folder and environment.
-pub fn run_spec_capture(spec: &SpawnSpec, timeout: Duration) -> anyhow::Result<(Option<i32>, String, String)> {
-    let Spawned { proc, stdin, mut stdout, mut stderr } = spawn(spec)?;
+/// [`run_capture_output`] for a whole [`SpawnSpec`], with its folder and environment. Writes `input`
+/// to the child's stdin and closes it; `input` must fit in a pipe's buffer.
+pub fn run_spec_capture(spec: &SpawnSpec, input: &[u8], timeout: Duration) -> anyhow::Result<(Option<i32>, String, String)> {
+    let Spawned { proc, mut stdin, mut stdout, mut stderr } = spawn(spec)?;
+    let _ = stdin.write_all(input);
     drop(stdin);
     let out = std::thread::spawn(move || {
         let mut s = Vec::new();
         let _ = stdout.read_to_end(&mut s);
         s
     });
-    let err = std::thread::spawn(move || {
+    let (err_tx, err_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = Vec::new();
         let _ = stderr.read_to_end(&mut s);
-        s
+        let _ = err_tx.send(s);
     });
     let code = match proc.wait_timeout(timeout) {
         Some(exit) => exit.code(),
@@ -430,7 +429,8 @@ pub fn run_spec_capture(spec: &SpawnSpec, timeout: Duration) -> anyhow::Result<(
     };
     proc.clear_group();
     let stdout_bytes = out.join().unwrap_or_default();
-    let stderr_bytes = err.join().unwrap_or_default();
+    // A helper the command left running in its own group can hold stderr open: never wait on it forever.
+    let stderr_bytes = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     Ok((
         code,
         String::from_utf8_lossy(&stdout_bytes).into_owned(),
@@ -464,13 +464,18 @@ mod tests {
         }
     }
 
-    fn collect(script: &str) -> (Vec<AgentEvent>, Arc<Proc>) {
+    fn start(script: &str) -> (Arc<Proc>, ChildStdin, mpsc::Receiver<AgentEvent>, JoinHandle<()>) {
         let Spawned { proc, stdin, stdout, stderr } = spawn(&sh(script)).unwrap();
-        drop(stdin);
         let (tx, rx) = mpsc::channel();
         let h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
             let _ = tx.send(e);
         }));
+        (proc, stdin, rx, h)
+    }
+
+    fn collect(script: &str) -> (Vec<AgentEvent>, Arc<Proc>) {
+        let (proc, stdin, rx, h) = start(script);
+        drop(stdin);
         h.join().unwrap();
         (rx.try_iter().collect(), proc)
     }
@@ -491,11 +496,7 @@ mod tests {
 
     #[test]
     fn setsid_makes_pid_equal_pgid() {
-        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("echo $$; read _")).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
-            let _ = tx.send(e);
-        }));
+        let (proc, stdin, rx, h) = start("echo $$; read _");
         let pid = loop {
             if let AgentEvent::Raw { line } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
                 && let Ok(p) = line.trim().parse::<i32>()
@@ -514,12 +515,7 @@ mod tests {
 
     #[test]
     fn terminate_kills_a_child_that_ignores_sigterm_and_its_grandchild() {
-        let Spawned { proc, stdin, stdout, stderr } =
-            spawn(&sh("trap '' TERM; (trap '' TERM; sleep 600) & echo ready; sleep 600")).unwrap();
-        let (tx, rx) = mpsc::channel();
-        let h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
-            let _ = tx.send(e);
-        }));
+        let (proc, stdin, rx, h) = start("trap '' TERM; (trap '' TERM; sleep 600) & echo ready; sleep 600");
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), AgentEvent::Raw { line: "ready".into() });
         assert!(proc.is_alive());
         assert!(is_alive(proc.pgid()));
@@ -542,12 +538,8 @@ mod tests {
 
     #[test]
     fn sigterm_alone_ends_a_cooperative_child_quickly() {
-        let Spawned { proc, stdin, stdout, stderr } = spawn(&sh("echo ready; exec sleep 600")).unwrap();
         // `exec`: a forked `sleep` would be orphaned, and how fast init reaps it is not ours to time.
-        let (tx, rx) = mpsc::channel();
-        let _h = pump(proc.clone(), stdout, stderr, Box::new(Echo { seen: vec![] }), Box::new(move |e| {
-            let _ = tx.send(e);
-        }));
+        let (proc, stdin, rx, _h) = start("echo ready; exec sleep 600");
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let t0 = Instant::now();
         proc.terminate();
@@ -587,6 +579,16 @@ mod tests {
         let t0 = Instant::now();
         run_capture(std::path::Path::new("/bin/sleep"), &["30"], Duration::from_millis(200)).unwrap_err();
         assert!(t0.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_detached_helper_holding_stderr_does_not_hold_up_the_capture() {
+        // `set -m` gives the job its own process group, so clearing the command's group misses it.
+        let spec = SpawnSpec { bin: "/bin/bash".into(), args: vec!["-c".into(), "set -m; sleep 20 >/dev/null & echo found".into()], ..Default::default() };
+        let t0 = Instant::now();
+        let (code, out, _) = run_spec_capture(&spec, b"", Duration::from_secs(5)).unwrap();
+        assert_eq!((code, out.trim()), (Some(0), "found"));
+        assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?} for the helper", t0.elapsed());
     }
 
     #[test]
