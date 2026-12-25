@@ -1,0 +1,963 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T04:43:13+00:00",
+  "title": "Design System: Loom",
+  "extensions": {
+    "colorMeta": {
+      "page-dark": {
+        "role": "neutral",
+        "displayName": "Night Pane (dark)",
+        "canonical": "oklch(0.2 0.006 275)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242526",
+          "#414245",
+          "#606165",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "card-dark": {
+        "role": "neutral",
+        "displayName": "Card (dark)",
+        "canonical": "oklch(0.239 0.006 271.2)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414245",
+          "#606165",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "raised-dark": {
+        "role": "neutral",
+        "displayName": "Raised (dark)",
+        "canonical": "oklch(0.269 0.006 271.2)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414244",
+          "#606165",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "lifted-dark": {
+        "role": "neutral",
+        "displayName": "Lifted (dark)",
+        "canonical": "oklch(0.301 0.006 271.2)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414244",
+          "#606164",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Ink (dark)",
+        "canonical": "oklch(0.94 0.004 275)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#414244",
+          "#606164",
+          "#818285",
+          "#a4a5a7",
+          "#c8c9ca",
+          "#eeeeef"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "ink-muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted Ink (dark)",
+        "canonical": "oklch(0.732 0.006 274.9)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#414244",
+          "#606165",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ink-faint-dark": {
+        "role": "neutral",
+        "displayName": "Faint Ink (dark)",
+        "canonical": "oklch(0.600 0.006 274.9)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#414245",
+          "#606165",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "card-edge-dark": {
+        "role": "neutral",
+        "displayName": "Card Edge (dark)",
+        "canonical": "oklch(0.321 0.005 271.2)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414244",
+          "#606164",
+          "#818286",
+          "#a4a5a8",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "hairline-dark": {
+        "role": "neutral",
+        "displayName": "Hairline (dark)",
+        "canonical": "oklch(0.399 0.007 286.1)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252526",
+          "#424245",
+          "#616165",
+          "#828286",
+          "#a4a4a8",
+          "#c9c9cb",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "loom-indigo-dark": {
+        "role": "primary",
+        "displayName": "Loom Indigo (dark)",
+        "canonical": "oklch(0.72 0.13 282)",
+        "tonalRamp": [
+          "#0a0a13",
+          "#212042",
+          "#3b3877",
+          "#5754a9",
+          "#7776ce",
+          "#9b9de5",
+          "#c2c5f1",
+          "#ecedfc"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "focus-dark": {
+        "role": "neutral",
+        "displayName": "Focus Blue (dark)",
+        "canonical": "oklch(0.700 0.150 264.0)",
+        "tonalRamp": [
+          "#070b15",
+          "#132347",
+          "#203d80",
+          "#345bb5",
+          "#537edb",
+          "#7fa4f0",
+          "#b2c9f8",
+          "#e7effe"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ready-dark": {
+        "role": "state",
+        "displayName": "Ready Green (dark)",
+        "canonical": "oklch(0.750 0.151 149.9)",
+        "tonalRamp": [
+          "#050e06",
+          "#022e11",
+          "#00521a",
+          "#00772d",
+          "#289a4e",
+          "#6aba7c",
+          "#a9d7b1",
+          "#e4f3e7"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "waiting-dark": {
+        "role": "state",
+        "displayName": "Waiting Amber (dark)",
+        "canonical": "oklch(0.749 0.150 79.7)",
+        "tonalRamp": [
+          "#100a02",
+          "#372000",
+          "#623700",
+          "#8c5300",
+          "#b17500",
+          "#cc9c44",
+          "#e2c595",
+          "#f7edde"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "failed-dark": {
+        "role": "state",
+        "displayName": "Failed Red (dark)",
+        "canonical": "oklch(0.750 0.151 24.7)",
+        "tonalRamp": [
+          "#140707",
+          "#411413",
+          "#751f1f",
+          "#a63333",
+          "#cd5753",
+          "#e7867f",
+          "#f4b8b2",
+          "#fee9e7"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "pi-blue-dark": {
+        "role": "secondary",
+        "displayName": "Pi Blue (dark)",
+        "canonical": "oklch(0.745 0.135 252.9)",
+        "tonalRamp": [
+          "#060c14",
+          "#0b2643",
+          "#0b4279",
+          "#1a62ab",
+          "#4085d0",
+          "#73a9e7",
+          "#adccf2",
+          "#e5f0fc"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "page-light": {
+        "role": "neutral",
+        "displayName": "Paper Pane (light)",
+        "canonical": "oklch(0.988 0.002 275)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9c9",
+          "#eeeeee"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "sidebar-light": {
+        "role": "neutral",
+        "displayName": "Paper Sidebar (light)",
+        "canonical": "oklch(0.964 0.001 286.4)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9c9",
+          "#eeeeee"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "card-light": {
+        "role": "neutral",
+        "displayName": "Card (light)",
+        "canonical": "oklch(0.946 0.001 286.4)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9c9",
+          "#eeeeee"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "raised-light": {
+        "role": "neutral",
+        "displayName": "Raised (light)",
+        "canonical": "oklch(0.913 0.001 286.4)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9c9",
+          "#eeeeee"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "lifted-light": {
+        "role": "neutral",
+        "displayName": "Lifted (light)",
+        "canonical": "oklch(0.883 0.003 286.3)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#424243",
+          "#616163",
+          "#828284",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ink-light": {
+        "role": "neutral",
+        "displayName": "Ink (light)",
+        "canonical": "oklch(0.24 0.012 275)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242528",
+          "#404247",
+          "#5f6168",
+          "#7f828a",
+          "#a3a5ab",
+          "#c8c9cd",
+          "#eeeef0"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "ink-muted-light": {
+        "role": "neutral",
+        "displayName": "Muted Ink (light)",
+        "canonical": "oklch(0.428 0.002 286.3)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424243",
+          "#616162",
+          "#828283",
+          "#a5a5a6",
+          "#c9c9c9",
+          "#eeeeee"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ink-faint-light": {
+        "role": "neutral",
+        "displayName": "Faint Ink (light)",
+        "canonical": "oklch(0.546 0.003 286.3)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252526",
+          "#424243",
+          "#616163",
+          "#828284",
+          "#a5a5a6",
+          "#c9c9ca",
+          "#eeeeef"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "card-edge-light": {
+        "role": "neutral",
+        "displayName": "Card Edge (light)",
+        "canonical": "oklch(0.868 0.013 276.1)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242528",
+          "#404247",
+          "#5f6169",
+          "#80828a",
+          "#a3a5ab",
+          "#c8c9cd",
+          "#eeeef0"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "hairline-light": {
+        "role": "neutral",
+        "displayName": "Hairline (light)",
+        "canonical": "oklch(0.809 0.011 274.9)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#242528",
+          "#404247",
+          "#5f6168",
+          "#808289",
+          "#a3a5ab",
+          "#c8c9cd",
+          "#eeeef0"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "loom-indigo-light": {
+        "role": "primary",
+        "displayName": "Loom Indigo (light)",
+        "canonical": "oklch(0.52 0.17 282)",
+        "tonalRamp": [
+          "#090a16",
+          "#201e4a",
+          "#3a3286",
+          "#564dbd",
+          "#7570e4",
+          "#9899f7",
+          "#c0c3fd",
+          "#ebedff"
+        ],
+        "source": "PaletteSeed in crates/loom-app/src/theme.rs"
+      },
+      "focus-light": {
+        "role": "neutral",
+        "displayName": "Focus Blue (light)",
+        "canonical": "oklch(0.579 0.150 264.3)",
+        "tonalRamp": [
+          "#070b15",
+          "#132347",
+          "#213d81",
+          "#345bb5",
+          "#547edb",
+          "#7fa3f0",
+          "#b2c9f8",
+          "#e7effe"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "ready-light": {
+        "role": "state",
+        "displayName": "Ready Green (light)",
+        "canonical": "oklch(0.503 0.144 148.3)",
+        "tonalRamp": [
+          "#050e06",
+          "#062e11",
+          "#00511a",
+          "#00762c",
+          "#36994e",
+          "#70b97c",
+          "#acd6b1",
+          "#e5f3e7"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "waiting-light": {
+        "role": "state",
+        "displayName": "Waiting Amber (light)",
+        "canonical": "oklch(0.503 0.112 66.4)",
+        "tonalRamp": [
+          "#100a05",
+          "#361f05",
+          "#613600",
+          "#8b5200",
+          "#af742f",
+          "#cb9a68",
+          "#e1c3a6",
+          "#f7ede3"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "failed-light": {
+        "role": "state",
+        "displayName": "Failed Red (light)",
+        "canonical": "oklch(0.500 0.150 25.2)",
+        "tonalRamp": [
+          "#140707",
+          "#411412",
+          "#751f1e",
+          "#a63432",
+          "#cd5852",
+          "#e6867e",
+          "#f4b8b2",
+          "#fde9e7"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "pi-blue-light": {
+        "role": "secondary",
+        "displayName": "Pi Blue (light)",
+        "canonical": "oklch(0.501 0.149 255.8)",
+        "tonalRamp": [
+          "#050b14",
+          "#0a2546",
+          "#0a407f",
+          "#1960b3",
+          "#3f83d9",
+          "#72a7ee",
+          "#acccf7",
+          "#e5f0fe"
+        ],
+        "source": "derived by Kit::from_palette (+ light_pass) from the theme seeds"
+      },
+      "mark-indigo": {
+        "role": "identity",
+        "displayName": "Mark Indigo",
+        "canonical": "oklch(0.520 0.170 282.0)",
+        "tonalRamp": [
+          "#090a16",
+          "#201e4a",
+          "#3a3286",
+          "#564dbd",
+          "#7570e4",
+          "#9899f7",
+          "#c0c3fd",
+          "#ebedff"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-teal": {
+        "role": "identity",
+        "displayName": "Mark Teal",
+        "canonical": "oklch(0.520 0.070 195.0)",
+        "tonalRamp": [
+          "#060d0c",
+          "#0f2a2a",
+          "#144b4b",
+          "#266e6d",
+          "#4a908f",
+          "#7bb0b0",
+          "#b1d0d0",
+          "#e7f1f1"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-green": {
+        "role": "identity",
+        "displayName": "Mark Green",
+        "canonical": "oklch(0.520 0.070 150.0)",
+        "tonalRamp": [
+          "#080c09",
+          "#192a1d",
+          "#2b4a32",
+          "#436d4c",
+          "#648e6c",
+          "#8daf93",
+          "#bbd0be",
+          "#eaf1eb"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-amber": {
+        "role": "identity",
+        "displayName": "Mark Amber",
+        "canonical": "oklch(0.570 0.080 68.0)",
+        "tonalRamp": [
+          "#0f0a06",
+          "#312110",
+          "#583b19",
+          "#7f582b",
+          "#a2794c",
+          "#c09e7a",
+          "#dac5b0",
+          "#f4ede6"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-rose": {
+        "role": "identity",
+        "displayName": "Mark Rose",
+        "canonical": "oklch(0.520 0.090 12.0)",
+        "tonalRamp": [
+          "#10090a",
+          "#371c20",
+          "#623138",
+          "#8d4a53",
+          "#b16b74",
+          "#ce9399",
+          "#e3bec2",
+          "#f7ebec"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-slate": {
+        "role": "identity",
+        "displayName": "Mark Slate",
+        "canonical": "oklch(0.480 0.035 272.0)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#22252d",
+          "#3d4151",
+          "#5a6076",
+          "#7b8298",
+          "#9fa4b7",
+          "#c5c9d4",
+          "#edeef2"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-night": {
+        "role": "identity",
+        "displayName": "Mark Night",
+        "canonical": "oklch(0.320 0.080 282.0)",
+        "tonalRamp": [
+          "#0a0b10",
+          "#222337",
+          "#3d3d63",
+          "#5a5b8e",
+          "#7a7db1",
+          "#9ea1cd",
+          "#c5c7e2",
+          "#edeef7"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      },
+      "mark-ink": {
+        "role": "identity",
+        "displayName": "Mark Ink",
+        "canonical": "oklch(0.985 0.008 282.0)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#252527",
+          "#414245",
+          "#606166",
+          "#818287",
+          "#a4a5a9",
+          "#c8c9cb",
+          "#eeeeef"
+        ],
+        "source": "crates/loom-app/src/icons.rs"
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "Window title, settings section headings, empty-state name. The largest size in Loom.",
+        "kitToken": "k.ty.body_medium"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Coordinator prose, user messages, thread transcripts.",
+        "kitToken": "k.ty.body"
+      },
+      "ui": {
+        "displayName": "UI",
+        "purpose": "Rows, inputs, tabs, menu items.",
+        "kitToken": "k.ty.ui"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Buttons, card titles, group headers.",
+        "kitToken": "k.ty.ui_medium"
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Tooltips and helper lines.",
+        "kitToken": "k.ty.text_xsmall"
+      },
+      "caption-strong": {
+        "displayName": "Caption Strong",
+        "purpose": "State pills.",
+        "kitToken": "k.ty.text_xsmall_medium"
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Single-line muted helper text.",
+        "kitToken": "k.ty.small"
+      },
+      "small-wrap": {
+        "displayName": "Small Wrap",
+        "purpose": "11 pt text that can wrap: banners, mirror lines, system lines.",
+        "kitToken": "k.ty.caption()"
+      },
+      "tech": {
+        "displayName": "Tech",
+        "purpose": "Ids, counts, ages, commit counts, branches: fixed-width figures in Faint Ink.",
+        "kitToken": "theme::tech"
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code, paths, commands, hashes.",
+        "kitToken": "k.ty.mono"
+      }
+    },
+    "shadows": [
+      {
+        "name": "raised",
+        "value": "0 1px 2px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(234,235,238,0.11)",
+        "valueLight": "0 1px 2px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(29,31,37,0.1)",
+        "purpose": "Soft card lift: every conversation card (theme::lifted_card) and the permission and question cards; the direction for every resting card."
+      },
+      {
+        "name": "floating",
+        "value": "0 4px 8px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(234,235,238,0.11)",
+        "valueLight": "0 4px 8px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(29,31,37,0.1)",
+        "purpose": "Menus and popovers."
+      },
+      {
+        "name": "overlay",
+        "value": "0 8px 16px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(234,235,238,0.11)",
+        "valueLight": "0 8px 16px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(29,31,37,0.1)",
+        "purpose": "Dialogs."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Entrances and exits."
+      },
+      {
+        "name": "ease-in-out",
+        "value": "cubic-bezier(0.77, 0, 0.175, 1)",
+        "purpose": "Movement of something already on screen."
+      },
+      {
+        "name": "press",
+        "value": "120ms",
+        "purpose": "Press feedback; scale 0.97, transform only."
+      },
+      {
+        "name": "popover",
+        "value": "160ms",
+        "purpose": "Popovers, chips, tooltips."
+      },
+      {
+        "name": "card",
+        "value": "180ms",
+        "purpose": "Card entrances (scale 0.95 + opacity from 0)."
+      },
+      {
+        "name": "panel",
+        "value": "240ms",
+        "purpose": "Panels and disclosures."
+      },
+      {
+        "name": "exit-ratio",
+        "value": "0.8",
+        "purpose": "Exits run about 20% faster than entrances."
+      },
+      {
+        "name": "help-delay",
+        "value": "450ms",
+        "purpose": "Tooltip wait; 600 ms skip window along a row."
+      },
+      {
+        "name": "launch",
+        "value": "280ms",
+        "purpose": "The launch letter-mark fade."
+      },
+      {
+        "name": "materialize",
+        "value": "500ms",
+        "purpose": "The first project's name appearing."
+      }
+    ],
+    "layout": {
+      "model": "Layout A: sidebar | centre (coordinator or open thread) | Needs you queue rail",
+      "window": "1280x800 (min 900x560)",
+      "sidebar": "248 (180-420)",
+      "rail": "440 (384-720)",
+      "centreMin": "460",
+      "mainMin": "316",
+      "queueFloat": "384",
+      "sheet": "640x560 (capped by the window)",
+      "column": "760",
+      "projectRow": "60"
+    },
+    "dither": {
+      "matrix": "8x8 Bayer",
+      "inline": "24x7 dots, 2pt pitch, 48x14pt",
+      "underweave": "1.5pt pitch, 34pt tall, bottom edge",
+      "modes": [
+        "Quiet",
+        "Thinking",
+        "Tool",
+        "Waiting",
+        "Parked",
+        "Finished"
+      ]
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one Ink-filled button per region, for the action that commits (Merge into main, Review).",
+      "html": "<button class=\"ds-btn-primary\">Merge into main</button>",
+      "css": ".ds-btn-primary { background: #eaebee; color: #151619; font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 12px; border: none; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-primary:hover { background: #d9dade; } .ds-btn-primary:active { transform: scale(0.97); } .ds-btn-primary:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Neutral Button",
+      "kind": "button",
+      "refersTo": "button-neutral",
+      "description": "Card-filled secondary action with a hairline edge (Ask thread to fix, Open).",
+      "html": "<button class=\"ds-btn-neutral\">Ask thread to fix</button>",
+      "css": ".ds-btn-neutral { background: #1e1f22; color: #eaebee; font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 12px; border: 1px solid #47474b; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-neutral:hover { background: #252629; } .ds-btn-neutral:active { transform: scale(0.97); background: #2d2e31; } .ds-btn-neutral:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Text-only secondary action (Refresh, Open thread).",
+      "html": "<button class=\"ds-btn-ghost\">Refresh</button>",
+      "css": ".ds-btn-ghost { background: transparent; color: #eaebee; font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 12px; border: none; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-ghost:hover { background: rgba(234,235,238,0.06); } .ds-btn-ghost:active { transform: scale(0.97); background: rgba(234,235,238,0.1); } .ds-btn-ghost:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; }"
+    },
+    {
+      "name": "State Pills",
+      "kind": "chip",
+      "refersTo": "state-pill-ready",
+      "description": "A thread's state in words, tinted 13% in its state ink. Five inks only.",
+      "html": "<div class=\"ds-pills\"><span class=\"ds-pill ds-pill-working\">Working</span><span class=\"ds-pill ds-pill-waiting\">Waiting on you</span><span class=\"ds-pill ds-pill-ready\">Ready for review</span><span class=\"ds-pill ds-pill-failed\">Failed</span><span class=\"ds-pill ds-pill-done\">Done</span></div>",
+      "css": ".ds-pills { display: flex; gap: 8px; flex-wrap: wrap; } .ds-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font: 500 12px/18px Geist, -apple-system, sans-serif; } .ds-pill-working { color: #9899f4; background: rgba(152,153,244,0.13); } .ds-pill-waiting { color: #dfa11a; background: rgba(223,161,26,0.13); } .ds-pill-ready { color: #5dc879; background: rgba(93,200,121,0.13); } .ds-pill-failed { color: #ff847d; background: rgba(255,132,125,0.13); } .ds-pill-done { color: #a7a8ac; background: rgba(167,168,172,0.13); }"
+    },
+    {
+      "name": "Thread Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "A thread the coordinator started, in the conversation. Tonal fill and 1 pt edge today; hover shows the Raised lift, the stated direction for resting cards.",
+      "html": "<div class=\"ds-card\"><span class=\"ds-card-icon\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\"><path d=\"M4 3.5V9.5C4 10.6 4.9 11.5 6 11.5H12M4 6.5H9.5\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/></svg></span><div class=\"ds-card-text\"><div class=\"ds-card-head\"><span class=\"ds-card-title\">Fix flaky checkout total test</span><span class=\"ds-card-id\">t-0001</span></div><div class=\"ds-card-sub\">The checkout total test fails about one run in five. Find out why and fix it.</div></div></div>",
+      "css": ".ds-card { display: flex; gap: 10px; align-items: center; background: #1e1f22; border: 1px solid #323336; border-radius: 10px; padding: 10px 14px; max-width: 520px; transition: background 160ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 160ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-card:hover { background: #252629; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(234,235,238,0.11); } .ds-card-icon { color: #a7a8ac; display: flex; } .ds-card-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; } .ds-card-head { display: flex; gap: 8px; align-items: center; } .ds-card-title { font: 500 13px/20px Geist, -apple-system, sans-serif; color: #eaebee; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-card-id { font: 400 12px/18px \"Geist Mono\", ui-monospace, monospace; color: #7f8084; } .ds-card-sub { font: 400 12px/18px Geist, -apple-system, sans-serif; color: #7f8084; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "text-field",
+      "description": "A settings field: 28 pt tall, 7 pt corners, Focus Blue ring.",
+      "html": "<input class=\"ds-field\" value=\"Checkout redesign\" aria-label=\"Name\">",
+      "css": ".ds-field { background: #151619; color: #eaebee; font: 400 13px/20px Geist, -apple-system, sans-serif; height: 28px; padding: 0 8px; border: 1px solid #323336; border-radius: 7px; width: 320px; transition: border-color 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-field:hover { border-color: #47474b; } .ds-field:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 1px; }"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tabs",
+      "description": "Segmented tabs (the Overview sheet's Threads, Context and Scheduled; the Settings tabs).",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab\" aria-selected=\"true\">Threads 6</button><button class=\"ds-tab\">Context</button><button class=\"ds-tab\">Scheduled</button></div>",
+      "css": ".ds-tabs { display: inline-flex; background: #1e1f22; border-radius: 7px; } .ds-tab { height: 28px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #a7a8ac; font: 400 13px/20px Geist, -apple-system, sans-serif; cursor: default; transition: background 120ms cubic-bezier(0.23, 1, 0.32, 1), color 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-tab:hover { color: #eaebee; } .ds-tab[aria-selected=\"true\"] { background: #252629; border-color: #323336; color: #eaebee; } .ds-tab:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Needs You Queue",
+      "kind": "custom",
+      "refersTo": "card",
+      "description": "The queue rail: a 16 pt header with a tabular count, ask and review cards that answer in place (one filled answer, the recommended one), then compact In progress and Done rows. Cards enter with appear (180 ms, scale 0.95 and opacity); rows have no press scale.",
+      "html": "<div class=\"ds-queue\" role=\"group\" aria-label=\"Needs you\"><div class=\"ds-queue-head\"><span class=\"ds-queue-title\">Needs you</span><span class=\"ds-queue-count\">2</span></div><div class=\"ds-queue-list\"><div class=\"ds-qcard\" role=\"group\" aria-label=\"Audit payment error copy needs you\"><div class=\"ds-qcard-head\"><span class=\"ds-qdot ds-qdot-waiting\"></span><div class=\"ds-qcard-text\"><div class=\"ds-qcard-title\">Audit payment error copy</div><div class=\"ds-qcard-state\">Waiting on you · 4m</div></div><button class=\"ds-qbtn ds-qbtn-ghost\">Open</button></div><div class=\"ds-qcard-q\">Which tone should the decline messages use?</div><div class=\"ds-qcard-answers\" role=\"list\"><button class=\"ds-qbtn ds-qbtn-primary\">Plain and direct</button><button class=\"ds-qbtn ds-qbtn-outline\">Warm and apologetic</button></div><div class=\"ds-qcard-hint\">Hover an answer to see what it does, or open the thread to reply in your own words.</div></div><div class=\"ds-qsection\" role=\"group\" aria-label=\"In progress, 1 thread\"><div class=\"ds-qsection-head\"><span class=\"ds-qsection-label\">In progress</span><span class=\"ds-queue-count\">1</span></div><button class=\"ds-qrow\"><span class=\"ds-qrow-head\"><span class=\"ds-qdot ds-qdot-working\"></span><span class=\"ds-qrow-title\">Fix flaky checkout total test</span><span class=\"ds-qrow-age\">2m</span></span><span class=\"ds-qrow-sub\">Running cargo test</span></button></div></div><div class=\"ds-queue-foot\"><button class=\"ds-qbtn ds-qbtn-ghost\">Context 12</button><button class=\"ds-qbtn ds-qbtn-ghost\">Scheduled 2</button></div></div>",
+      "css": ".ds-queue { display: flex; flex-direction: column; width: 384px; background: #151619; border: 1px solid #323336; border-radius: 10px; } .ds-queue-head { display: flex; align-items: center; gap: 6px; padding: 12px 16px 10px; } .ds-queue-title { font: 500 13px/20px Geist, -apple-system, sans-serif; color: #eaebee; } .ds-queue-count { font: 400 12px/18px \"Geist Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; color: #7f8084; } .ds-queue-list { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 16px; } .ds-qcard { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; background: #1e1f22; border: 1px solid #323336; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(234,235,238,0.11); } .ds-qcard-head { display: flex; align-items: flex-start; gap: 8px; } .ds-qdot { width: 8px; height: 8px; border-radius: 4px; flex: none; } .ds-qcard-head .ds-qdot { margin-top: 6px; } .ds-qdot-waiting { background: #dfa11a; } .ds-qdot-working { background: #9899f4; } .ds-qcard-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; } .ds-qcard-title { font: 500 13px/20px Geist, -apple-system, sans-serif; color: #eaebee; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .ds-qcard-state { font: 400 12px/18px Geist, -apple-system, sans-serif; font-variant-numeric: tabular-nums; color: #7f8084; } .ds-qcard-q { font: 400 13px/20px Geist, -apple-system, sans-serif; color: #eaebee; } .ds-qcard-answers { display: flex; flex-direction: column; gap: 6px; } .ds-qcard-hint { font: 400 11px/16px Geist, -apple-system, sans-serif; color: #7f8084; } .ds-qbtn { font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 12px; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-qbtn:active { transform: scale(0.97); } .ds-qbtn:focus-visible, .ds-qrow:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; } .ds-qbtn-primary { background: #eaebee; color: #151619; border: none; } .ds-qbtn-primary:hover { background: #d9dade; } .ds-qbtn-outline { background: #1e1f22; color: #eaebee; border: 1px solid #47474b; } .ds-qbtn-outline:hover { background: #252629; } .ds-qbtn-ghost { background: transparent; color: #eaebee; border: none; } .ds-qbtn-ghost:hover { background: rgba(234,235,238,0.06); } .ds-qsection { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; } .ds-qsection-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 4px; } .ds-qsection-label { font: 500 12px/18px Geist, -apple-system, sans-serif; color: #a7a8ac; } .ds-qrow { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: none; border-radius: 7px; background: transparent; text-align: left; cursor: default; transition: background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-qrow:hover { background: rgba(234,235,238,0.06); } .ds-qrow:active { background: rgba(234,235,238,0.1); } .ds-qrow-head { display: flex; align-items: center; gap: 8px; } .ds-qrow-title { flex: 1; min-width: 0; font: 400 13px/20px Geist, -apple-system, sans-serif; color: #eaebee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-qrow-age { font: 400 12px/18px \"Geist Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; color: #7f8084; } .ds-qrow-sub { padding-left: 16px; font: 400 12px/18px Geist, -apple-system, sans-serif; color: #a7a8ac; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-queue-foot { display: flex; gap: 2px; padding: 8px; border-top: 1px solid #323336; }"
+    },
+    {
+      "name": "Waiting Banner",
+      "kind": "custom",
+      "refersTo": "banner-waiting",
+      "description": "What waits on you, on the full-window pages only (Review, Compare, Settings). On the main screen the queue replaces it. Amber tint, warning icon, one sentence, Open.",
+      "html": "<div class=\"ds-banner\" role=\"status\"><span class=\"ds-banner-icon\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\"><path d=\"M8 2.8L14 12.8H2Z\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linejoin=\"round\"/><path d=\"M8 6.5V9.3\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/><circle cx=\"8\" cy=\"11\" r=\"0.8\" fill=\"currentColor\"/></svg></span><span class=\"ds-banner-text\">1 waiting on you: question in Audit payment error copy</span><button class=\"ds-banner-btn\">Open</button></div>",
+      "css": ".ds-banner { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 7px; background: rgba(223,161,26,0.1); border: 1px solid rgba(223,161,26,0.3); max-width: 640px; } .ds-banner-icon { color: #dfa11a; display: flex; } .ds-banner-text { flex: 1; font: 400 11px/12px Geist, -apple-system, sans-serif; color: #eaebee; } .ds-banner-btn { background: #1e1f22; color: #eaebee; font: 500 12px/18px Geist, -apple-system, sans-serif; height: 20px; padding: 0 10px; border: 1px solid #47474b; border-radius: 4px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-banner-btn:hover { background: #252629; } .ds-banner-btn:active { transform: scale(0.97); } .ds-banner-btn:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Composer with Underweave",
+      "kind": "custom",
+      "refersTo": "text-field",
+      "description": "Signature: the coordinator line above the composer, and the 1.5 pt dither grain rising from its bottom edge behind the action row. Static approximation of the Bayer field.",
+      "html": "<div class=\"ds-composer-wrap\"><div class=\"ds-coord\"><span class=\"ds-coord-dot\"></span>Coordinator is thinking</div><div class=\"ds-composer\"><div class=\"ds-composer-input\">Message Coordinator: ask, or describe work to hand off...</div><div class=\"ds-composer-row\"><span class=\"ds-composer-meta\">opus · low effort</span><span class=\"ds-composer-spacer\"></span><button class=\"ds-composer-send\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\"><path d=\"M8 12.5V3.5M4 7.5L8 3.5L12 7.5\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg> Send</button></div><div class=\"ds-underweave\" aria-hidden=\"true\"></div></div></div>",
+      "css": ".ds-composer-wrap { display: flex; flex-direction: column; gap: 8px; max-width: 640px; } .ds-coord { display: flex; align-items: center; gap: 8px; font: 400 13px/20px Geist, -apple-system, sans-serif; color: #a7a8ac; padding-left: 6px; } .ds-coord-dot { width: 8px; height: 8px; border-radius: 4px; background: #9899f4; } .ds-composer { position: relative; overflow: hidden; background: #1e1f22; border: 1px solid #323336; border-radius: 10px; } .ds-composer-input { padding: 10px 12px 6px; font: 400 14px/21px Geist, -apple-system, sans-serif; color: #7f8084; } .ds-composer-row { position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px 12px; } .ds-composer-meta { font: 400 12px/18px Geist, -apple-system, sans-serif; color: #7f8084; } .ds-composer-spacer { flex: 1; } .ds-composer-ghost { background: transparent; border: none; color: #eaebee; font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 10px; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-composer-ghost:hover { background: rgba(234,235,238,0.06); } .ds-composer-ghost:active { transform: scale(0.97); } .ds-composer-send { display: inline-flex; align-items: center; gap: 6px; background: #eaebee; color: #151619; border: none; font: 500 13px/20px Geist, -apple-system, sans-serif; height: 24px; padding: 0 12px; border-radius: 7px; cursor: default; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-composer-send:hover { background: #d9dade; } .ds-composer-send:active { transform: scale(0.97); } .ds-composer-ghost:focus-visible, .ds-composer-send:focus-visible { outline: 2px solid #6e9bfb; outline-offset: 2px; } .ds-underweave { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; background-image: radial-gradient(circle, rgba(152,153,244,0.75) 0.5px, transparent 0.7px); background-size: 1.5px 1.5px; -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,0.9), transparent); mask-image: linear-gradient(to top, rgba(0,0,0,0.9), transparent); pointer-events: none; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Loom",
+    "overview": "**Creative North Star: \"The Quiet Loom\"**\n\nWork is woven out of sight. Loom's surface stays still and calm while threads run in their own worktrees. The only thing that moves is the weave: a Bayer halftone dot field that shows, without words, that something is happening, and always sits beside the words that say what. The rest of the window is a plain, readable record: the coordinator's prose on the page, threads as quiet cards, one indigo signal for work in motion.\n\nThe panes are near-black (`page-dark`) or paper-white (`page-light`), and Loom follows the system appearance. Depth comes from tonal steps, not from colour. Type is Geist at 13 to 14 pt for what the user reads and for labels (in its own Medium weight), and Geist Mono for code and figures. Density is that of a Mac productivity app: compact controls, generous reading measure (a 760 pt conversation column). Colour is held back so that the five state inks carry meaning at a glance.\n\nThe direction from here is softer and more tactile. Resting cards gain a soft lift, controls gain room, and pressables answer the pointer more clearly, but the surface stays quiet. Loom must never look like a terminal imitation or a metrics dashboard.",
+    "keyCharacteristics": [
+      "Still surfaces; the dither weave is the one motion signal, always paired with words.",
+      "One accent, Loom Indigo, for work in motion and for selection.",
+      "Five state inks, and only five: indigo, amber, red, green, neutral.",
+      "Tonal depth in OKLab lightness steps, with hairline edges.",
+      "Geist at 13 to 14 pt for reading and labels, Geist Mono for code and figures, macOS-sized controls, one filled button per region.",
+      "Dark is the reference theme. Light keeps at least dark's contrast and hierarchy."
+    ],
+    "rules": [
+      {
+        "name": "The One Thread of Colour Rule",
+        "body": "Loom Indigo marks work in motion and what is selected. Nothing else. A screen at rest shows almost no indigo.",
+        "section": "colors"
+      },
+      {
+        "name": "The Five Inks Rule",
+        "body": "A thread state gets its colour from `theme::state_color` and nowhere else. There are five state inks. A new state reuses one of them; it never adds a sixth.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tint, Don't Fill Rule",
+        "body": "A state ink fills only at low alpha: a pill at 13%, a banner at 10% with a 30% border. Text on a tint stays in the state ink or in Ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The No Display Rule",
+        "body": "Loom has no display size. The largest text is 14 pt. Hierarchy comes from weight, ink tier and space, never from a big headline.",
+        "section": "typography"
+      },
+      {
+        "name": "The Caption Line Rule",
+        "body": "11 pt text that can wrap sits on the 16 pt caption line, never on the 12 pt single line. Multi-line content the user must read before acting (proposed instructions, a quoted message) is 12 pt on 18.",
+        "section": "typography"
+      },
+      {
+        "name": "The Truthful Cut Rule",
+        "body": "Text that does not fit is cut by `trunc.rs` in one of three modes: middle for branches and paths (head and tail kept), end with an ellipsis and the full text on hover, or wrap to two lines for titles.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Column Rule",
+        "body": "Reading content never runs wider than 760 pt. Extra window width becomes margin, not longer lines.",
+        "section": "layout"
+      },
+      {
+        "name": "The Centre First Rule",
+        "body": "The centre is where the user works. When the window is too narrow, the queue yields first: it leaves the layout and floats, so the centre keeps 460 pt.",
+        "section": "layout"
+      },
+      {
+        "name": "The Tonal Step Rule",
+        "body": "A surface is separated by a lightness step first and a hairline second. A shadow adds lift; it never replaces the step.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Lift Means Rest Rule",
+        "body": "Raised is the most a card at rest gets. Floating and Overlay belong to layers that sit above the window's content.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Words With the Weave Rule",
+        "body": "The dither field never stands alone. Every place it appears also says the state in words.",
+        "section": "components"
+      },
+      {
+        "name": "The One Filled Button Rule",
+        "body": "A region has at most one Ink-filled button, and it is the action that commits.",
+        "section": "components"
+      },
+      {
+        "name": "The Still Surface Rule",
+        "body": "Apart from the weave, nothing moves at rest. Entrances use the ease-out curve (0.23, 1, 0.32, 1) and finish within 300 ms; nothing uses ease-in. The only longer moments are the launch mark (280 ms fade), the first project's name (500 ms) and a completion's band.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do use Loom Indigo only for work in motion, selection, Recommended and the claude provider (The One Thread of Colour Rule).",
+      "Do take every state colour from `theme::state_color` and keep to the five state inks (The Five Inks Rule).",
+      "Do pair every dither field with words that name the state (The Words With the Weave Rule).",
+      "Do separate surfaces with a tonal step and a 1 pt edge before you add a shadow, and keep light at least as separated as dark.",
+      "Do cut text only through `trunc.rs`: middle for paths and branches, end with hover for previews, wrap for titles.",
+      "Do make icon-only buttons only with `theme::icon_button`, so each one has a name and a tooltip.",
+      "Do keep reading content inside the 760 pt column.",
+      "Do let the queue yield before the centre: below a 460 pt centre it floats (The Centre First Rule).",
+      "Do move resting cards toward the Raised lift and pressables toward larger hit areas when you touch them (the soft and tactile direction)."
+    ],
+    "donts": [
+      "Don't use text glyphs, braille, block or box-drawing characters, spinners, loaders or indeterminate progress as visuals. The weave is the only \"something is happening\" picture.",
+      "Don't imitate a terminal: no green-on-black, no block-character art, no fake TUI frames around transcripts or tool rows.",
+      "Don't turn the queue, the Overview sheet or Settings > Usage into a metrics dashboard: no gauges, KPI tiles or decorative charts. Usage stays a plain bar, a percentage and a reset time.",
+      "Don't add a sixth state colour or a per-project status colour. Project marks are identity, not state.",
+      "Don't fill more than one button per region with Ink.",
+      "Don't retune the motion tokens (durations, curves, 0.97 press, 0.95 entrance) to get tactility.",
+      "Don't add a display size above 14 pt."
+    ]
+  }
+}

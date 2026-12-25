@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "host_manifest": "tools/tear-hub-host/Cargo.toml",
+  "host_bin": "tear-hub-host",
+  "must_reach": [
+    "merge",
+    "crash_and_recover",
+    "crash_mid_send",
+    "pause",
+    "resume",
+    "start_thread_fail_prep",
+    "stop_thread",
+    "advance_clock",
+    "inject_eio",
+    "toggle_away"
+  ],
+  "entries": [
+    {
+      "id": "merge-send-serialize",
+      "test": "hub-protocol",
+      "token": "tpbt1_VFBCVAEDAAAAAAAAAAcGAAAHAAAAAAAFCgAAAAAABQkAAAAAAAUJAAAAAAAECQAAAAAABQkAAAAAviwyZQ",
+      "expect": "pass",
+      "description": "Start commit thread, serialize repeated merges and interleaved send (covers NoWorkDuringMerge, NoConcurrentMerge, NoConcurrentRepoMerge, NoStrandedOutboxHealthy)"
+    },
+    {
+      "id": "pause-resume-crash",
+      "test": "hub-protocol",
+      "token": "tpbt1_VFBCVAEDAAAAAAAAAAEFAAUHAAAAAAAEBwAAAAAAAgcAAAAAAAYHAAAAAAAEBwAAAACGpkMR",
+      "expect": "pass",
+      "description": "Crash recovery, pause, start slow thread while paused, tick, and resume (covers NoPausedWorker and SlotCeiling)"
+    },
+    {
+      "id": "concurrent-stop-pause",
+      "test": "hub-protocol-concurrent",
+      "token": "tpbt1_VFBCVAEDAAAAAAAAAAIEAAIHAAAAAQACAAAFCQAAAAIBAgACCQAAAAcAAAABAAIAAAEGAAAAAgECAAMGAFvpv1g",
+      "expect": "pass",
+      "description": "Concurrent stop/start and send/pause rounds (covers SlotCeiling, NoConcurrentPrep, NoPausedWorker)"
+    },
+    {
+      "id": "known-fail-prep-stranded-outbox",
+      "test": "hub-protocol",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UBAAMHAAAAACo7U-E",
+      "expect": "pass",
+      "invariant": "NoStrandedOutbox",
+      "description": "Regression guard for fixed bug #1: worktree prep error drains rt.outbox and marks pending messages failed (covers NoStrandedOutbox)"
+    },
+    {
+      "id": "known-fail-crash-mid-send",
+      "test": "hub-protocol",
+      "token": "tpbt1_VFBCVAEBkh-z2byubc0DAAAHAAAAAAAACgAAAAAAAgkAAAAAAe-5Tw",
+      "expect": "pass",
+      "invariant": "NoUnreconciledSending",
+      "description": "Regression guard for fixed bug #3: mid-send crash recovery reconciles sending messages across all thread states (covers NoUnreconciledSending)"
+    },
+    {
+      "id": "timers-stop-grace-stall-away",
+      "test": "hub-timers-faults",
+      "token": "tpbt1_VFBCVAEDBljXOcem6hAMAAcMAAAAAAADDAAAAAAAAAwAAAAAAAYNAAAAAAAGDQAAAAAAAw0AAAAAAAUNAAAAAAACDQAAAAAAAQ0AAAAAAAELAAAAAAAGCgAAAAAABgoAAAAA50ZFQQ",
+      "expect": "pass",
+      "description": "ManualClock stop-grace escalation (StartSlow -> StopThread -> +5s -> Stopped), stall watchdog, away catch-up, SlotCeiling, and SyncTmp EIO (covers AtomicJsonIntegrity, SlotCeiling, RetryBudgetBounded)"
+    },
+    {
+      "id": "timers-transient-retry-away-crash",
+      "test": "hub-timers-faults",
+      "token": "tpbt1_VFBCVAEDlj9CWWanEccMAAEMAAAAAAAKDAAAAAAABwwAAAAAAAMMAAAAAAABDAAAAAAACAoAAAAAAAEKAAAAAAADCgAAAAAAAAoAAAAAAAMKAAAAAAADCgAAAAAACQoAAAAAHBPM3Q",
+      "expect": "pass",
+      "description": "ManualClock transient 529 retry backoff (+65s auto-retry recovery), away catch-up, and PartialWriteTmp/AppendPartial EIO followed by CrashAndRecover (covers AtomicJsonIntegrity, SlotCeiling, RetryBudgetBounded)"
+    },
+    {
+      "id": "timers-synctmp-writetmp-eio-crash",
+      "test": "hub-timers-faults",
+      "token": "tpbt1_VFBCVAEDq-bv1rZwFnkMAAAMAAAAAAABDQAAAAAABwsAAAAAAAULAAAAAAAECwAAAAAAAQsAAAAAAAoLAAAAAAAHCgAAAAAAAwoAAAAAAAQKAAAAAAAICgAAAAAAAgoAAAAAmGFiJA",
+      "expect": "pass",
+      "description": "FaultFs SyncTmp + WriteTmp EIO followed by CrashAndRecover, plus Rename/AppendPartial EIO, stall watchdog, and away catch-up (covers AtomicJsonIntegrity, SlotCeiling, RetryBudgetBounded)"
+    },
+    {
+      "id": "resume-starts-queued",
+      "test": "hub-protocol",
+      "token": "tpbt1_VFBCVAEBj0PwBj5LpBcEAAIHAAAAAAAACQAAAAAAAwYAAAAAAAQHAAAAAACmIho",
+      "expect": "pass",
+      "description": "Pause with a working and a queued thread, then resume so the queued thread starts (covers NoPausedWorker and SlotCeiling)"
+    }
+  ]
+}

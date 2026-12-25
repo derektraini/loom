@@ -1,0 +1,9 @@
+# Snapshot of github.com/anomalyco/rune root Cargo.toml at rev 58a7e2436740f2a9f07d8ba8cce3da988f0f83aa
+# Used by scripts/check_rune_pins.py to verify [patch.crates-io] parity offline.
+[patch.crates-io]
+wgpu = { path = "vendor/wgpu" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
+naga = { path = "vendor/naga" }
+winit = { path = "vendor/winit" }
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
+parley_engine = { path = "vendor/parley_engine" }

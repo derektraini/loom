@@ -1,0 +1,155 @@
+/* Generated from DESIGN.md by scripts/gen_prototype_tokens.py — do not hand-edit.
+ * Re-generate: python3 scripts/gen_prototype_tokens.py
+ * Warm Linen & Cobalt-Indigo tokens for offline pre-Rust Loom HTML prototypes.
+ */
+:root {
+  color-scheme: light dark;
+  /* Typography */
+  --loom-font-serif: Geist Serif, Georgia, serif;
+  --loom-font-sans: Allo Variable, -apple-system, sans-serif;
+  --loom-font-mono: Geist Mono, ui-monospace, monospace;
+  --loom-text-hero-size: 28px;
+  --loom-text-hero-lh: 34px;
+  --loom-text-place-size: 20px;
+  --loom-text-place-lh: 24px;
+  --loom-text-title-size: 14px;
+  --loom-text-title-lh: 21px;
+  --loom-text-body-size: 14.5px;
+  --loom-text-body-lh: 23.5px;
+  --loom-text-ui-size: 13px;
+  --loom-text-ui-lh: 20px;
+  --loom-text-caption-size: 12px;
+  --loom-text-caption-lh: 18px;
+  --loom-text-small-size: 11px;
+  --loom-text-small-lh: 12px;
+  --loom-text-mono-size: 12px;
+  --loom-text-mono-lh: 18px;
+  /* Radii */
+  --loom-radius-xs: 2px;
+  --loom-radius-sm: 6px;
+  --loom-radius-md: 8px;
+  --loom-radius-lg: 12px;
+  --loom-radius-pane: 18px;
+  --loom-radius-pill: 10px;
+  /* Spacing */
+  --loom-space-hair: 2px;
+  --loom-space-tight: 6px;
+  --loom-space-base: 8px;
+  --loom-space-snug: 10px;
+  --loom-space-card: 14px;
+  --loom-space-section: 20px;
+  --loom-space-gutter: 24px;
+  /* Cobalt-Indigo ladder & project marks */
+  --loom-indigo-deep: #181a4a;
+  --loom-indigo-contrast-light: #1e2d8a;
+  --loom-indigo-core: #2c45dc;
+  --loom-indigo-bright: #3b50df;
+  --loom-indigo-soft: #849eff;
+  --loom-indigo-pale: #bed0ff;
+  --loom-mark-indigo: oklch(0.52 0.17 282);
+  --loom-mark-teal: oklch(0.52 0.07 195);
+  --loom-mark-green: oklch(0.52 0.07 150);
+  --loom-mark-amber: oklch(0.57 0.08 68);
+  --loom-mark-rose: oklch(0.52 0.09 12);
+  --loom-mark-slate: oklch(0.48 0.035 272);
+  --loom-mark-night: oklch(0.32 0.08 282);
+  --loom-mark-ink: oklch(0.985 0.008 282);
+  /* Light theme defaults (Warm Linen Light) */
+  --loom-bg-page: #f7f5f0;
+  --loom-bg-rail: #f1efea;
+  --loom-bg-sidebar: #ece9e2;
+  --loom-bg-card: #ffffff;
+  --loom-bg-raised: #ebe8f2;
+  --loom-bg-lifted: #e3dfd6;
+  --loom-ink: #232220;
+  --loom-ink-muted: #5c5953;
+  --loom-ink-faint: #726f68;
+  --loom-border-weak: #23222014;
+  --loom-border: #23222021;
+  --loom-scrim: #00000047;
+  --loom-accent: #2c45dc;
+  --loom-primary: #2c45dc;
+  --loom-contrast: #1e2d8a;
+  --loom-contrast-ink: #ffffff;
+  --loom-focus: #2c45dc;
+  --loom-state-ready: #126a3d;
+  --loom-state-waiting: #8d5200;
+  --loom-state-failed: #a62b33;
+  --loom-state-info: #1c62b6;
+  --loom-val-string: oklch(0.45 0.11 150);
+  --loom-val-number: oklch(0.48 0.13 50);
+  --loom-val-path: oklch(0.39 0.16 310);
+  --loom-val-info: oklch(0.46 0.12 250);
+  --loom-shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.07);
+  --loom-shadow-floating: 0 10px 28px rgba(0, 0, 0, 0.14), 0 3px 8px rgba(0, 0, 0, 0.08), 0 0 0 0.5px var(--loom-border);
+  --loom-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --loom-bg-frame: #131216;
+    --loom-bg-page: #1a191d;
+    --loom-bg-rail: #161519;
+    --loom-bg-sidebar: #161519;
+    --loom-bg-card: #222126;
+    --loom-bg-raised: #292732;
+    --loom-bg-lifted: #312f3b;
+    --loom-ink: #eceae6;
+    --loom-ink-muted: #a8a5a0;
+    --loom-ink-faint: #8c8984;
+    --loom-border-weak: #eceae612;
+    --loom-border: #eceae61f;
+    --loom-scrim: #00000073;
+    --loom-accent: #849eff;
+    --loom-primary: #3b50df;
+    --loom-contrast: #bed0ff;
+    --loom-contrast-ink: #181a4a;
+    --loom-focus: #bed0ff;
+    --loom-state-ready: #6ad496;
+    --loom-state-waiting: #f0bd52;
+    --loom-state-failed: #ff8e92;
+    --loom-state-info: #6bb0ff;
+    --loom-val-string: oklch(0.78 0.12 150);
+    --loom-val-number: oklch(0.77 0.12 60);
+    --loom-val-path: oklch(0.76 0.11 310);
+    --loom-val-info: oklch(0.72 0.1 250);
+    --loom-shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.05);
+    --loom-shadow-floating: 0 10px 28px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.36), 0 0 0 0.5px var(--loom-border);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --loom-bg-frame: #131216;
+  --loom-bg-page: #1a191d;
+  --loom-bg-rail: #161519;
+  --loom-bg-sidebar: #161519;
+  --loom-bg-card: #222126;
+  --loom-bg-raised: #292732;
+  --loom-bg-lifted: #312f3b;
+  --loom-ink: #eceae6;
+  --loom-ink-muted: #a8a5a0;
+  --loom-ink-faint: #8c8984;
+  --loom-border-weak: #eceae612;
+  --loom-border: #eceae61f;
+  --loom-scrim: #00000073;
+  --loom-accent: #849eff;
+  --loom-primary: #3b50df;
+  --loom-contrast: #bed0ff;
+  --loom-contrast-ink: #181a4a;
+  --loom-focus: #bed0ff;
+  --loom-state-ready: #6ad496;
+  --loom-state-waiting: #f0bd52;
+  --loom-state-failed: #ff8e92;
+  --loom-state-info: #6bb0ff;
+  --loom-val-string: oklch(0.78 0.12 150);
+  --loom-val-number: oklch(0.77 0.12 60);
+  --loom-val-path: oklch(0.76 0.11 310);
+  --loom-val-info: oklch(0.72 0.1 250);
+  --loom-shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.05);
+  --loom-shadow-floating: 0 10px 28px rgba(0, 0, 0, 0.52), 0 3px 8px rgba(0, 0, 0, 0.36), 0 0 0 0.5px var(--loom-border);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}

@@ -1,0 +1,20 @@
+/target
+/tools/tear-hub-host/target
+.tools/
+*.log
+.DS_Store
+.loom-target
+# Worktrees and scratch nested inside the checkout (git worktree add .worktrees/<name>)
+.worktrees/
+.scratch/
+__pycache__/
+*.pyc
+
+# Build evidence (screenshots, scene dumps) stays local.
+evidence/
+
+# tear-pbt saved failure tapes
+.tear-failures/
+
+# Blaze checkout state (shared cache lives in ~/.blaze/store)
+.blaze/

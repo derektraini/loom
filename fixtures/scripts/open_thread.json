@@ -1,0 +1,6 @@
+[
+  {"t": 0.2, "type": "tap", "key": "thread-card:t-0001"},
+  {"t": 1.2, "type": "tap", "key": "thread-back"},
+  {"t": 1.8, "type": "tap", "key": "overview-toggle"},
+  {"t": 2.6, "type": "mark", "name": "end"}
+]

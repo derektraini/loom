@@ -1,0 +1,4 @@
+{
+  "_doc": "Tests the gate may rerun once, alone, after a failure. A passing rerun reports FLAKY (counted, not PASS). Unlisted tests never retry. Every entry requires an `expires` date (YYYY-MM-DD); fix and remove the entry before expiry.",
+  "tests": []
+}

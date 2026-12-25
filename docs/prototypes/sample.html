@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-variant="A">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loom Prototype Sample — Single-Axis A/B Pair</title>
+  <link rel="stylesheet" href="loom-tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: var(--loom-space-gutter) var(--loom-space-gutter) 96px;
+      background: var(--loom-bg-page);
+      color: var(--loom-ink);
+      font-family: var(--loom-font-sans);
+      font-size: var(--loom-text-body-size);
+      line-height: var(--loom-text-body-lh);
+    }
+    .shell { max-width: 720px; margin: 0 auto; }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: var(--loom-space-snug); margin-bottom: var(--loom-space-section);
+    }
+    .place {
+      margin: 0;
+      font-family: var(--loom-font-serif);
+      font-size: var(--loom-text-place-size);
+      line-height: var(--loom-text-place-lh);
+      font-weight: 400;
+    }
+    .controls { display: flex; gap: var(--loom-space-base); flex-wrap: wrap; }
+    .seg {
+      display: inline-flex; padding: 2px; border-radius: var(--loom-radius-md);
+      background: var(--loom-bg-rail); border: 1px solid var(--loom-border-weak);
+    }
+    .seg button {
+      appearance: none; border: 0; background: transparent; color: var(--loom-ink-muted);
+      padding: 4px 10px; border-radius: var(--loom-radius-sm);
+      font: 500 var(--loom-text-caption-size)/var(--loom-text-caption-lh) var(--loom-font-sans);
+      cursor: pointer;
+    }
+    .seg button[aria-pressed="true"] {
+      background: var(--loom-bg-card); color: var(--loom-ink);
+      box-shadow: var(--loom-shadow-raised);
+    }
+    .canvas {
+      padding: var(--loom-space-section);
+      border-radius: var(--loom-radius-pane);
+      background: var(--loom-bg-rail);
+      border: 1px solid var(--loom-border-weak);
+    }
+    .axis-note {
+      margin: 0 0 var(--loom-space-card);
+      color: var(--loom-ink-muted);
+      font-size: var(--loom-text-caption-size);
+      line-height: var(--loom-text-caption-lh);
+    }
+    .card {
+      background: var(--loom-bg-card);
+      border-radius: 14px;
+      padding: var(--loom-space-card) 18px;
+      box-shadow: var(--loom-shadow-raised);
+    }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: var(--loom-space-snug); margin-bottom: var(--loom-space-base);
+    }
+    .card-title {
+      margin: 0;
+      font-size: var(--loom-text-title-size);
+      line-height: var(--loom-text-title-lh);
+      font-weight: 500;
+    }
+    .pill {
+      display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+      border-radius: var(--loom-radius-pill);
+      font: 500 var(--loom-text-caption-size)/1 var(--loom-font-sans);
+      color: var(--loom-state-ready);
+      background: color-mix(in srgb, var(--loom-state-ready) 14%, transparent);
+    }
+    .summary {
+      margin: 0 0 var(--loom-space-card);
+      color: var(--loom-ink-muted);
+      font-size: var(--loom-text-ui-size);
+      line-height: var(--loom-text-ui-lh);
+    }
+    .actions {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: var(--loom-space-base); flex-wrap: wrap;
+    }
+    .btn-row { display: flex; align-items: center; gap: var(--loom-space-base); }
+    .btn {
+      appearance: none; height: 28px; padding: 0 12px;
+      border-radius: var(--loom-radius-md);
+      border: 1px solid var(--loom-border);
+      background: var(--loom-bg-page); color: var(--loom-ink);
+      font: 500 var(--loom-text-ui-size)/1 var(--loom-font-sans);
+      cursor: pointer;
+    }
+    .btn-contrast {
+      background: var(--loom-contrast); color: var(--loom-contrast-ink);
+      border-color: transparent;
+    }
+    .helper {
+      color: var(--loom-ink-faint);
+      font-size: var(--loom-text-caption-size);
+      line-height: var(--loom-text-caption-lh);
+    }
+    [data-variant="B"] .inline-secondary { display: none; }
+    [data-variant="A"] .overflow-trigger { display: none; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <h1 class="place">Ready to land — prototype sample</h1>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Single-axis variant">
+          <button type="button" data-set-variant="A" aria-pressed="true">A: Inline actions</button>
+          <button type="button" data-set-variant="B" aria-pressed="false">B: Primary + ⋯</button>
+        </div>
+        <div class="seg" role="group" aria-label="Theme">
+          <button type="button" data-set-theme="light" aria-pressed="true">Light</button>
+          <button type="button" data-set-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="canvas" data-proto-canvas>
+      <p class="axis-note">
+        <strong>Single axis under test:</strong> action placement (inline secondary buttons vs. overflow <code>⋯</code>).
+        All other tokens—density, type scale, copy, and colour—stay fixed. Click any highlighted text to edit copy inline,
+        or press <strong>Pin</strong> (or Alt+click) to place a spatial comment.
+      </p>
+
+      <article class="card" id="review-card">
+        <div class="card-head">
+          <h2 class="card-title" data-copy-slot="card-title">Add lightweight HTML prototype kit</h2>
+          <span class="pill">Ready</span>
+        </div>
+        <p class="summary" data-copy-slot="card-summary">
+          4 of 4 safeguards verified. Gate passed in 18s with zero design-token drift.
+        </p>
+        <div class="actions">
+          <div class="btn-row">
+            <button type="button" class="btn btn-contrast" data-copy-slot="primary-cta">Land with Touch ID</button>
+            <button type="button" class="btn inline-secondary">Open diff</button>
+            <button type="button" class="btn inline-secondary">Re-run gate</button>
+            <button type="button" class="btn overflow-trigger" aria-label="More actions">⋯</button>
+          </div>
+          <span class="helper" data-copy-slot="helper-note">Rebased on main · 1 commit</span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <script>
+    const root = document.documentElement;
+    document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+      btn.onclick = () => {
+        root.dataset.theme = btn.dataset.setTheme;
+        document.querySelectorAll("[data-set-theme]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      };
+    });
+    document.querySelectorAll("[data-set-variant]").forEach((btn) => {
+      btn.onclick = () => {
+        root.dataset.variant = btn.dataset.setVariant;
+        document.querySelectorAll("[data-set-variant]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      };
+    });
+  </script>
+  <script src="loom-feedback.js"></script>
+</body>
+</html>

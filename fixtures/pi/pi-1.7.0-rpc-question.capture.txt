@@ -1,0 +1,6 @@
+# Captured from pi 1.7.0 (`pi --mode rpc --no-session --no-extensions --extension loom-ask-user-question.mjs`)
+# Exercises the real Pi extension loader and rpc-mode.js extension_ui_request / extension_ui_response round-trip.
+<< {"type":"extension_ui_request","id":"6ad516ed-5655-414b-b14f-eef27faa103a","method":"input","title":"__loom_ask_user_question__:{\"questions\":[{\"question\":\"Which colour do you prefer, red or blue?\",\"header\":\"Colour\",\"options\":[{\"label\":\"Red\",\"description\":\"Choose red\"},{\"label\":\"Blue\",\"description\":\"Choose blue\"}],\"multiSelect\":false}]}","placeholder":"Answer"}
+>> {"type":"extension_ui_response","id":"6ad516ed-5655-414b-b14f-eef27faa103a","value":"{\"answers\":{\"Which colour do you prefer, red or blue?\":\"Blue\"}}"}
+<< {"type":"extension_ui_request","id":"3769dc65-d1a8-4158-8720-a35238d1f09a","method":"input","title":"__loom_ask_user_question__:{\"questions\":[{\"question\":\"Drop the table?\",\"header\":\"Danger\",\"options\":[{\"label\":\"Drop\",\"description\":\"Deletes rows\",\"destructive\":true},{\"label\":\"Keep\",\"description\":\"Leave untouched\"}]}]}","placeholder":"Answer"}
+>> {"type":"extension_ui_response","id":"3769dc65-d1a8-4158-8720-a35238d1f09a","value":"{\"skipped\":true,\"message\":\"The user skipped this question. Use your best judgment and continue.\"}"}

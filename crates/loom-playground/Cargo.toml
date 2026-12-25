@@ -1,0 +1,26 @@
+[package]
+name = "loom-playground"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "loom_playground"
+path = "src/lib.rs"
+
+[[bin]]
+name = "loom-playground"
+path = "src/main.rs"
+
+[features]
+tooling = ["rune/tooling"]
+
+[dependencies]
+loom-app = { workspace = true }
+loom-core = { workspace = true }
+rune = { workspace = true }
+rune-kit = { workspace = true }
+
+[lints]
+workspace = true

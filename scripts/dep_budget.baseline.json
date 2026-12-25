@@ -1,0 +1,5 @@
+{
+  "max_crates": 429,
+  "max_duplicate_crates": 10,
+  "max_duplicate_versions": 10
+}

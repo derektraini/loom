@@ -1,0 +1,2815 @@
+#!/usr/bin/env python3
+"""./bin/agent-cli: one place for Loom repo lookups, builds, tests, checks, scenes, dev app, and PRs.
+
+Built from a scan of 110 Loom agent sessions across Claude Code, Pi, OMP, and Loom worktrees.
+Every subcommand replaces a multi-step shell chain or repeated file lookup.
+Output: terse key=value lines, or one JSON object with --json (before or after subcommand).
+A failed check adds why= and fix=. Exit: 0 ok, 1 check failed, 2 usage. Python 3 stdlib only.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+CANONICAL_HOST = "github.com"
+CANONICAL_REPO = "github.com/derektraini/loom"
+PROD_HOME = HOME / "Library/Application Support/Loom"
+DEV_HOME = Path(os.path.expanduser(os.environ.get("LOOM_DEV_HOME", str(HOME / "Library/Application Support/Loom Dev"))))
+OK = True
+
+
+def fail():
+    global OK
+    OK = False
+
+
+def short(p):
+    s = str(p)
+    r = str(ROOT)
+    h = str(HOME)
+    if s == r:
+        return "."
+    if s.startswith(r + "/"):
+        return s[len(r) + 1:]
+    if s.startswith(h + "/"):
+        return "~/" + s[len(h) + 1:]
+    return s
+
+
+def sh(args, cwd=None, env=None, timeout=30):
+    try:
+        p = subprocess.run(args, cwd=cwd or ROOT, env=env, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def emit(args, data):
+    if args.json:
+        print(json.dumps(data, default=str))
+        return
+    rows = data.get("rows")
+    for k, v in data.items():
+        if k != "rows" and v not in (None, "", []):
+            if isinstance(v, list):
+                v = ",".join(str(x) for x in v)
+            print(f"{k}={v}")
+    for r in rows or []:
+        parts = []
+        for k, v in r.items():
+            if v in (None, "", []):
+                continue
+            if isinstance(v, list):
+                v = ",".join(str(x) for x in v)
+            parts.append(f"{k}={v}")
+        if parts:
+            print(" ".join(parts))
+
+
+def _scrub_worker_build_env(env, root=ROOT):
+    """Drop inherited build-dir overrides pointing outside this worktree in Loom worker threads."""
+    if env.get("LOOM_ROLE") != "thread":
+        return
+    try:
+        root_res = Path(root).resolve()
+    except OSError:
+        root_res = Path(root)
+    for k in ("CARGO_TARGET_DIR", "LOOM_TARGET_DIR", "LOOM_BUILD_ROOT"):
+        val = env.get(k)
+        if not val:
+            continue
+        try:
+            p = Path(val).resolve()
+            if p != root_res and root_res not in p.parents:
+                env.pop(k, None)
+        except OSError:
+            env.pop(k, None)
+
+
+def _clean_test_git_env(env):
+    """Cut git off from personal signing config and worker GIT_CONFIG_* overrides during tests."""
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    for k in list(env):
+        if k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS") or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(k, None)
+
+
+def resolve_env():
+    """Resolve Loom's build env via scripts/env.sh without mutating the shell."""
+    env = os.environ.copy()
+    _scrub_worker_build_env(env)
+    script = (
+        ". scripts/env.sh >/dev/null 2>&1 || exit 1; "
+        "python3 -c 'import json,os,shutil; "
+        "print(json.dumps({k: os.environ.get(k, \"\") for k in "
+        "(\"LOOM_BUILD_ROOT\",\"CARGO_TARGET_DIR\",\"PATH\",\"RUSTC_WRAPPER\",\"CARGO_INCREMENTAL\",\"SCCACHE_ALLOW_INCREMENTAL\")}"
+        "|{\"cargo\": shutil.which(\"cargo\") or \"\"}))'"
+    )
+    rc, out, err = sh(["/bin/sh", "-c", script], env=env, timeout=15)
+    if rc != 0 or not out.strip():
+        return env, {"ok": False, "error": (err or out).strip()}
+    try:
+        info = json.loads(out.strip().splitlines()[-1])
+    except ValueError:
+        return env, {"ok": False, "error": out.strip()}
+    for k in ("LOOM_BUILD_ROOT", "CARGO_TARGET_DIR", "PATH"):
+        if info.get(k):
+            env[k] = info[k]
+    for k in ("RUSTC_WRAPPER", "CARGO_INCREMENTAL", "SCCACHE_ALLOW_INCREMENTAL"):
+        if info.get(k):
+            env[k] = info[k]
+        else:
+            env.pop(k, None)
+    info["ok"] = True
+    return env, info
+
+
+def rune_rev():
+    toml = ROOT / "Cargo.toml"
+    if not toml.is_file():
+        return ""
+    m = re.search(r'rune\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]+)"', toml.read_text(errors="ignore"))
+    return m.group(1) if m else ""
+
+
+def lock_pid(home_dir):
+    f = home_dir / "hub.lock"
+    if not f.is_file():
+        return None
+    try:
+        fd = os.open(str(f), os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return None
+        except BlockingIOError:
+            pass
+    finally:
+        os.close(fd)
+    try:
+        first = f.read_text().splitlines()[0].split()[0]
+        pid = int(first)
+        os.kill(pid, 0)
+        return pid
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+# ---------- state ----------
+
+def cmd_state(a):
+    _, b_out, _ = sh(["git", "branch", "--show-current"])
+    _, h_out, _ = sh(["git", "rev-parse", "--short", "HEAD"])
+    _, o_out, _ = sh(["git", "remote", "get-url", "origin"])
+    _, s_out, _ = sh(["git", "status", "--porcelain"])
+    _, ab_out, _ = sh(["git", "rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
+
+    git_dir_rc, gd_out, _ = sh(["git", "rev-parse", "--git-dir"])
+    gd = (ROOT / gd_out.strip()) if git_dir_rc == 0 else (ROOT / ".git")
+    rebase = (gd / "rebase-merge").exists() or (gd / "rebase-apply").exists()
+    merge = (gd / "MERGE_HEAD").exists()
+
+    behind = ahead = None
+    if ab_out.strip():
+        parts = ab_out.strip().split()
+        if len(parts) == 2:
+            behind, ahead = int(parts[0]), int(parts[1])
+
+    dirty_lines = [l for l in s_out.splitlines() if l.strip()]
+    origin = o_out.strip()
+    origin_ok = CANONICAL_REPO in origin
+
+    env, einfo = resolve_env()
+    tdir = Path(einfo.get("CARGO_TARGET_DIR") or (ROOT / "target"))
+    bins = {}
+    for b in ("loom", "fakeagent", "loomctl"):
+        p = tdir / "debug" / b
+        bins[b] = p.is_file()
+    # The compiler the cargo on PATH uses: one per build folder (scripts/env.sh).
+    rustc = ""
+    if einfo.get("ok"):
+        rc_v, out_v, _ = sh(["rustc", "--version"], env=env, timeout=10)
+        rustc = out_v.strip() if rc_v == 0 else ""
+
+    why = []
+    fix = []
+    if rebase:
+        why.append("rebase_in_progress")
+        fix.append("resolve or abort rebase before editing")
+    if merge:
+        why.append("merge_in_progress")
+        fix.append("finish or abort merge before editing")
+    if not origin_ok:
+        why.append("non_canonical_origin")
+        fix.append(f"git remote set-url origin https://{CANONICAL_REPO}.git")
+    if not einfo.get("ok") or not einfo.get("cargo"):
+        why.append("no_cargo_env")
+        fix.append(". scripts/env.sh")
+
+    if why:
+        fail()
+
+    emit(a, {
+        "ok": not why,
+        "branch": b_out.strip() or "DETACHED",
+        "head": h_out.strip(),
+        "ahead": ahead,
+        "behind": behind,
+        "dirty": len(dirty_lines),
+        "rebase": rebase,
+        "merge": merge,
+        "origin_ok": origin_ok,
+        "rune_rev": rune_rev()[:12],
+        "target_dir": short(tdir),
+        "cargo": einfo.get("cargo", ""),
+        "rustc": rustc,
+        "blaze": _blaze_quick_state(),
+        "bins": " ".join(f"{k}:{'yes' if v else 'no'}" for k, v in bins.items()),
+        "why": ",".join(why) if why else None,
+        "fix": "; ".join(fix) if fix else None,
+    })
+
+
+# ---------- build ----------
+
+def cmd_build(a):
+    if getattr(a, "blaze", False):
+        if a.clippy or a.release or a.all_targets or a.features or not a.check:
+            fail()
+            emit(a, {
+                "ok": False,
+                "why": "blaze_build_only_supports_check",
+                "fix": "use `./bin/agent-cli build --check --blaze [-p <pkg>]` or `./bin/agent-cli blaze <check|test|run>`",
+            })
+            return
+        _run_blaze_check(a)
+        return
+
+    env, einfo = resolve_env()
+    if not einfo.get("ok") or not einfo.get("cargo"):
+        fail()
+        emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
+        return
+
+    if a.clippy:
+        cmd = ["cargo", "clippy"]
+    elif a.check:
+        cmd = ["cargo", "check"]
+    else:
+        cmd = ["cargo", "build"]
+
+    if a.pkg:
+        for p in a.pkg:
+            cmd += ["-p", p]
+    else:
+        cmd += ["--workspace"]
+    if a.release:
+        cmd.append("--release")
+    if a.all_targets:
+        cmd.append("--all-targets")
+    if a.offline:
+        cmd.append("--offline")
+    if a.features:
+        cmd += ["--features", a.features]
+
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+    secs = round(time.monotonic() - t0, 2)
+    combined = (out + "\n" + err).splitlines()
+    errors = [l for l in combined if l.startswith("error") or ": error:" in l]
+    warnings = [l for l in combined if l.startswith("warning:") and "generated" not in l]
+    if rc != 0:
+        fail()
+    res = {
+        "ok": rc == 0,
+        "cmd": " ".join(cmd),
+        "secs": secs,
+        "errors": len(errors),
+        "warnings": len(warnings),
+        "target_dir": short(einfo["CARGO_TARGET_DIR"]),
+    }
+    if a.verbose or rc != 0:
+        res["rows"] = [{"line": l[:180]} for l in (errors[:20] or combined[-20:])]
+    emit(a, res)
+
+
+# ---------- test ----------
+
+def cmd_test(a):
+    if getattr(a, "blaze", False):
+        _run_blaze_test(a)
+        return
+
+    env, einfo = resolve_env()
+    if not einfo.get("ok") or not einfo.get("cargo"):
+        fail()
+        emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
+        return
+
+    _clean_test_git_env(env)
+    fake = Path(einfo["CARGO_TARGET_DIR"]) / "debug" / "fakeagent"
+    if fake.is_file() and "LOOM_FAKEAGENT_BIN" not in env:
+        env["LOOM_FAKEAGENT_BIN"] = str(fake)
+
+    cmd = ["cargo", "test"]
+    if a.pkg:
+        for p in a.pkg:
+            cmd += ["-p", p]
+    else:
+        cmd += ["--workspace"]
+    if a.lib:
+        cmd.append("--lib")
+    if a.test:
+        for t in a.test:
+            cmd += ["--test", t]
+    if a.offline:
+        cmd.append("--offline")
+    if a.no_fail_fast:
+        cmd.append("--no-fail-fast")
+    if a.filter:
+        cmd.append(a.filter)
+
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+    secs = round(time.monotonic() - t0, 2)
+    combined = (out + "\n" + err).splitlines()
+
+    passed = failed = ignored = 0
+    for l in combined:
+        m = re.search(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", l)
+        if m:
+            passed += int(m.group(1))
+            failed += int(m.group(2))
+            ignored += int(m.group(3))
+
+    failed_names = [
+        l.split()[1] for l in combined
+        if l.startswith("test ") and l.endswith(" FAILED")
+    ]
+    compile_errors = [l for l in combined if l.startswith("error") or ": error:" in l]
+
+    if rc != 0:
+        fail()
+
+    res = {
+        "ok": rc == 0,
+        "cmd": " ".join(cmd),
+        "secs": secs,
+        "passed": passed,
+        "failed": failed,
+        "ignored": ignored,
+    }
+    if failed_names:
+        res["failed_tests"] = failed_names[:20]
+    if rc != 0 and not failed_names:
+        res["why"] = "compile_or_runner_error"
+        res["rows"] = [{"line": l[:180]} for l in (compile_errors[:15] or combined[-15:])]
+    elif a.verbose:
+        res["rows"] = [{"line": l[:180]} for l in combined[-25:]]
+    emit(a, res)
+
+
+# ---------- checks ----------
+
+STATIC_CHECKS = [
+    ("no_glyph_visuals", ["python3", "scripts/check_no_glyph_visuals.py"]),
+    ("state_names", ["python3", "scripts/check_state_names.py"]),
+    ("tooltips", ["python3", "scripts/check_tooltips.py"]),
+    ("truncation", ["python3", "scripts/check_truncation.py"]),
+    ("design_drift", ["python3", "scripts/check_design_drift.py"]),
+    ("design_rules", ["python3", "scripts/check_design_rules.py"]),
+    ("design_lints", ["python3", "scripts/check_design_lints.py"]),
+    ("script_tests", ["python3", "scripts/test_checks.py", "--summary"]),
+    ("boundaries", ["python3", "scripts/check_boundaries.py"]),
+    ("rune_pins", ["python3", "scripts/check_rune_pins.py", "--rune-manifest", "scripts/rune-Cargo.toml"]),
+    ("docs_and_cli", ["python3", "scripts/check_docs_and_cli.py"]),
+    ("repo_hygiene", ["python3", "scripts/check_repo_hygiene.py"]),
+    ("dep_budget", ["python3", "scripts/check_dep_budget.py"]),
+    ("surface_budget", ["python3", "scripts/check_surface_budget.py"]),
+    ("tla_sync", ["python3", "scripts/check_tla_sync.py"]),
+]
+
+# Seconds per static check. script_tests makes throwaway git repos, and on a loaded machine
+# each git call can take a second.
+STATIC_TIMEOUT = 90
+
+
+# `cargo clippy` with the workspace lints (`[workspace.lints]` in Cargo.toml, `clippy.toml`). Every
+# warning fails. Fast once built; a cold build can take minutes, so it has its own timeout.
+CLIPPY_CHECK = ("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])
+CLIPPY_TIMEOUT = 900
+
+
+def _clippy_summary(rc, err):
+    """First lint diagnostic with its location, or the last line of cargo output."""
+    lines = err.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^(error|warning)", line) and "could not compile" not in line and "generated" not in line:
+            where = lines[i + 1].strip() if i + 1 < len(lines) and "-->" in lines[i + 1] else ""
+            return f"{line} {where}"[:140]
+    return "ok" if rc == 0 else (lines[-1] if lines else "failed")[:140]
+
+
+def run_static_checks(checks, env, timeout=30):
+    """Run static checks in parallel (at most 8 at once). Rows keep the order of `checks`."""
+    if not checks:
+        return []
+
+    def one(item):
+        name, cmd = item
+        if name == CLIPPY_CHECK[0]:
+            rc, _out, err = sh(cmd, env=env, timeout=CLIPPY_TIMEOUT)
+            return {"check": name, "ok": rc == 0, "summary": _clippy_summary(rc, err)}
+        rc, out, err = sh(cmd, env=env, timeout=timeout)
+        msg = (out.strip() or err.strip()).splitlines()
+        summary = msg[0][:140] if msg else ("ok" if rc == 0 else "failed")
+        return {"check": name, "ok": rc == 0, "summary": summary}
+
+    with ThreadPoolExecutor(max_workers=min(len(checks), 8)) as ex:
+        return list(ex.map(one, checks))
+
+
+def cmd_checks(a):
+    env, _ = resolve_env()
+    checks = list(STATIC_CHECKS) + [CLIPPY_CHECK]
+    if a.binary_size:
+        checks.append(("binary_size", ["python3", "scripts/check_binary_size.py"]))
+    if a.mbt_corpus:
+        checks.append(("mbt_corpus", ["python3", "scripts/check_mbt_corpus.py", "--build"]))
+    if a.only:
+        wanted = set(a.only)
+        known = {name for name, _ in checks}
+        unknown = sorted(wanted - known)
+        if unknown:
+            fail()
+            emit(a, {"ok": False, "why": f"unknown_check:{','.join(unknown)}", "fix": f"choose from {','.join(sorted(known))}"})
+            return
+        checks = [(n, c) for n, c in checks if n in wanted]
+
+    t0 = time.monotonic()
+    rows = run_static_checks(checks, env, STATIC_TIMEOUT)
+    if any(not r["ok"] for r in rows):
+        fail()
+    emit(a, {
+        "ok": OK,
+        "count": len(rows),
+        "failed": sum(1 for r in rows if not r["ok"]),
+        "secs": round(time.monotonic() - t0, 2),
+        "rows": rows,
+    })
+
+
+# ---------- gate ----------
+
+# Paths no gate check reads. Every Markdown file is prose except DESIGN.md, which the design
+# checks and scenes read. evidence/ is gate output; .claude/ holds agent skills.
+DOC_ONLY_PREFIXES = ("docs/", ".github/", ".claude/", "evidence/")
+DOC_ONLY_EXACT = {".gitignore"}
+# A change to one of these can change what every check means, so it runs the full gate.
+HARNESS_FILES = {"scripts/verify.py", "scripts/verify.sh", "scripts/scene_assert.py", "bin/agent-cli"}
+# Static-check scripts (and their unit tests): the static checks run on every gate anyway.
+STATIC_SCRIPT_RX = re.compile(r"^scripts/(?:check_[^/]+|test_checks)\.py$")
+
+
+def _is_doc(f):
+    return (f.endswith(".md") and f != "DESIGN.md") or f in DOC_ONLY_EXACT or f.startswith(DOC_ONLY_PREFIXES)
+
+
+def _workspace_reverse_deps(env):
+    """Build transitive workspace reverse-dependency map {pkg: set(dependent_pkgs)} via cargo metadata."""
+    rc, out, _ = sh(["cargo", "metadata", "--no-deps", "--format-version", "1"], env=env, timeout=30)
+    if rc != 0:
+        return None
+    try:
+        meta = json.loads(out)
+    except ValueError:
+        return None
+    pkgs = {p["name"] for p in meta.get("packages", [])}
+    rev = {p: set() for p in pkgs}
+    for p in meta.get("packages", []):
+        name = p["name"]
+        for dep in p.get("dependencies", []):
+            dname = dep.get("name")
+            if dname in pkgs and dname != name:
+                rev[dname].add(name)
+    # Transitive closure
+    closure = {}
+    for p in pkgs:
+        seen = {p}
+        stack = [p]
+        while stack:
+            cur = stack.pop()
+            for nxt in rev.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        closure[p] = seen
+    return closure
+
+
+def _changed_files_and_ref(base=None):
+    """Return (changed paths, the git ref they are diffed against)."""
+    if base:
+        rc, out, _ = sh(["git", "diff", "--name-only", f"{base}...HEAD"])
+        if rc == 0:
+            rc2, mb, _ = sh(["git", "merge-base", base, "HEAD"])
+            return [l.strip() for l in out.splitlines() if l.strip()], (mb.strip() if rc2 == 0 else None)
+    files = set()
+    for cmd in (["git", "diff", "--name-only"], ["git", "diff", "--cached", "--name-only"], ["git", "ls-files", "--others", "--exclude-standard"]):
+        rc, out, _ = sh(cmd)
+        if rc == 0:
+            files.update(l.strip() for l in out.splitlines() if l.strip())
+    if files:
+        return sorted(files), "HEAD"
+    # Clean tree: fall back to HEAD~1 so `--changed` still works right after a commit.
+    rc, out, _ = sh(["git", "diff", "--name-only", "HEAD~1...HEAD"])
+    if rc == 0:
+        return [l.strip() for l in out.splitlines() if l.strip()], "HEAD~1"
+    return [], None
+
+
+def _changed_files(base=None):
+    return _changed_files_and_ref(base)[0]
+
+
+def _verify_rows(text):
+    """Parse verify.py text into ({check_id: row_ast}, {scene: keys}, lines outside CHECKS/SCENE_KEYS)."""
+    import ast
+    tree = ast.parse(text)
+    checks, scenes, spans = {}, {}, []
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AugAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        names = {t.id for t in targets if isinstance(t, ast.Name)}
+        if "CHECKS" in names and isinstance(node.value, ast.List):
+            for elt in node.value.elts:
+                if isinstance(elt, ast.Tuple) and elt.elts and isinstance(elt.elts[0], ast.Constant):
+                    checks[elt.elts[0].value] = ast.dump(elt)
+            spans.append((node.lineno, node.end_lineno))
+        elif "SCENE_KEYS" in names and isinstance(node.value, ast.Dict):
+            scenes.update(ast.literal_eval(node.value))
+            spans.append((node.lineno, node.end_lineno))
+    rest = [l for i, l in enumerate(text.splitlines(), 1) if not any(a <= i <= b for a, b in spans)]
+    return checks, scenes, rest
+
+
+def _verify_row_ids(verify_mod, old_text, new_text):
+    """Check ids to run when verify.py changes only CHECKS rows or SCENE_KEYS keys, else None.
+
+    The ids are the added or edited rows, plus the scene check of every scene whose keys changed.
+    """
+    try:
+        old_checks, old_scenes, old_rest = _verify_rows(old_text)
+        new_checks, new_scenes, new_rest = _verify_rows(new_text)
+    except (SyntaxError, ValueError):
+        return None
+    if old_rest != new_rest:
+        return None
+    changed = {cid for cid, row in new_checks.items() if old_checks.get(cid) != row}
+    scenes = {sc for sc, keys in new_scenes.items() if list(keys) != list(old_scenes.get(sc, ()))}
+    return [
+        cid for cid, _ms, _f, _t, kind, arg in verify_mod.CHECKS
+        if cid in changed or (kind == "scene" and arg in scenes)
+    ]
+
+
+def _load_verify_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_loom_verify", ROOT / "scripts" / "verify.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _select_gate_ids(verify_mod, changed_files, scenes_only, env, old_ref=None, new_ref=None):
+    """Return (scope_label, list_of_check_ids_or_None_for_all).
+
+    Uses cargo metadata's transitive reverse-dependency graph so editing a lower crate also runs
+    checks for every crate that depends on it, and falls back to all checks on unrecognized paths.
+    old_ref is the git ref changed_files are diffed against (it tells what verify.py added);
+    new_ref reads the new verify.py from a commit instead of the working tree.
+    """
+    checks = verify_mod.CHECKS
+    if scenes_only:
+        ids = [
+            cid for cid, _ms, _f, _t, kind, arg in checks
+            if not verify_mod.is_gate_skipped(cid)
+            and (cid == "M0.build" or kind == "scene" or (kind == "cmd" and "scene_assert.py" in arg))
+        ]
+        return "scenes", ids
+    if not changed_files:
+        return "all", None
+
+    rev_deps = _workspace_reverse_deps(env)
+    if rev_deps is None:
+        return "all(no-metadata)", None
+
+    crates = set()
+    ui_scenes = False
+    extra = set()      # check ids picked by name: added verify.py rows, cmd checks of a changed script
+    labels = []
+    for f in changed_files:
+        if _is_doc(f):
+            continue
+        if f == "DESIGN.md":
+            ui_scenes = True
+            continue
+        if f == "scripts/verify.py":  # only CHECKS/SCENE_KEYS rows changed: run those rows
+            rc, old_text, _ = sh(["git", "show", f"{old_ref}:scripts/verify.py"]) if old_ref else (1, "", "")
+            if new_ref:
+                rc_new, new_text, _ = sh(["git", "show", f"{new_ref}:scripts/verify.py"])
+            else:
+                rc_new, new_text = (0, (ROOT / f).read_text()) if (ROOT / f).is_file() else (1, "")
+            added = _verify_row_ids(verify_mod, old_text, new_text) if rc == 0 and rc_new == 0 else None
+            if added is None:
+                return "all(harness)", None
+            extra.update(added)
+            labels.append(f"verify-rows:{len(added)}")
+            continue
+        if f in HARNESS_FILES:
+            return "all(harness)", None
+        if STATIC_SCRIPT_RX.match(f):
+            name = f.rsplit("/", 1)[1]
+            extra.update(cid for cid, _ms, _f, _t, kind, arg in checks if kind == "cmd" and name in arg)
+            continue
+        if f.startswith("scripts/"):
+            ui_scenes = True
+            continue
+        if f.startswith("assets/") and "loom-app" in rev_deps:
+            crates.update(rev_deps["loom-app"])
+            ui_scenes = True
+            continue
+        if f == "fixtures/mbt-corpus.json" or f.startswith("tools/tear-hub-host/"):
+            extra.add("M0.mbt-corpus")
+            labels.append("mbt-corpus")
+            continue
+        if f.startswith("fixtures/") and "loom-engine" in rev_deps:
+            crates.update(rev_deps["loom-engine"])
+            continue
+        if f.startswith("crates/"):
+            parts = f.split("/", 2)
+            pkg = parts[1] if len(parts) > 1 else ""
+            if pkg in rev_deps:
+                crates.update(rev_deps[pkg])
+                continue
+        # Unrecognized path (e.g. Cargo.toml, Cargo.lock) -> run everything.
+        return f"all({f})", None
+
+    if "loom-app" in crates:
+        ui_scenes = True
+    if "loom-core" in crates:
+        extra.add("M0.mbt-corpus")
+
+    kinds = {cid: (kind, arg) for cid, _ms, _f, _t, kind, arg in checks}
+    needs_build = bool(crates or ui_scenes) or any(
+        kinds.get(cid, ("", ""))[0] in ("scene", "test")
+        or "scene_assert.py" in kinds.get(cid, ("", ""))[1]
+        or cid == "M0.mbt-corpus"
+        for cid in extra
+    )
+
+    ids = []
+    for cid, _ms, _f, _t, kind, arg in checks:
+        if verify_mod.is_gate_skipped(cid):
+            continue
+        if cid == "M0.build":
+            if needs_build:
+                ids.append(cid)
+        elif cid in extra:
+            ids.append(cid)
+        elif ui_scenes and (kind == "scene" or (kind == "cmd" and "scene_assert.py" in arg)):
+            ids.append(cid)
+        elif kind == "test":
+            if any(f"-p {c}" in arg for c in crates):
+                ids.append(cid)
+    if not ids:
+        return "static", []
+    scope = ",".join(sorted(crates) + (["scenes"] if ui_scenes else []) + labels) or "static+checks"
+    return scope, ids
+
+
+# ---------- gate --rebase ----------
+
+PASS_RECORD = ROOT / "evidence" / "gate" / "pass.json"
+# The code a pass proved: everything but prose. DESIGN.md is in *.md, but the static checks that
+# read it run in every rebase-compile gate.
+CODE_PATHSPEC = [".", ":(exclude)*.md", ":(exclude)docs", ":(exclude).claude"]
+# A base move that touches one of these can change how the code builds or what the gate checks.
+REBASE_HARNESS = HARNESS_FILES | {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "scripts/env.sh", "scripts/deferred.json"}
+
+
+def _is_code_path(f):
+    return not (f.endswith(".md") or f.startswith(("docs/", ".claude/")))
+
+
+def _git_lines(args):
+    rc, out, _ = sh(["git", *args], timeout=60)
+    return [l.strip() for l in out.splitlines() if l.strip()] if rc == 0 else None
+
+
+def _code_patch_id(base_sha):
+    """`git diff base HEAD -- <code> | git patch-id --stable`, or "empty" for no code diff."""
+    rc, diff, _ = sh(["git", "diff", "--no-color", "--no-ext-diff", base_sha, "HEAD", "--", *CODE_PATHSPEC], timeout=60)
+    if rc != 0:
+        return None
+    if not diff.strip():
+        return "empty"
+    try:
+        p = subprocess.run(["git", "patch-id", "--stable"], cwd=ROOT, input=diff, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = p.stdout.split()
+    return out[0] if p.returncode == 0 and out else None
+
+
+def _code_dirty():
+    rc, out, _ = sh(["git", "status", "--porcelain", "--untracked-files=all", "--", *CODE_PATHSPEC])
+    return rc != 0 or bool(out.strip())
+
+
+def _edited_test_targets(verify_mod, files):
+    """Test executables the thread edited: (pkg, scope_kind, target) like verify.parse_test_arg."""
+    targets = set()
+    for f in files:
+        m = re.match(r"^crates/([^/]+)/(src|tests)/(.+)$", f)
+        if not m or not (ROOT / "crates" / m.group(1) / "Cargo.toml").is_file():
+            continue
+        pkg = verify_mod.package_name_from_manifest(ROOT / "crates" / m.group(1) / "Cargo.toml")
+        rest = m.group(3)
+        if m.group(2) == "src":
+            targets.update({(pkg, "lib", None), (pkg, "bin", None)})
+        elif "/" not in rest and rest.endswith(".rs"):
+            targets.add((pkg, "test", rest[:-3]))
+        else:
+            targets.add((pkg, "test", "*"))  # a shared helper (tests/common/) is in every test binary
+    return targets
+
+
+def _edited_test_ids(verify_mod, targets):
+    ids = []
+    for cid, _ms, _f, _t, kind, arg in verify_mod.CHECKS:
+        if kind != "test" or verify_mod.is_gate_skipped(cid):
+            continue
+        spec = verify_mod.parse_test_arg(arg)
+        if spec is None:
+            continue
+        pkg, scope_kind, target, _filters = spec
+        if (pkg, scope_kind, target) in targets or (scope_kind == "test" and (pkg, "test", "*") in targets):
+            ids.append(cid)
+    return ids
+
+
+def _rebase_plan(verify_mod, base_ref):
+    """Decide whether a rebase only needs compile + the thread's own test binaries.
+
+    Returns {"mode": "compile", ...} when the last PASS (evidence/gate/pass.json) proved the same
+    code patch, the base moved without touching the thread's files, and the base move changed no
+    harness file. Otherwise {"mode": "fallback", "why": ...}.
+    """
+    def fallback(why):
+        return {"mode": "fallback", "why": why}
+
+    if not PASS_RECORD.is_file():
+        return fallback("no_pass_record")
+    try:
+        rec = json.loads(PASS_RECORD.read_text())
+    except ValueError:
+        return fallback("bad_pass_record")
+    mb = _git_lines(["merge-base", base_ref, "HEAD"])
+    if not mb:
+        return fallback(f"no_merge_base:{base_ref}")
+    new_base = mb[0]
+    if _code_dirty():
+        return fallback("uncommitted_code")
+    pid = _code_patch_id(new_base)
+    if pid is None:
+        return fallback("patch_id_failed")
+    if pid != rec.get("code_patch_id"):
+        return fallback("code_changed")
+    old_base = rec.get("base") or ""
+    if not old_base or _git_lines(["cat-file", "-e", f"{old_base}^{{commit}}"]) is None:
+        return fallback("old_base_missing")
+    base_files = _git_lines(["diff", "--name-only", old_base, new_base])
+    thread_files = _git_lines(["diff", "--name-only", new_base, "HEAD", "--", *CODE_PATHSPEC])
+    if base_files is None or thread_files is None:
+        return fallback("diff_failed")
+    harness = sorted(set(base_files) & REBASE_HARNESS)
+    if harness:
+        return fallback("base_changed_harness:" + ",".join(harness))
+    overlap = sorted(set(base_files) & set(thread_files))
+    if overlap:
+        return fallback("base_touched_thread_files:" + ",".join(overlap[:3]) + (f",+{len(overlap) - 3}" if len(overlap) > 3 else ""))
+    targets = _edited_test_targets(verify_mod, thread_files)
+    return {
+        "mode": "compile",
+        "old_base": old_base[:12],
+        "new_base": new_base[:12],
+        "base_files": len(base_files),
+        "test_targets": sorted(f"{p}/{t or k}" for p, k, t in targets),
+        "ids": ["M0.build"] + _edited_test_ids(verify_mod, targets),
+    }
+
+
+def _record_pass(base_ref, scope):
+    """Write evidence/gate/pass.json for the next `gate --rebase`. Returns why it did not, or None."""
+    if _code_dirty():
+        return "uncommitted_code"
+    mb = _git_lines(["merge-base", base_ref, "HEAD"])
+    head = _git_lines(["rev-parse", "HEAD"])
+    if not mb or not head:
+        return f"no_merge_base:{base_ref}"
+    pid = _code_patch_id(mb[0])
+    if pid is None:
+        return "patch_id_failed"
+    PASS_RECORD.parent.mkdir(parents=True, exist_ok=True)
+    PASS_RECORD.write_text(json.dumps({
+        "head": head[0], "base": mb[0], "code_patch_id": pid, "scope": scope,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }, indent=2) + "\n")
+    return None
+
+
+def _gate_cache_hit(base_ref):
+    """Return the cached PASS record if the working tree is clean and base + code_patch_id match, else None."""
+    if os.environ.get("LOOM_GATE_NO_CACHE") == "1" or not PASS_RECORD.is_file():
+        return None
+    try:
+        rec = json.loads(PASS_RECORD.read_text())
+    except (OSError, ValueError):
+        return None
+    if rec.get("scope") != "all" or not rec.get("code_patch_id"):
+        return None
+    rec_head = rec.get("head")
+    if not rec_head:
+        return None
+    rc, status_out, _ = sh(["git", "status", "--porcelain"], timeout=10)
+    if rc != 0 or status_out.strip():
+        return None
+    mb = _git_lines(["merge-base", base_ref, "HEAD"])
+    if not mb or mb[0] != rec.get("base"):
+        return None
+    if _code_patch_id(mb[0]) != rec.get("code_patch_id"):
+        return None
+    if _git_lines(["diff", "--name-only", rec_head, "HEAD", "--", ".claude/skills/verify-hub-protocol/spec"]):
+        return None
+    return rec
+
+
+def _host_cpu_count():
+    return max(1, os.cpu_count() or 1)
+
+
+def _host_ram_bytes():
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return pages * page_size
+    except (ValueError, OSError, AttributeError):
+        pass
+    try:
+        rc, out, _ = sh(["sysctl", "-n", "hw.memsize"], timeout=5)
+        if rc == 0 and out.strip().isdigit():
+            return int(out.strip())
+    except OSError:
+        pass
+    return 0
+
+
+def gate_slot_count(ncpu=None, ram_bytes=None, env=None):
+    """Number of concurrent gate slots. Defaults to 2 when logical CPUs >= 12 and RAM >= 32 GiB,
+    else 1. Override with LOOM_GATE_SLOTS (clamped to >= 1)."""
+    env = os.environ if env is None else env
+    raw = (env.get("LOOM_GATE_SLOTS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    cpus = _host_cpu_count() if ncpu is None else max(1, int(ncpu))
+    ram = _host_ram_bytes() if ram_bytes is None else int(ram_bytes)
+    return 2 if (cpus >= 12 and ram >= 32 * 1024 * 1024 * 1024) else 1
+
+
+def gate_budget_defaults(slots=None, ncpu=None, env=None):
+    """Per-slot resource budget defaults for CARGO_BUILD_JOBS, LOOM_JOBS, and LOOM_TEST_THREADS."""
+    env = os.environ if env is None else env
+    n_slots = gate_slot_count(ncpu=ncpu, env=env) if slots is None else max(1, int(slots))
+    cpus = _host_cpu_count() if ncpu is None else max(1, int(ncpu))
+    build_jobs = max(2, (cpus - 2) // n_slots)
+    default_loom_jobs = 3 if n_slots == 1 else 2
+    raw_loom_jobs = (env.get("LOOM_JOBS") or "").strip()
+    try:
+        effective_loom_jobs = max(1, int(raw_loom_jobs)) if raw_loom_jobs else default_loom_jobs
+    except ValueError:
+        effective_loom_jobs = default_loom_jobs
+    test_threads = max(2, (cpus - 2) // (n_slots * effective_loom_jobs))
+    return {
+        "CARGO_BUILD_JOBS": str(build_jobs),
+        "LOOM_JOBS": str(default_loom_jobs),
+        "LOOM_TEST_THREADS": str(test_threads),
+    }
+
+
+def apply_gate_budget(env, slots=None, ncpu=None):
+    """Export per-slot defaults into `env` unless the caller already set them."""
+    defaults = gate_budget_defaults(slots=slots, ncpu=ncpu, env=env)
+    for k, v in defaults.items():
+        if not (env.get(k) or "").strip():
+            env[k] = v
+    return defaults
+
+
+def _darwin_user_temp_dir():
+    """Return macOS `_CS_DARWIN_USER_TEMP_DIR` via libc `confstr` (Python's `os.confstr` lacks it)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        buf = ctypes.create_string_buffer(1024)
+        n = libc.confstr(65537, buf, len(buf))
+        if 0 < n <= len(buf):
+            return buf.value.decode("utf-8", errors="surrogateescape") or None
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def gate_lock_dir():
+    """The per-user Darwin temp dir is the one folder that thread sandboxes and terminal panes both
+    can write and lock (Loom Dev's folder and the repo .git are read-only inside a thread sandbox)."""
+    tmp = _darwin_user_temp_dir()
+    return Path(tmp or os.environ.get("TMPDIR") or "/tmp")
+
+
+def gate_lock_paths(slots=None, env=None):
+    """Return the N slot lock file paths (`loom-gate-slot-{0..N-1}.lock`)."""
+    env = os.environ if env is None else env
+    n_slots = gate_slot_count(env=env) if slots is None else max(1, int(slots))
+    override = env.get("LOOM_GATE_LOCK")
+    if override:
+        p = Path(override)
+        if p.is_dir() or override.endswith(os.sep):
+            return [p / f"loom-gate-slot-{i}.lock" for i in range(n_slots)]
+        if n_slots == 1:
+            return [p]
+        return [p.parent / f"{p.stem}-slot-{i}{p.suffix}" for i in range(n_slots)]
+    base = gate_lock_dir()
+    return [base / f"loom-gate-slot-{i}.lock" for i in range(n_slots)]
+
+
+def gate_lock_path():
+    """First machine-wide gate slot path."""
+    return gate_lock_paths()[0]
+
+
+def acquire_gate_slot():
+    """Block until this process holds one of the N gate slots. Returns (fd or None, seconds waited).
+    The slot frees itself when the process exits, so a killed gate never leaves it stuck."""
+    if os.environ.get("LOOM_GATE_LOCK") == "off":
+        return None, 0.0
+    paths = gate_lock_paths()
+    fds = []
+    try:
+        for path in paths:
+            try:
+                fds.append(os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644))
+            except OSError as e:
+                print(f"gate: cannot open gate lock {path} ({e}); running without a slot", file=sys.stderr, flush=True)
+                for fd in fds:
+                    os.close(fd)
+                return None, 0.0
+        t0 = time.monotonic()
+        for idx, fd in enumerate(fds):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            for j, other in enumerate(fds):
+                if j != idx:
+                    os.close(other)
+            fds = [fd]
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"pid {os.getpid()} {ROOT.name}".encode(), 0)
+            return fd, round(time.monotonic() - t0, 2)
+
+        holders = []
+        for fd in fds:
+            try:
+                h = os.pread(fd, 512, 0).decode(errors="replace").strip()
+                if h:
+                    holders.append(h)
+            except OSError:
+                pass
+        print("waiting for gate slot" + (f" (held by {', '.join(holders)})" if holders else ""), file=sys.stderr, flush=True)
+
+        if len(fds) == 1:
+            fd = fds[0]
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"pid {os.getpid()} {ROOT.name}".encode(), 0)
+            return fd, round(time.monotonic() - t0, 2)
+
+        while True:
+            time.sleep(0.05)
+            for idx, fd in enumerate(fds):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                for j, other in enumerate(fds):
+                    if j != idx:
+                        os.close(other)
+                fds = [fd]
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, f"pid {os.getpid()} {ROOT.name}".encode(), 0)
+                return fd, round(time.monotonic() - t0, 2)
+    except BaseException:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
+
+def release_gate_slot(fd):
+    if fd is None:
+        return
+    try:
+        os.ftruncate(fd, 0)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def ensure_gate_slot(a):
+    """Take the gate slot before a heavy step (cargo build, tests). Idempotent within one gate;
+    cmd_gate frees it when the gate ends. Static-only gates never take it, so they never wait."""
+    if not hasattr(a, "_gate_slot"):
+        a._gate_slot, a._gate_waited = acquire_gate_slot()
+    return a._gate_waited
+
+
+TLA_SPEC_FILES = {
+    ".claude/skills/verify-hub-protocol/spec/LoomHubProtocol.tla",
+    ".claude/skills/verify-hub-protocol/spec/LoomHubProtocol.cfg",
+    ".claude/skills/verify-hub-protocol/spec/view.mjs",
+}
+
+
+def _is_tla_trigger(path):
+    return path in HUB_PROTOCOL_FILES or path in TLA_SPEC_FILES or (
+        path.startswith(".claude/skills/verify-hub-protocol/") and path.endswith((".tla", ".cfg"))
+    )
+
+
+def _tla_trigger_files(files):
+    return sorted({f for f in files if _is_tla_trigger(f)})
+
+
+def _gate_tla_candidates(changed, use_changed, base_ref):
+    """Files to inspect for conditional TLC execution in gate."""
+    if use_changed:
+        return list(changed)
+    files = set()
+    for cmd in (
+        ["git", "diff", "--name-only"],
+        ["git", "diff", "--cached", "--name-only"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    ):
+        rc, out, _ = sh(cmd)
+        if rc == 0:
+            files.update(l.strip() for l in out.splitlines() if l.strip())
+    for ref in (base_ref, "main"):
+        if not ref:
+            continue
+        rc, out, _ = sh(["git", "diff", "--name-only", f"{ref}...HEAD"])
+        if rc == 0:
+            files.update(l.strip() for l in out.splitlines() if l.strip())
+            break
+    if not files:
+        rc, out, _ = sh(["git", "diff", "--name-only", "HEAD~1...HEAD"])
+        if rc == 0:
+            files.update(l.strip() for l in out.splitlines() if l.strip())
+    return sorted(files)
+
+
+def cmd_gate(a):
+    try:
+        _cmd_gate(a)
+    finally:
+        if hasattr(a, "_gate_slot"):
+            release_gate_slot(a._gate_slot)
+
+
+def _cmd_gate(a):
+    t0 = time.monotonic()
+    env, einfo = resolve_env()
+    if not einfo.get("ok"):
+        fail()
+        emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
+        return
+    _clean_test_git_env(env)
+    env["LOOM_NO_BASELINE"] = "1"
+    if a.jobs is not None:
+        env["LOOM_JOBS"] = str(max(1, a.jobs))
+    apply_gate_budget(env)
+
+    # 1. Fast pure-Python static lints outside the gate slot for fast fail.
+    static_rows = [{"check": f"static:{r['check']}", "ok": False, "detail": r["summary"]}
+                   for r in run_static_checks(STATIC_CHECKS, env, STATIC_TIMEOUT) if not r["ok"]]
+    if static_rows:
+        fail()
+        emit(a, {
+            "ok": False,
+            "scope": "static",
+            "static_failed": len(static_rows),
+            "pass": 0,
+            "fail": 0,
+            "flaky": 0,
+            "deferred": 0,
+            "secs": round(time.monotonic() - t0, 2),
+            "failed_ids": [r["check"] for r in static_rows[:12]],
+            "flaky_ids": [],
+            "rows": static_rows[:20],
+        })
+        return
+
+    # 2. Determine check scope.
+    verify_mod = _load_verify_module()
+    base_ref = a.base or "origin/main"
+    rebase = None
+    rebase_compile = False
+    if a.rebase:
+        if a.only or a.failed or a.scenes_only:
+            fail()
+            emit(a, {"ok": False, "why": "rebase_excludes_only_failed_scenes_only", "fix": "run gate --rebase alone"})
+            return
+        rebase = _rebase_plan(verify_mod, base_ref)
+        if rebase["mode"] == "fallback":
+            a.changed, a.base = True, base_ref
+    changed, old_ref = _changed_files_and_ref(a.base) if a.changed else ([], None)
+    if rebase and rebase["mode"] == "compile":
+        scope, selected_ids = "rebase-compile", rebase.pop("ids")
+        rebase_compile = True
+    elif a.only or a.failed:
+        pattern = a.only
+        if a.failed:
+            prev = ROOT / "evidence" / "gate" / "verify.json"
+            res = json.loads(prev.read_text()).get("results", {}) if prev.is_file() else {}
+            ids = [cid for cid, r in res.items() if r.get("status") == "FAIL"]
+            if not ids:
+                emit(a, {"ok": True, "why": "no_failed_checks_in_last_gate", "secs": round(time.monotonic() - t0, 2)})
+                return
+            pattern = "^(?:" + "|".join(re.escape(i) for i in ids) + ")$"
+        try:
+            rx = re.compile(pattern)
+        except re.error as e:
+            fail()
+            emit(a, {"ok": False, "why": f"bad_regex:{e}", "fix": "pass a Python regex, e.g. --only '^T2\\.4'"})
+            return
+        picked = [c[0] for c in verify_mod.CHECKS if rx.search(c[0]) and not verify_mod.is_gate_skipped(c[0])]
+        scope, selected_ids = ("failed" if a.failed else "only"), (["M0.build"] if picked else []) + [i for i in picked if i != "M0.build"]
+        if not picked:
+            fail()
+            emit(a, {"ok": False, "why": "no_check_matches", "fix": "check ids look like T2.4.scene.palette or ALL.loom-core.hub_safety"})
+            return
+    else:
+        scope, selected_ids = _select_gate_ids(verify_mod, changed, a.scenes_only, env, old_ref) if (a.changed or a.scenes_only) else ("all", None)
+
+    if scope == "all" and a.milestone == "all" and not getattr(a, "no_cache", False):
+        cached_rec = _gate_cache_hit(base_ref)
+        if cached_rec is not None:
+            emit(a, {
+                "ok": True,
+                "scope": scope,
+                "cached": True,
+                "cached_at": cached_rec.get("at"),
+                "static_failed": 0,
+                "pass": 0,
+                "fail": 0,
+                "flaky": 0,
+                "deferred": 0,
+                "secs": round(time.monotonic() - t0, 2),
+                "failed_ids": [],
+                "flaky_ids": [],
+                "rows": [],
+            })
+            return
+
+    # 3. Acquire a budgeted gate slot before heavy checks (clippy, TLC, cargo test --no-run, verify).
+    ensure_gate_slot(a)
+    clippy_rows = [{"check": f"static:{r['check']}", "ok": False, "detail": r["summary"]}
+                   for r in run_static_checks([CLIPPY_CHECK], env, STATIC_TIMEOUT) if not r["ok"]]
+    if clippy_rows:
+        fail()
+        static_rows.extend(clippy_rows)
+
+    if rebase_compile:
+        # Every test target must still build against the new base; only the edited ones run.
+        rc, out, err = sh(["cargo", "test", "--workspace", "--no-run"], env=env, timeout=a.timeout)
+        if rc != 0:
+            fail()
+            errs = [l for l in (out + "\n" + err).splitlines() if l.startswith("error")]
+            static_rows.append({"check": "cargo test --no-run", "ok": False, "detail": (errs[0] if errs else f"exit {rc}")[:160]})
+            selected_ids = []
+
+    tla_status = None
+    tla_triggers = [] if (a.scenes_only or a.only or a.failed) else _tla_trigger_files(_gate_tla_candidates(changed, a.changed, base_ref))
+    if tla_triggers:
+        rc_tla, out_tla, err_tla = sh(
+            [sys.executable, str(ROOT / "scripts/check_tla_sync.py"), "--run-tlc", "--timeout", "120"],
+            env=env,
+            timeout=150,
+        )
+        msg = (out_tla.strip() or err_tla.strip()).splitlines()
+        summary = msg[0][:160] if msg else ("ok" if rc_tla == 0 else f"exit {rc_tla}")
+        if rc_tla == 0:
+            tla_status = summary
+        else:
+            fail()
+            tla_status = "failed"
+            static_rows.append({"check": "tla:model_check", "ok": False, "detail": summary})
+
+    v_pass = v_fail = v_deferred = v_flaky = 0
+    failed_rows = list(static_rows)
+    flaky_rows = []
+    if selected_ids is None or selected_ids:
+        if selected_ids is not None:
+            env["LOOM_ONLY"] = "^(?:" + "|".join(re.escape(i) for i in selected_ids) + ")$"
+        rc, out, err = sh(["sh", "scripts/verify.sh", a.milestone, "--gate"], env=env, timeout=a.timeout)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            m = re.match(r"^(PASS|FAIL|FLAKY|BLOCKED|DEFERRED)\s+(\S+)\s+(.*)$", line)
+            if m:
+                st, cid = m.group(1), m.group(2)
+                if st == "PASS":
+                    v_pass += 1
+                elif st == "FLAKY":
+                    v_flaky += 1
+                    det = lines[i + 1].strip()[3:][:160] if i + 1 < len(lines) and lines[i + 1].strip().startswith("-> ") else ""
+                    flaky_rows.append({"check": cid, "flaky": True, "detail": det})
+                elif st == "FAIL":
+                    v_fail += 1
+                    det = ""
+                    if i + 1 < len(lines) and lines[i + 1].strip().startswith("-> "):
+                        det = lines[i + 1].strip()[3:][:160]
+                    failed_rows.append({"check": cid, "ok": False, "detail": det})
+                elif st == "DEFERRED":
+                    v_deferred += 1
+            i += 1
+        if rc != 0 and v_fail == 0:
+            failed_rows.append({"check": "verify", "ok": False, "detail": (lines[-1] if lines else f"exit {rc}")[:160]})
+
+    pass_note = None
+    records = OK and not (a.only or a.failed or a.scenes_only)
+    if records:
+        pass_note = _record_pass(base_ref, scope)
+    emit(a, {
+        "ok": OK,
+        "scope": scope,
+        "rebase": rebase,
+        "pass_recorded": (pass_note is None) if records else None,
+        "pass_not_recorded": pass_note,
+        "changed": len(changed) if a.changed else None,
+        "tla": tla_status,
+        "static_failed": len(static_rows),
+        "pass": v_pass,
+        "fail": v_fail,
+        "flaky": v_flaky,
+        "deferred": v_deferred,
+        "waited_secs": getattr(a, "_gate_waited", None) or None,
+        "secs": round(time.monotonic() - t0, 2),
+        "failed_ids": [r["check"] for r in failed_rows[:12]],
+        "flaky_ids": [r["check"] for r in flaky_rows[:12]],
+        "rows": (failed_rows + flaky_rows)[:20],
+    })
+
+
+# ---------- verify ----------
+
+def cmd_verify(a):
+    if a.run:
+        env, _ = resolve_env()
+        _clean_test_git_env(env)
+        if a.real:
+            env["LOOM_REAL"] = "1"
+        apply_gate_budget(env)
+        t0 = time.monotonic()
+        slot, _ = acquire_gate_slot()
+        try:
+            rc, out, err = sh(["sh", "scripts/verify.sh", a.run], env=env, timeout=a.timeout)
+        finally:
+            release_gate_slot(slot)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        emit(a, {
+            "ok": rc == 0,
+            "milestone": a.run,
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[-25:]],
+        })
+        return
+
+    ev_dir = ROOT / "evidence"
+    if not ev_dir.is_dir():
+        if a.milestone:
+            fail()
+            emit(a, {"ok": False, "why": f"no_evidence:{a.milestone}", "fix": f"./bin/agent-cli verify --run {a.milestone}"})
+            return
+        emit(a, {"ok": True, "milestones": 0, "rows": []})
+        return
+    rows = []
+    for p in sorted(ev_dir.glob("*/verify.json")):
+        ms = p.parent.name
+        if a.milestone and ms != a.milestone:
+            continue
+        try:
+            d = json.loads(p.read_text())
+        except (OSError, ValueError):
+            fail()
+            rows.append({"milestone": ms, "ok": False, "why": "invalid_json"})
+            continue
+        checks = d.get("checks", d) if isinstance(d, dict) else d
+        if isinstance(checks, dict):
+            checks = list(checks.values())
+        counts = {"PASS": 0, "FLAKY": 0, "FAIL": 0, "BLOCKED": 0, "DEFERRED": 0}
+        failed_ids = []
+        for c in checks if isinstance(checks, list) else []:
+            if not isinstance(c, dict):
+                continue
+            st = str(c.get("status", "")).upper()
+            if st in counts:
+                counts[st] += 1
+            if st == "FAIL":
+                failed_ids.append(c.get("id") or c.get("name") or "?")
+        if counts["FAIL"] > 0:
+            fail()
+        rows.append({
+            "milestone": ms,
+            "pass": counts["PASS"],
+            "fail": counts["FAIL"],
+            "flaky": counts["FLAKY"],
+            "blocked": counts["BLOCKED"],
+            "deferred": counts["DEFERRED"],
+            "failed_ids": ",".join(failed_ids[:8]),
+        })
+    if a.milestone and not rows:
+        fail()
+        emit(a, {"ok": False, "why": f"no_evidence:{a.milestone}", "fix": f"./bin/agent-cli verify --run {a.milestone}"})
+        return
+    emit(a, {"ok": OK, "milestones": len(rows), "rows": rows})
+
+
+# ---------- scene ----------
+
+def cmd_scene(a):
+    env, einfo = resolve_env()
+    if not einfo.get("ok"):
+        fail()
+        emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
+        return
+    tdir = Path(einfo["CARGO_TARGET_DIR"])
+    loom_bin = tdir / "debug" / "loom"
+
+    if a.build or (not loom_bin.is_file() and (a.list or a.name)):
+        if not a.build and not loom_bin.is_file():
+            fail()
+            emit(a, {"ok": False, "why": "loom_bin_missing", "path": short(loom_bin), "fix": "./bin/agent-cli build -p loom-app"})
+            return
+        rc, _, err = sh(["cargo", "build", "-p", "loom-app"], env=env, timeout=300)
+        if rc != 0:
+            fail()
+            emit(a, {"ok": False, "why": "build_failed", "error": err.splitlines()[-1] if err else ""})
+            return
+
+    if a.list:
+        rc, out, err = sh([str(loom_bin), "--list-scenes"], env=env, timeout=15)
+        if rc != 0:
+            fail()
+            emit(a, {"ok": False, "why": "list_scenes_failed", "error": err.strip()[:160]})
+            return
+        scenes = [s for s in out.split() if s]
+        emit(a, {"ok": True, "count": len(scenes), "scenes": scenes})
+        return
+
+    if not a.name:
+        fail()
+        emit(a, {"ok": False, "why": "missing_scene", "fix": "./bin/agent-cli scene --list"})
+        return
+
+    if a.assert_expr:
+        cmd = ["python3", "scripts/scene_assert.py", a.name, "--themes", a.theme]
+        if a.size:
+            cmd += ["--size", a.size]
+        cmd += a.assert_expr
+        rc, out, err = sh(cmd, env=env, timeout=60)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        emit(a, {"ok": rc == 0, "scene": a.name, "rows": [{"line": l[:180]} for l in lines[-20:]]})
+        return
+
+    out_dir = Path(a.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    snap = out_dir / f"{a.name}-{a.theme}.png"
+    tree = out_dir / f"{a.name}-{a.theme}.json"
+    cmd = [str(loom_bin), "--scene", a.name, "--theme", a.theme, "--snap", str(snap), "--tree", str(tree), "--settle"]
+    if a.size:
+        cmd += ["--size", a.size]
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=45)
+    if rc != 0 or not snap.is_file():
+        fail()
+        emit(a, {
+            "ok": False,
+            "scene": a.name,
+            "why": "render_failed",
+            "error": (err or out).strip()[:180],
+            "fix": "./bin/agent-cli scene --list",
+        })
+        return
+    emit(a, {
+        "ok": True,
+        "scene": a.name,
+        "theme": a.theme,
+        "secs": round(time.monotonic() - t0, 2),
+        "png": str(snap),
+        "tree": str(tree),
+        "bytes": snap.stat().st_size,
+    })
+
+
+# ---------- playground ----------
+
+def cmd_playground(a):
+    env, einfo = resolve_env()
+    if not einfo.get("ok") or not einfo.get("cargo"):
+        fail()
+        emit(a, {"ok": False, "why": "no_cargo_env", "fix": ". scripts/env.sh"})
+        return
+
+    profile = "release" if a.release else "debug"
+    tdir = Path(einfo["CARGO_TARGET_DIR"])
+    pg_bin = tdir / profile / "loom-playground"
+
+    if not a.no_build:
+        build_cmd = ["cargo", "build", "-p", "loom-playground"]
+        if a.release:
+            build_cmd += ["--release", "--features", "tooling"]
+        rc, out, err = sh(build_cmd, env=env, timeout=300)
+        if rc != 0:
+            fail()
+            msg = (err or out).strip().splitlines()
+            emit(a, {"ok": False, "why": "build_failed", "error": msg[-1][:180] if msg else f"exit {rc}"})
+            return
+
+    if not pg_bin.is_file():
+        fail()
+        emit(a, {"ok": False, "why": "playground_bin_missing", "path": short(pg_bin), "fix": "./bin/agent-cli playground --build-only"})
+        return
+
+    if a.build_only:
+        emit(a, {"ok": True, "bin": short(pg_bin), "profile": profile})
+        return
+
+    if a.list:
+        rc, out, err = sh([str(pg_bin), "--list-stories"], env=env, timeout=20)
+        if rc != 0:
+            fail()
+            emit(a, {"ok": False, "why": "list_stories_failed", "error": (err or out).strip()[:180]})
+            return
+        try:
+            stories = json.loads(out)
+        except ValueError:
+            fail()
+            emit(a, {"ok": False, "why": "invalid_manifest_json", "error": out.strip()[:180]})
+            return
+        rows = [
+            {
+                "path": s["path"],
+                "slug": re.sub(r"[^a-z0-9]+", "-", s["path"].lower()).strip("-"),
+                "variants": len(s.get("variants") or []),
+                "triggers": len(s.get("triggers") or []),
+            }
+            for s in stories
+        ]
+        emit(a, {"ok": True, "count": len(stories), "rows": rows})
+        return
+
+    if a.snap or a.tree:
+        cmd = [str(pg_bin), "--playground"]
+        if a.story:
+            cmd.append(a.story)
+        if a.variant:
+            cmd += ["--variant", a.variant]
+        if a.theme:
+            cmd += ["--theme", a.theme]
+        if a.size:
+            cmd += ["--size", a.size]
+        if a.stage:
+            cmd += ["--stage", a.stage]
+        if a.snap:
+            Path(a.snap).parent.mkdir(parents=True, exist_ok=True)
+            cmd += ["--snap", a.snap]
+        if a.tree:
+            Path(a.tree).parent.mkdir(parents=True, exist_ok=True)
+            cmd += ["--tree", a.tree]
+        cmd.append("--settle")
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=60)
+        if rc != 0:
+            fail()
+            emit(a, {
+                "ok": False,
+                "story": a.story or "<default>",
+                "why": "render_failed",
+                "error": (err or out).strip()[:180],
+                "fix": "./bin/agent-cli playground --list",
+            })
+            return
+        emit(a, {
+            "ok": True,
+            "story": a.story or "<default>",
+            "theme": a.theme,
+            "secs": round(time.monotonic() - t0, 2),
+            "png": a.snap,
+            "tree": a.tree,
+            "bytes": Path(a.snap).stat().st_size if a.snap and Path(a.snap).is_file() else None,
+        })
+        return
+
+    cmd = ["bash", "scripts/playground.sh", "--no-build"]
+    if a.release:
+        cmd.append("--release")
+    if a.story:
+        cmd.append(a.story)
+    extra = []
+    if a.variant:
+        extra += ["--variant", a.variant]
+    if a.theme:
+        extra += ["--theme", a.theme]
+    if a.size:
+        extra += ["--size", a.size]
+    if a.stage:
+        extra += ["--stage", a.stage]
+    if extra:
+        cmd += ["--"] + extra
+    p = subprocess.run(cmd, cwd=ROOT, env=env)
+    if p.returncode != 0:
+        fail()
+    emit(a, {"ok": p.returncode == 0, "story": a.story or "<default>", "bin": short(pg_bin)})
+
+
+# ---------- dev ----------
+
+def cmd_dev(a):
+    action = a.action or "status"
+    if action == "status":
+        _, einfo = resolve_env()
+        tdir = Path(einfo.get("CARGO_TARGET_DIR") or (ROOT / "target"))
+        prod_pid = lock_pid(PROD_HOME)
+        dev_pid = lock_pid(DEV_HOME)
+        _, ps_out, _ = sh(["ps", "-Ao", "pid,ppid,etime,command"])
+        procs = []
+        for line in ps_out.splitlines()[1:]:
+            if "agent-cli" in line:
+                continue
+            parts = line.strip().split(None, 3)
+            if len(parts) != 4:
+                continue
+            cmd = parts[3]
+            head = cmd.split()[0]
+            base = os.path.basename(head)
+            is_loom = (
+                base in ("loom", "loom-dev", "loomctl", "fakeagent")
+                or "Loom.app/Contents/MacOS/" in cmd
+                or "Loom Dev.app/Contents/MacOS/" in cmd
+                or (base == "cargo" and "loom" in cmd)
+            )
+            if is_loom:
+                procs.append({"pid": parts[0], "ppid": parts[1], "etime": parts[2], "cmd": cmd[:110]})
+        emit(a, {
+            "ok": True,
+            "prod_running": prod_pid is not None,
+            "prod_pid": prod_pid,
+            "dev_running": dev_pid is not None,
+            "dev_pid": dev_pid,
+            "dev_home": short(DEV_HOME),
+            "dev_bundle": short(tdir / "Loom Dev.app"),
+            "dev_bundle_exists": (tdir / "Loom Dev.app").is_dir(),
+            "procs": len(procs),
+            "rows": procs,
+        })
+        return
+
+    if action == "bundle":
+        rc, out, err = sh(["sh", "scripts/bundle.sh"], timeout=600)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        emit(a, {"ok": rc == 0, "action": "bundle", "rows": [{"line": l[:180]} for l in lines[-15:]]})
+        return
+
+    flag_map = {"launch": [], "restart": ["--restart"], "quit": ["--quit"]}
+    cmd = ["bash", "scripts/dev.sh"] + flag_map[action]
+    if a.release and action in ("launch", "restart"):
+        cmd.append("--release")
+    if a.no_build and action in ("launch", "restart"):
+        cmd.append("--no-build")
+    rc, out, err = sh(cmd, timeout=300)
+    if rc != 0:
+        fail()
+    lines = (out + "\n" + err).splitlines()
+    emit(a, {"ok": rc == 0, "action": action, "rows": [{"line": l[:180]} for l in lines[-15:]]})
+
+
+# ---------- pr ----------
+
+def cmd_pr(a):
+    env = os.environ.copy()
+    env["GH_HOST"] = CANONICAL_HOST
+    action = a.action or "list"
+    if action == "list":
+        cmd = [
+            "gh", "pr", "list",
+            "--repo", CANONICAL_REPO,
+            "--state", a.state,
+            "--limit", str(a.limit),
+            "--json", "number,title,state,headRefName,author,isDraft",
+        ]
+        if a.mine:
+            cmd += ["--author", "@me"]
+        rc, out, err = sh(cmd, env=env, timeout=20)
+        if rc != 0:
+            fail()
+            emit(a, {"ok": False, "why": "gh_failed", "error": (err or out).strip()[:180]})
+            return
+        items = json.loads(out or "[]")
+        rows = [
+            {
+                "num": i["number"],
+                "state": "DRAFT" if i.get("isDraft") else i["state"],
+                "branch": i["headRefName"],
+                "author": (i.get("author") or {}).get("login", ""),
+                "title": i["title"][:90],
+            }
+            for i in items
+        ]
+        emit(a, {"ok": True, "repo": CANONICAL_REPO, "count": len(rows), "rows": rows})
+        return
+
+    if not a.number:
+        fail()
+        emit(a, {"ok": False, "why": "missing_pr_number", "fix": f"./bin/agent-cli pr {action} <number>"})
+        return
+
+    if action == "view":
+        cmd = [
+            "gh", "pr", "view", str(a.number),
+            "--repo", CANONICAL_REPO,
+            "--json", "number,title,state,isDraft,headRefName,baseRefName,mergeable,reviewDecision,url",
+        ]
+        rc, out, err = sh(cmd, env=env, timeout=20)
+        if rc != 0:
+            fail()
+            emit(a, {"ok": False, "why": "gh_failed", "error": (err or out).strip()[:180]})
+            return
+        d = json.loads(out)
+        d["ok"] = True
+        emit(a, d)
+        return
+
+    if action == "checks":
+        cmd = ["gh", "pr", "checks", str(a.number), "--repo", CANONICAL_REPO]
+        rc, out, err = sh(cmd, env=env, timeout=20)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        emit(a, {"ok": rc == 0, "number": a.number, "rows": [{"line": l[:180]} for l in lines]})
+
+
+# ---------- rules ----------
+
+HUB_PROTOCOL_FILES = {
+    "crates/loom-core/src/hub/threads.rs",
+    "crates/loom-core/src/hub/maint.rs",
+    "crates/loom-core/src/hub/mod.rs",
+    "crates/loom-core/src/hub/checkpoints.rs",
+    "crates/loom-core/src/hub/pr.rs",
+    "crates/loom-core/src/thread_fsm.rs",
+}
+
+PATH_RULES = [
+    (
+        lambda p: p in HUB_PROTOCOL_FILES,
+        "hub-protocol",
+        "AGENTS.md, CONTRIBUTING.md, .claude/skills/verify-hub-protocol/SKILL.md",
+        "Touches thread lifecycle, worker-slot accounting, or crash recovery. Run verify-hub-protocol (TLA+) before merge.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/theme.rs",
+        "theme-tokens",
+        "DESIGN.md (Colors, Elevation & Depth, Shapes, Motion), scripts/check_design_drift.py",
+        "Keep theme.rs and DESIGN.md tokens in step. Preserve dark/light OKLab hierarchy and the Concentric Corner Rule.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/view/dialog.rs",
+        "dialogs-and-toasts",
+        "DESIGN.md (Shadow Vocabulary)",
+        "Use Paper Pane fill + border_strong + Overlay shadow in light, 14 pt title, 16 pt body inset, and theme::icon_button close/dismiss tooltips.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/view/queue.rs",
+        "needs-you-queue",
+        "DESIGN.md (The queue), STATUS.md",
+        "Keep urgency ranking, two-style permission buttons (Contrast + Outline/Neutral, never Ghost Deny), and Coordinator row indicators.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/view/thread.rs",
+        "thread-view",
+        "DESIGN.md (Buttons, Composer, Navigation, Thread header, Steps)",
+        "Keep thread composer indigo target pill + border, Steps row cap, and One Filled Button on question cards.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/view/conversation.rs",
+        "conversation-view",
+        "DESIGN.md (Layout, Buttons, Composer)",
+        "Keep 760 pt column cap, 20 pt SCROLL_FADE, neutral Coordinator target pill, and Ink Contrast Send button.",
+    ),
+    (
+        lambda p: p.startswith("crates/loom-genui/src/") or p.startswith("crates/loom-app/src/view/openui/"),
+        "openui-contract",
+        "STATUS.md (Generative UI), crates/loom-genui/src/catalog.rs",
+        "Keep one COMPONENTS/BUILTINS/ACTIONS catalog for parser and prompt. Buttons stay disabled while streaming and destructive actions require confirm:.",
+    ),
+    (
+        lambda p: p == "crates/loom-app/src/scenes.rs" or p.startswith("crates/loom-app/src/scenes/"),
+        "ui-scenes",
+        "CONTRIBUTING.md (UI changes), docs/keys.md, scripts/verify.py",
+        "Register new scene keys in scripts/verify.py SCENE_KEYS and docs/keys.md. Render and inspect both dark and light themes.",
+    ),
+    (
+        lambda p: p.startswith("crates/loom-app/src/"),
+        "ui-general",
+        "DESIGN.md, PRODUCT.md, docs/keys.md, scripts/check_design_rules.py",
+        "Read DESIGN.md before UI edits. Use theme.rs tokens, flat stable keys in docs/keys.md, theme::icon_button, and trunc.rs.",
+    ),
+    (
+        lambda p: p.startswith("crates/loom-engine/"),
+        "engine-wire",
+        "CONTRIBUTING.md (Where code goes), docs/pi-protocol.md",
+        "Add a real CLI capture fixture under fixtures/pi/. Never run real CLIs in unit tests.",
+    ),
+    (
+        lambda p: p.startswith("crates/loomctl/"),
+        "loomctl-cli",
+        "CONTRIBUTING.md (Where code goes), crates/loomctl/README.md",
+        "Keep one module per subcommand under src/cmd/ and list new modules in crates/loomctl/README.md.",
+    ),
+    (
+        lambda p: p.startswith("scripts/check_") or p == "bin/agent-cli",
+        "checks-and-cli",
+        "scripts/check_docs_and_cli.py, CONTRIBUTING.md",
+        "Register every scripts/check_*.py (except opt-in checks) in bin/agent-cli STATIC_CHECKS and document subcommands in CONTRIBUTING.md.",
+    ),
+    (
+        lambda p: p.startswith(".claude/skills/"),
+        "skills",
+        "CONTRIBUTING.md (Writing), AGENTS.md",
+        "Keep skill instructions in ASD-STE100, name exact commands, and never run real CLIs in tests.",
+    ),
+    (
+        lambda p: p.startswith("docs/") or p in ("README.md", "CONTRIBUTING.md", "DESIGN.md", "PRODUCT.md", "STATUS.md", "CHANGELOG.md", "AGENTS.md"),
+        "docs-style",
+        "CONTRIBUTING.md (Writing), docs/README.md",
+        "Write in ASD-STE100: short active sentences, plain words, no unproved claims. Link new docs/ files in docs/README.md.",
+    ),
+]
+
+_IS_APP_RS = lambda p: p.startswith("crates/loom-app/src/") and p.endswith(".rs")
+_IS_CRATE_RS = lambda p: p.startswith("crates/") and p.endswith(".rs")
+
+CONCERN_RULES = [
+    (
+        _IS_APP_RS,
+        re.compile(r"\b(?:text_accent|bg_accent|primary_fill)\b"),
+        "one-thread-of-colour",
+        "DESIGN.md (Primary), scripts/check_design_rules.py",
+        "Loom Indigo is for work in motion, selection, and primary send only. Never use it for neutral badges, links, or status.",
+    ),
+    (
+        _IS_APP_RS,
+        re.compile(r"\bButtonVariant::Contrast\b"),
+        "one-filled-button",
+        "DESIGN.md (Buttons), scripts/check_design_rules.py",
+        "One Filled Button per region. Contrast is for the single commit action in a card, dialog, or form.",
+    ),
+    (
+        _IS_APP_RS,
+        re.compile(r"\b(?:icon_button|IconButton)\b|\.small\s*\(\s*\)|ControlSize::Small"),
+        "icon-buttons-and-hit-targets",
+        "DESIGN.md (Components), scripts/check_tooltips.py, scripts/check_design_rules.py",
+        "Build icon-only controls through theme::icon_button (label + tooltip). Keep row controls at least 24 pt (Regular).",
+    ),
+    (
+        _IS_APP_RS,
+        re.compile(r"\brune_kit::(?:Dialog|Toast)\b|\bDialog::new\b|\bToast\b"),
+        "loom-dialogs",
+        "DESIGN.md (Shadow Vocabulary)",
+        "Use view::dialog::Dialog and Toast, never rune_kit::Dialog or rune_kit::Toast directly.",
+    ),
+    (
+        _IS_APP_RS,
+        re.compile(r"\.key\s*\("),
+        "stable-element-keys",
+        "docs/keys.md, CONTRIBUTING.md (UI changes)",
+        "Keep element keys flat (no '/') and document new test-touched keys in docs/keys.md.",
+    ),
+    (
+        _IS_CRATE_RS,
+        re.compile(r"\b(?:openui|Confirm::OpenUi)\b"),
+        "openui-safety",
+        "STATUS.md (Generative UI), crates/loom-core/src/openui.rs",
+        "Disable OpenUI buttons while streaming or read-only, re-check live state on press, and confirm destructive actions.",
+    ),
+    (
+        _IS_APP_RS,
+        re.compile(r"\bk\.radius\b|concentric_radius"),
+        "corner-radii",
+        "DESIGN.md (Shapes), scripts/check_design_drift.py",
+        "Update DESIGN.md when k.radius changes and keep nested corners concentric: max(inner, outer - padding).",
+    ),
+]
+
+
+def _normalize_repo_path(raw):
+    p = Path(raw)
+    if p.is_absolute():
+        try:
+            p = p.resolve().relative_to(ROOT.resolve())
+        except ValueError:
+            return raw.lstrip("./")
+    return p.as_posix().lstrip("./")
+
+
+def _diff_paths_and_added_lines(base_ref):
+    """Return (changed_paths, {path: [added_lines]}) from git diff."""
+    cmd = ["git", "diff", "--unified=0", "--no-color"]
+    if base_ref:
+        cmd.append(base_ref)
+    else:
+        cmd.append("HEAD")
+    rc, out, err = sh(cmd, timeout=30)
+    if rc != 0:
+        return None, err.strip() or out.strip()
+
+    paths = []
+    added = {}
+    cur = None
+    for line in out.splitlines():
+        if line.startswith("+++ b/"):
+            cur = line[6:]
+            if cur not in added:
+                paths.append(cur)
+                added[cur] = []
+        elif line.startswith("+++ /dev/null"):
+            cur = None
+        elif cur is not None and line.startswith("+") and not line.startswith("+++"):
+            added[cur].append(line[1:])
+
+    # Also include untracked files when diffing the working tree against HEAD.
+    if not base_ref:
+        rc_u, out_u, _ = sh(["git", "ls-files", "--others", "--exclude-standard"], timeout=15)
+        if rc_u == 0:
+            for u in out_u.splitlines():
+                u = u.strip()
+                if u and u not in added:
+                    paths.append(u)
+                    full = ROOT / u
+                    if full.is_file() and full.stat().st_size <= 256_000:
+                        added[u] = full.read_text(errors="ignore").splitlines()
+                    else:
+                        added[u] = []
+    return (paths, added), ""
+
+
+def resolve_rules(paths, added_by_path=None):
+    """Map repo-relative paths and optional added diff lines to governing rules."""
+    added_by_path = added_by_path or {}
+    concern_rows = []
+    concern_seen = {}
+    path_rows = []
+    path_seen = {}
+    unrouted = []
+
+    for rel in paths:
+        # Concern-routed rules from added lines come first (matches Astryx's specs:for --diff).
+        for ln in added_by_path.get(rel, ()):
+            code = ln.split("//", 1)[0]
+            if not code.strip():
+                continue
+            for path_pred, pat, rid, docs, summary in CONCERN_RULES:
+                if path_pred(rel) and pat.search(code):
+                    if rid not in concern_seen:
+                        row = {"kind": "concern", "rule": rid, "docs": docs, "files": [rel], "summary": summary}
+                        concern_seen[rid] = row
+                        concern_rows.append(row)
+                    elif rel not in concern_seen[rid]["files"]:
+                        concern_seen[rid]["files"].append(rel)
+
+        matched_any = False
+        for pred, rid, docs, summary in PATH_RULES:
+            if pred(rel):
+                matched_any = True
+                if rid not in path_seen:
+                    row = {"kind": "path", "rule": rid, "docs": docs, "files": [rel], "summary": summary}
+                    path_seen[rid] = row
+                    path_rows.append(row)
+                elif rel not in path_seen[rid]["files"]:
+                    path_seen[rid]["files"].append(rel)
+        if not matched_any:
+            unrouted.append(rel)
+
+    return concern_rows + path_rows, unrouted
+
+
+def cmd_rules(a):
+    added_by_path = {}
+    source = "paths"
+    if a.paths and a.diff is None:
+        paths = []
+        for raw in a.paths:
+            norm = _normalize_repo_path(raw)
+            if norm and norm not in paths:
+                paths.append(norm)
+    else:
+        base_ref = a.diff if a.diff else ""
+        source = f"diff:{base_ref or 'HEAD'}"
+        res, err = _diff_paths_and_added_lines(base_ref)
+        if res is None:
+            fail()
+            emit(a, {"ok": False, "why": "git_diff_failed", "error": err})
+            return
+        diff_paths, added_by_path = res
+        if a.paths:
+            wanted = {_normalize_repo_path(p) for p in a.paths}
+            paths = [p for p in diff_paths if p in wanted]
+            for p in sorted(wanted):
+                if p not in paths:
+                    paths.append(p)
+        else:
+            paths = diff_paths
+
+    rows, unrouted = resolve_rules(paths, added_by_path)
+    emit(a, {
+        "ok": True,
+        "source": source,
+        "files": len(paths),
+        "rules": len(rows),
+        "unrouted": unrouted,
+        "rows": rows,
+    })
+
+
+# ---------- map ----------
+
+def cmd_map(a):
+    crates = []
+    for cdir in sorted((ROOT / "crates").iterdir()):
+        if not cdir.is_dir():
+            continue
+        tests = sorted(p.stem for p in (cdir / "tests").glob("*.rs")) if (cdir / "tests").is_dir() else []
+        rs_count = len(list((cdir / "src").rglob("*.rs"))) if (cdir / "src").is_dir() else 0
+        crates.append({"crate": cdir.name, "src_files": rs_count, "tests": ",".join(tests)})
+
+    scripts = sorted(p.name for p in (ROOT / "scripts").iterdir() if p.is_file()) if (ROOT / "scripts").is_dir() else []
+    skills = sorted(p.parent.name for p in (ROOT / ".claude/skills").glob("*/SKILL.md")) if (ROOT / ".claude/skills").is_dir() else []
+
+    data = {
+        "ok": True,
+        "rune_rev": rune_rev()[:12],
+        "crates": len(crates),
+        "scripts": scripts,
+        "skills": skills,
+        "rows": crates,
+    }
+    if a.doctor:
+        env, einfo = resolve_env()
+        loomctl = Path(einfo.get("CARGO_TARGET_DIR") or (ROOT / "target")) / "debug" / "loomctl"
+        if loomctl.is_file():
+            rc, out, err = sh([str(loomctl), "doctor"], env=env, timeout=15)
+            data["doctor_ok"] = rc == 0
+            data["doctor"] = " | ".join(l.strip() for l in (out or err).splitlines() if l.strip())[:240]
+            if rc != 0:
+                fail()
+        else:
+            fail()
+            data["doctor_ok"] = False
+            data["why"] = "loomctl_missing"
+            data["fix"] = "./bin/agent-cli build -p loomctl"
+    emit(a, data)
+
+
+# ---------- blaze & query ----------
+
+BLAZE_SUPPORTED_PKGS = ("loom-core", "loom-engine", "loom-fakeagent", "loom-term", "loomctl")
+BLAZE_CARGO_ONLY_PKGS = ("loom-app", "loom-playground")
+BLAZE_UNSUPPORTED_TEST_TARGETS = {
+    ("loom-core", "pbt_pure"): "tear-pbt-macros git proc-macro is not mapped by Blaze yet",
+    ("loom-term", "pty"): "Blaze test sandbox denies openpty (EPERM)",
+}
+_BLAZE_DIAG_RE = re.compile(r"^[a-z0-9]{5}\s+(error|warning)\[([^\]]+)\]\s+(\S+)\s+(.*)$")
+_BLAZE_SUMMARY_RE = re.compile(r"^(\d+) errors?(?:, (\d+) warnings?)?: blaze check$")
+_BLAZE_TEST_RESULT_RE = re.compile(
+    r"test result:\s+(\w+)\.\s+ran\s+(\d+):\s+(\d+)\s+passed,\s+(\d+)\s+failed"
+    r"(?:,\s+(\d+)\s+not run[^;]*)?;\s+(\d+)\s+reused from kept results;\s+(\d+)\s+not kept[^;]*;\s+(\d+)\s+ignored"
+)
+
+
+def _blaze_home(env=None):
+    env = os.environ if env is None else env
+    raw = (env.get("BLAZE_HOME") or "").strip()
+    return Path(os.path.expanduser(raw)) if raw else (HOME / ".blaze")
+
+
+def _blaze_quick_state(env=None):
+    """Fast zero-subprocess Blaze availability probe for `agent-cli state`."""
+    env = os.environ if env is None else env
+    bh = _blaze_home(env)
+    c_override = (env.get("LOOM_BLAZE_COMPILER_BIN") or "").strip()
+    q_override = (env.get("LOOM_BLAZE_QUERY_BIN") or "").strip()
+    has_c = (Path(c_override).is_file() if c_override else (bh / "loom" / "compiler" / "bin" / "blaze").is_file())
+    has_q = (Path(q_override).is_file() if q_override else (bh / "loom" / "query" / "bin" / "blaze").is_file())
+    if has_c and has_q:
+        return "ready"
+    if has_c or has_q:
+        return "partial"
+    return "missing"
+
+
+def _blaze_bin(role, env=None):
+    """Resolve a verified Blaze executable via `scripts/blaze.sh path <role>`."""
+    env = os.environ.copy() if env is None else env
+    rc, out, _ = sh(["/bin/bash", str(ROOT / "scripts" / "blaze.sh"), "path", role], env=env, timeout=15)
+    p = out.strip()
+    return p if rc == 0 and p and Path(p).is_file() else None
+
+
+def _is_known_blaze_gap_error(kind, loc, msg):
+    return (
+        kind == "macro-call-failed"
+        and loc.startswith("crates/loom-core/tests/pbt_pure.rs:")
+        and ("Arbitrary" in msg or "tear_pbt::test" in msg)
+        and "MacroModule" in msg
+    )
+
+
+def _parse_blaze_check_output(lines, rc):
+    """Classify Blaze check output into real Loom errors, warnings, known upstream Blaze gaps, and runner failures.
+
+    Fail-closed invariant: any error in Loom code (or any unexpected Blaze runner failure) is always
+    reported in `loom_errors` / `runner_errors` and fails the check. Known upstream Blaze gaps
+    (`tear-pbt-macros`, `rune-paint` sibling-path build.rs, `objc2_app_kit` CrateScope panic) are
+    tracked explicitly in `known_gaps` so they are never hidden silently.
+    """
+    loom_errors = []
+    loom_warnings = []
+    runner_errors = []
+    known_gaps = set()
+    saw_summary = False
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if _BLAZE_SUMMARY_RE.match(line):
+            saw_summary = True
+            continue
+        m = _BLAZE_DIAG_RE.match(line)
+        if m:
+            sev, kind, loc, msg = m.group(1), m.group(2), m.group(3), m.group(4)
+            if sev == "error":
+                if _is_known_blaze_gap_error(kind, loc, msg):
+                    known_gaps.add("tear-pbt-macros")
+                else:
+                    loom_errors.append(line)
+            else:
+                loom_warnings.append(line)
+            continue
+        if "rune-paint 0.0.1" in line and "outside /package and OUT_DIR" in line:
+            known_gaps.add("rune-paint")
+            continue
+        if "objc2_app_kit" in line and "CrateScope" in line:
+            known_gaps.add("objc2_app_kit")
+            continue
+        if "tear-pbt-macros" in line and "MacroModule" in line:
+            known_gaps.add("tear-pbt-macros")
+            continue
+        if line.startswith(("error:", "error[", "fatal ", "thread '", "panic")):
+            runner_errors.append(line)
+
+    if rc != 0 and not loom_errors and not runner_errors and not (saw_summary and known_gaps):
+        runner_errors.append(f"blaze exited with status {rc} without a check summary")
+
+    return {
+        "loom_errors": loom_errors,
+        "loom_warnings": loom_warnings,
+        "runner_errors": runner_errors,
+        "known_gaps": sorted(known_gaps),
+        "saw_summary": saw_summary,
+    }
+
+
+def _check_blaze_pkgs(pkgs, fallback_prefix):
+    """Reject Cargo-only crates cleanly with a concrete Cargo command."""
+    bad = [p for p in (pkgs or ()) if p in BLAZE_CARGO_ONLY_PKGS]
+    if bad:
+        pkg_flags = " ".join(f"-p {p}" for p in bad)
+        return (
+            f"blaze_unsupported_pkg:{','.join(bad)}",
+            f"{fallback_prefix} {pkg_flags} (upstream Blaze lacks objc2_app_kit and rune-paint support)",
+        )
+    return None, None
+
+
+def _run_blaze_check(a):
+    pkgs = getattr(a, "pkg", None) or []
+    why, fix = _check_blaze_pkgs(pkgs, "./bin/agent-cli build --check")
+    if why:
+        fail()
+        emit(a, {"ok": False, "why": why, "fix": fix})
+        return
+
+    env = os.environ.copy()
+    bin_path = _blaze_bin("compiler", env=env)
+    if not bin_path:
+        fail()
+        emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
+        return
+
+    cmd = [bin_path, "check", "--view", "agent"]
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=getattr(a, "timeout", 300))
+    secs = round(time.monotonic() - t0, 2)
+    combined = (out + "\n" + err).splitlines()
+    parsed = _parse_blaze_check_output(combined, rc)
+
+    strict = bool(getattr(a, "strict", False))
+    ok = (
+        len(parsed["loom_errors"]) == 0
+        and len(parsed["runner_errors"]) == 0
+        and (not strict or (rc == 0 and not parsed["known_gaps"]))
+    )
+    if not ok:
+        fail()
+
+    res = {
+        "ok": ok,
+        "engine": "blaze",
+        "cmd": " ".join(cmd),
+        "secs": secs,
+        "loom_errors": len(parsed["loom_errors"]),
+        "loom_warnings": len(parsed["loom_warnings"]),
+        "known_blaze_gaps": parsed["known_gaps"],
+        "checked_pkgs": list(pkgs) if pkgs else list(BLAZE_SUPPORTED_PKGS),
+        "cargo_only_pkgs": list(BLAZE_CARGO_ONLY_PKGS),
+    }
+    if parsed["runner_errors"]:
+        res["why"] = "blaze_runner_error"
+    elif parsed["loom_errors"]:
+        res["why"] = "loom_check_errors"
+    elif strict and parsed["known_gaps"]:
+        res["why"] = "strict_blaze_gaps:" + ",".join(parsed["known_gaps"])
+    if not ok or getattr(a, "verbose", False):
+        lines = parsed["loom_errors"] + parsed["runner_errors"]
+        if getattr(a, "verbose", False) and not lines:
+            lines = parsed["loom_warnings"] or combined[-20:]
+        res["rows"] = [{"line": l[:180]} for l in lines[:25]]
+    emit(a, res)
+
+
+def _run_blaze_test(a):
+    pkgs = getattr(a, "pkg", None) or []
+    why, fix = _check_blaze_pkgs(pkgs, "./bin/agent-cli test")
+    if why:
+        fail()
+        emit(a, {"ok": False, "why": why, "fix": fix})
+        return
+    if not pkgs:
+        fail()
+        emit(a, {
+            "ok": False,
+            "why": "blaze_test_requires_pkg",
+            "fix": "./bin/agent-cli blaze test -p loom-core --filter <pattern> (use Cargo for full-workspace test runs)",
+        })
+        return
+    if len(pkgs) > 1:
+        fail()
+        emit(a, {
+            "ok": False,
+            "why": "blaze_test_single_pkg_only",
+            "fix": f"./bin/agent-cli blaze test -p {pkgs[0]}",
+        })
+        return
+
+    pkg = pkgs[0]
+    for t in (getattr(a, "test", None) or ()):
+        reason = BLAZE_UNSUPPORTED_TEST_TARGETS.get((pkg, t))
+        if reason:
+            fail()
+            emit(a, {
+                "ok": False,
+                "why": f"blaze_unsupported_target:{pkg}/{t}",
+                "fix": f"./bin/agent-cli test -p {pkg} --test {t} ({reason})",
+            })
+            return
+
+    env, einfo = resolve_env()
+    _clean_test_git_env(env)
+    tdir = Path(einfo.get("CARGO_TARGET_DIR") or (ROOT / "target"))
+    fake = tdir / "debug" / "fakeagent"
+    if fake.is_file() and "LOOM_FAKEAGENT_BIN" not in env:
+        env["LOOM_FAKEAGENT_BIN"] = str(fake)
+
+    bin_path = _blaze_bin("compiler", env=env)
+    if not bin_path:
+        fail()
+        emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
+        return
+
+    cmd = [bin_path, "test", "-p", pkg]
+    flt = getattr(a, "filter", None)
+    if flt:
+        cmd += ["--", flt]
+    elif getattr(a, "lib", False):
+        cmd += ["--", "::tests::"]
+
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=getattr(a, "timeout", 300))
+    secs = round(time.monotonic() - t0, 2)
+    combined = (out + "\n" + err).splitlines()
+
+    passed = failed = not_run = reused = not_kept = ignored = 0
+    saw_result = False
+    failed_names = []
+    for l in combined:
+        m = _BLAZE_TEST_RESULT_RE.search(l)
+        if m:
+            saw_result = True
+            passed += int(m.group(3))
+            failed += int(m.group(4))
+            not_run += int(m.group(5) or 0)
+            reused += int(m.group(6))
+            not_kept += int(m.group(7))
+            ignored += int(m.group(8))
+        elif l.startswith("FAILED "):
+            tok = l.split()[1]
+            if tok not in failed_names:
+                failed_names.append(tok)
+
+    parsed_chk = _parse_blaze_check_output(combined, rc)
+    ok = (
+        rc == 0
+        and saw_result
+        and failed == 0
+        and not_run == 0
+        and not parsed_chk["loom_errors"]
+        and not parsed_chk["runner_errors"]
+    )
+    if not ok:
+        fail()
+
+    res = {
+        "ok": ok,
+        "engine": "blaze",
+        "cmd": " ".join(cmd),
+        "secs": secs,
+        "passed": passed,
+        "failed": failed,
+        "not_run": not_run,
+        "reused": reused,
+        "not_kept": not_kept,
+        "ignored": ignored,
+    }
+    if failed_names:
+        res["failed_tests"] = failed_names[:20]
+    if not ok:
+        if any("launcher does not serve a fork" in l for l in combined):
+            res["why"] = "blaze_fork_in_jit_unsupported"
+            res["fix"] = f"./bin/agent-cli test -p {pkg}" + (f" --filter {flt}" if flt else "")
+        elif parsed_chk["loom_errors"]:
+            res["why"] = "loom_check_errors"
+            res["rows"] = [{"line": l[:180]} for l in parsed_chk["loom_errors"][:20]]
+        elif not saw_result:
+            res["why"] = "blaze_runner_error"
+            res["rows"] = [{"line": l[:180]} for l in (parsed_chk["runner_errors"][:20] or combined[-20:])]
+        elif getattr(a, "verbose", False):
+            res["rows"] = [{"line": l[:180]} for l in combined[-25:]]
+    elif getattr(a, "verbose", False):
+        res["rows"] = [{"line": l[:180]} for l in combined[-25:]]
+    emit(a, res)
+
+
+def cmd_query(a):
+    env = os.environ.copy()
+    bin_path = _blaze_bin("query", env=env)
+    if not bin_path:
+        fail()
+        emit(a, {"ok": False, "why": "blaze_query_not_installed", "fix": "./bin/agent-cli blaze install"})
+        return
+
+    cmd = [bin_path, "query", a.expr]
+    if a.pkg:
+        cmd += ["-p", a.pkg]
+    if a.names:
+        cmd.append("--names")
+    if a.limit is not None:
+        cmd += ["--limit", str(a.limit)]
+    if a.json and not a.names:
+        cmd.append("--json")
+
+    t0 = time.monotonic()
+    rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+    secs = round(time.monotonic() - t0, 3)
+    if rc != 0:
+        fail()
+        emit(a, {
+            "ok": False,
+            "cmd": " ".join(cmd),
+            "secs": secs,
+            "why": "blaze_query_failed",
+            "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
+        })
+        return
+
+    if a.json and not a.names:
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            payload = {"raw": out.splitlines()}
+        emit(a, {"ok": True, "expr": a.expr, "secs": secs, "result": payload})
+        return
+
+    lines = [l for l in out.splitlines() if l.strip()]
+    emit(a, {
+        "ok": True,
+        "expr": a.expr,
+        "secs": secs,
+        "count": len(lines),
+        "rows": [{"match": l} for l in lines],
+    })
+
+
+def cmd_blaze(a):
+    act = a.blaze_action
+    env = os.environ.copy()
+
+    if act == "status":
+        rc, out, err = sh(["/bin/bash", str(ROOT / "scripts" / "blaze.sh"), "status"], env=env, timeout=20)
+        kv = {}
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip()] = v.strip()
+        ready = bool(kv.get("compiler_bin")) and bool(kv.get("query_bin"))
+        if rc != 0:
+            fail()
+        emit(a, {
+            "ok": rc == 0 and ready,
+            "ready": ready,
+            "compiler_bin": kv.get("compiler_bin", ""),
+            "compiler_version": kv.get("compiler_version", ""),
+            "query_bin": kv.get("query_bin", ""),
+            "query_version": kv.get("query_version", ""),
+            "unified": kv.get("unified", "false"),
+            "store_dir": kv.get("store_dir", ""),
+            "store_kb": kv.get("store_kb", "0"),
+            "supported_pkgs": list(BLAZE_SUPPORTED_PKGS),
+            "cargo_only_pkgs": list(BLAZE_CARGO_ONLY_PKGS),
+            "fix": None if ready else "./bin/agent-cli blaze install",
+            "why": None if ready else ("blaze_not_installed" if rc == 0 else (err.strip() or f"exit_{rc}")),
+        })
+        return
+
+    if act == "install":
+        cmd = ["/bin/bash", str(ROOT / "scripts" / "blaze.sh"), "install"]
+        if a.force:
+            cmd.append("--force")
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+        lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
+        emit(a, {
+            "ok": rc == 0,
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[-20:]],
+            "why": None if rc == 0 else "blaze_install_failed",
+        })
+        return
+
+    if act == "check":
+        _run_blaze_check(a)
+        return
+
+    if act == "test":
+        _run_blaze_test(a)
+        return
+
+    if act == "run":
+        why, fix = _check_blaze_pkgs([a.pkg], "cargo run")
+        if why:
+            fail()
+            emit(a, {"ok": False, "why": why, "fix": fix})
+            return
+        bin_path = _blaze_bin("compiler", env=env)
+        if not bin_path:
+            fail()
+            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
+            return
+        cmd = [bin_path, "run", "-p", a.pkg]
+        if a.bin:
+            cmd += ["--bin", a.bin]
+        extra = list(a.run_args or [])
+        if extra and extra[0] == "--":
+            extra = extra[1:]
+        if extra:
+            cmd += ["--", *extra]
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+        lines = (out + "\n" + err).splitlines()
+        emit(a, {
+            "ok": rc == 0,
+            "engine": "blaze",
+            "cmd": " ".join(cmd),
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[:40]],
+            "why": None if rc == 0 else f"exit_{rc}",
+        })
+        return
+
+    if act == "inspect":
+        bin_path = _blaze_bin("compiler", env=env)
+        if not bin_path:
+            fail()
+            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
+            return
+        cmd = [bin_path, "inspect", a.target, "--edition", "2024"]
+        if a.lines:
+            cmd += ["--lines", a.lines]
+        if a.no_types:
+            cmd.append("--no-types")
+        if a.no_docs:
+            cmd.append("--no-docs")
+        if a.no_outline:
+            cmd.append("--no-outline")
+        if a.json:
+            cmd.append("--json")
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+            emit(a, {
+                "ok": False,
+                "cmd": " ".join(cmd),
+                "secs": secs,
+                "why": "blaze_inspect_failed",
+                "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
+            })
+            return
+        if a.json:
+            try:
+                payload = json.loads(out)
+            except ValueError:
+                payload = {"raw": out.splitlines()}
+            emit(a, {"ok": True, "target": a.target, "secs": secs, "result": payload})
+            return
+        lines = out.splitlines()
+        emit(a, {
+            "ok": True,
+            "target": a.target,
+            "secs": secs,
+            "lines": len(lines),
+            "rows": [{"line": l} for l in lines[:200]],
+        })
+        return
+
+    if act == "why":
+        bin_path = _blaze_bin("compiler", env=env)
+        if not bin_path:
+            fail()
+            emit(a, {"ok": False, "why": "blaze_not_installed", "fix": "./bin/agent-cli blaze install"})
+            return
+        cmd = [bin_path, "why", a.path]
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+        lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
+        emit(a, {
+            "ok": rc == 0,
+            "path": a.path,
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[:40]],
+            "why": None if rc == 0 else "blaze_why_failed",
+        })
+        return
+
+    if act == "codemod":
+        bin_path = _blaze_bin("query", env=env)
+        if not bin_path:
+            fail()
+            emit(a, {"ok": False, "why": "blaze_query_not_installed", "fix": "./bin/agent-cli blaze install"})
+            return
+        cmd = [bin_path, "codemod"]
+        if a.pattern:
+            cmd += ["--pattern", a.pattern]
+        if a.replace is not None:
+            cmd += ["--replace", a.replace]
+        if a.rename_path:
+            cmd += ["--rename-path", a.rename_path]
+        if a.to:
+            cmd += ["--to", a.to]
+        if a.in_path:
+            cmd += ["--in", a.in_path]
+        if a.skip_tests:
+            cmd.append("--skip-tests")
+        if a.apply:
+            cmd.append("--apply")
+        if a.json:
+            cmd.append("--json")
+        t0 = time.monotonic()
+        rc, out, err = sh(cmd, env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+            emit(a, {
+                "ok": False,
+                "cmd": " ".join(cmd),
+                "secs": secs,
+                "why": "blaze_codemod_failed",
+                "rows": [{"line": l[:180]} for l in (err or out).splitlines()[:20]],
+            })
+            return
+        if a.json:
+            try:
+                payload = json.loads(out)
+            except ValueError:
+                payload = {"raw": out.splitlines()}
+            emit(a, {"ok": True, "applied": bool(a.apply), "secs": secs, "result": payload})
+            return
+        lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
+        emit(a, {
+            "ok": True,
+            "applied": bool(a.apply),
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[:80]],
+        })
+        return
+
+    if act == "gc":
+        t0 = time.monotonic()
+        rc, out, err = sh(["/bin/bash", str(ROOT / "scripts" / "blaze.sh"), "gc"], env=env, timeout=a.timeout)
+        secs = round(time.monotonic() - t0, 2)
+        if rc != 0:
+            fail()
+        lines = [l for l in (out + "\n" + err).splitlines() if l.strip()]
+        emit(a, {
+            "ok": rc == 0,
+            "secs": secs,
+            "rows": [{"line": l[:180]} for l in lines[:20]],
+            "why": None if rc == 0 else "blaze_gc_failed",
+        })
+        return
+
+
+# ---------- CLI ----------
+
+def build_parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit one JSON object on stdout")
+
+    p = argparse.ArgumentParser(
+        prog="./bin/agent-cli",
+        description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="\n".join(__doc__.splitlines()[2:]),
+    )
+    p.add_argument("--json", action="store_true", default=False, help="emit one JSON object on stdout")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("state", parents=[common], help="git, scripts/env.sh target, compiled binaries, and Rune rev")
+    sp.set_defaults(fn=cmd_state)
+
+    sp = sub.add_parser("build", parents=[common], help="run cargo build/check/clippy with scripts/env.sh")
+    sp.add_argument("-p", "--pkg", action="append", help="crate name (repeatable; default: --workspace)")
+    sp.add_argument("--release", action="store_true", help="release profile")
+    sp.add_argument("--all-targets", action="store_true", help="include tests and benches")
+    sp.add_argument("--offline", action="store_true", help="pass --offline to cargo")
+    sp.add_argument("--check", action="store_true", help="run cargo check instead of build")
+    sp.add_argument("--clippy", action="store_true", help="run cargo clippy instead of build")
+    sp.add_argument("--blaze", action="store_true", help="with --check, use Blaze incremental check for non-GUI crates (~330 ms warm)")
+    sp.add_argument("--features", help="comma-separated features")
+    sp.add_argument("--timeout", type=int, default=300, help="seconds (default: 300)")
+    sp.add_argument("-v", "--verbose", action="store_true", help="include tail of compiler output")
+    sp.set_defaults(fn=cmd_build)
+
+    sp = sub.add_parser("test", parents=[common], help="run cargo test safely (GIT_CONFIG_GLOBAL=/dev/null + fakeagent)")
+    sp.add_argument("-p", "--pkg", action="append", help="crate name (repeatable; default: --workspace)")
+    sp.add_argument("--test", action="append", help="integration test target name (repeatable)")
+    sp.add_argument("--lib", action="store_true", help="unit tests only")
+    sp.add_argument("--filter", help="test name filter")
+    sp.add_argument("--blaze", action="store_true", help="use Blaze incremental JIT test runner for focused non-GUI unit tests (~0.7-2.2 s)")
+    sp.add_argument("--offline", action="store_true", help="pass --offline to cargo")
+    sp.add_argument("--no-fail-fast", action="store_true", help="keep running after first failure")
+    sp.add_argument("--timeout", type=int, default=300, help="seconds (default: 300)")
+    sp.add_argument("-v", "--verbose", action="store_true", help="include tail of test output")
+    sp.set_defaults(fn=cmd_test)
+
+    sp = sub.add_parser("checks", parents=[common], help="run static UI/lint/Rune-pin checks and clippy in one pass")
+    sp.add_argument("--binary-size", action="store_true", help="also run scripts/check_binary_size.py against release binaries")
+    sp.add_argument("--mbt-corpus", action="store_true", help="also run scripts/check_mbt_corpus.py --build")
+    sp.add_argument("--only", action="append", help="run only named check(s): no_glyph_visuals,state_names,tooltips,truncation,design_drift,design_rules,design_lints,script_tests,boundaries,rune_pins,docs_and_cli,repo_hygiene,dep_budget,surface_budget,tla_sync,clippy,binary_size,mbt_corpus")
+    sp.set_defaults(fn=cmd_checks)
+
+    sp = sub.add_parser("gate", parents=[common], help="fast every-step gate: static checks + clippy + single-pass tests + --scene-batch trees (never writes baseline)")
+    sp.add_argument("--changed", action="store_true", help="select checks by changed crates/surfaces from git diff")
+    sp.add_argument("--base", help="with --changed, diff against REF (default: working tree or HEAD~1)")
+    sp.add_argument("--milestone", default="all", help="milestone cap (e.g. m3, r6, all; default: all)")
+    sp.add_argument("--scenes-only", action="store_true", help="static checks + build + all scene/scene_assert trees only (~7s)")
+    sp.add_argument("--only", metavar="REGEX", help="run only checks whose id matches REGEX (e.g. '^T2\\.4', 'hub_safety'), plus the build")
+    sp.add_argument("--failed", action="store_true", help="re-run only the checks that failed in the last gate")
+    sp.add_argument("--jobs", type=int, metavar="N", help="test executables to run at once (default: 3, or LOOM_JOBS; 1 runs them one at a time)")
+    sp.add_argument("--rebase", action="store_true", help="after a rebase: if the code patch matches the last PASS (evidence/gate/pass.json) and the base moved around it, run build + test --no-run + static + edited test binaries; else --changed --base origin/main")
+    sp.add_argument("--no-cache", action="store_true", help="ignore cached gate pass record and re-run all checks")
+    sp.add_argument("--timeout", type=int, default=600, help="seconds (default: 600)")
+    sp.set_defaults(fn=cmd_gate)
+
+    sp = sub.add_parser("verify", parents=[common], help="summarize evidence/*/verify.json or run scripts/verify.sh")
+    sp.add_argument("--milestone", help="filter status output to one milestone (e.g. m3, p2, all)")
+    sp.add_argument("--run", metavar="MILESTONE", help="run scripts/verify.sh MILESTONE (e.g. m3, all)")
+    sp.add_argument("--real", action="store_true", help="with --run, set LOOM_REAL=1")
+    sp.add_argument("--timeout", type=int, default=600, help="seconds (default: 600)")
+    sp.set_defaults(fn=cmd_verify)
+
+    sp = sub.add_parser("scene", parents=[common], help="list, render, or assert headless Loom UI scenes")
+    sp.add_argument("name", nargs="?", help="scene name (see --list)")
+    sp.add_argument("--list", action="store_true", help="list available scenes from debug/loom")
+    sp.add_argument("--theme", default="dark", choices=["dark", "light"], help="theme (default: dark)")
+    sp.add_argument("--size", help="window size WxH")
+    sp.add_argument("--out", default="/tmp/loom-scenes", help="output directory for PNG + tree JSON")
+    sp.add_argument("--build", action="store_true", help="build loom-app before running")
+    sp.add_argument("--assert", dest="assert_expr", nargs="+", help="run scripts/scene_assert.py assertions")
+    sp.set_defaults(fn=cmd_scene)
+
+    sp = sub.add_parser("playground", parents=[common], help="launch or snapshot Loom's standalone UI playground")
+    sp.add_argument("story", nargs="?", help="story slug, path, or scene name (see --list)")
+    sp.add_argument("--list", action="store_true", help="list registered Tier 1 + Tier 2 stories")
+    sp.add_argument("--variant", help="open story on named or 1-based variant")
+    sp.add_argument("--theme", choices=["dark", "light"], help="appearance override (dark|light)")
+    sp.add_argument("--size", help="window size WxH")
+    sp.add_argument("--stage", help="playground stage size WxH")
+    sp.add_argument("--snap", help="render offscreen snapshot PNG")
+    sp.add_argument("--tree", help="write offscreen element tree JSON")
+    sp.add_argument("--build-only", action="store_true", help="build loom-playground binary and exit")
+    sp.add_argument("--no-build", action="store_true", help="skip cargo build")
+    sp.add_argument("--release", action="store_true", help="build/run release profile")
+    sp.set_defaults(fn=cmd_playground)
+
+    sp = sub.add_parser("dev", parents=[common], help="inspect or control Loom Dev.app, prod lock, and release bundle")
+    sp.add_argument("action", nargs="?", choices=["status", "launch", "restart", "quit", "bundle"], default="status", help="action (default: status)")
+    sp.add_argument("--release", action="store_true", help="with launch/restart, pass --release to scripts/dev.sh")
+    sp.add_argument("--no-build", action="store_true", help="with launch/restart, pass --no-build to scripts/dev.sh")
+    sp.set_defaults(fn=cmd_dev)
+
+    sp = sub.add_parser("pr", parents=[common], help=f"inspect PRs on the canonical repo ({CANONICAL_REPO})")
+    sp.add_argument("action", nargs="?", choices=["list", "view", "checks"], default="list", help="action (default: list)")
+    sp.add_argument("number", nargs="?", type=int, help="PR number (for view/checks)")
+    sp.add_argument("--state", default="open", choices=["open", "closed", "merged", "all"], help="PR state filter (default: open)")
+    sp.add_argument("--mine", action="store_true", help="filter to --author @me")
+    sp.add_argument("--limit", type=int, default=10, help="max PRs to list (default: 10)")
+    sp.set_defaults(fn=cmd_pr)
+
+    sp = sub.add_parser("rules", parents=[common], help="list DESIGN.md sections, invariants, and skills governing paths or a git diff")
+    sp.add_argument("paths", nargs="*", help="repo-relative file path(s) (defaults to working-tree diff when omitted)")
+    sp.add_argument("--diff", nargs="?", const="", default=None, metavar="REF", help="route changed files and added lines from git diff (default: HEAD; e.g. --diff origin/main)")
+    sp.set_defaults(fn=cmd_rules)
+
+    sp = sub.add_parser("map", parents=[common], help="list workspace crates, tests, scripts, skills, and optional loomctl doctor")
+    sp.add_argument("--doctor", action="store_true", help="also run debug/loomctl doctor")
+    sp.set_defaults(fn=cmd_map)
+
+    sp = sub.add_parser("query", parents=[common], help="run Blaze semantic workspace query across all 7 crates (sigs, fields, item, callers, deps, rdeps)")
+    sp.add_argument("expr", help="Blaze query expression, e.g. 'sigs(Hub)', 'fields(UiState)', 'rdeps(loom-core)'")
+    sp.add_argument("-p", "--pkg", help="restrict query to one package")
+    sp.add_argument("--names", action="store_true", help="emit one matched name per line")
+    sp.add_argument("--limit", type=int, help="maximum results to emit")
+    sp.add_argument("--timeout", type=int, default=30, help="seconds (default: 30)")
+    sp.set_defaults(fn=cmd_query)
+
+    sp = sub.add_parser("blaze", parents=[common], help="Blaze incremental check/test/run, type inspection, codemod, and toolchain management")
+    blaze_actions = sp.add_subparsers(dest="blaze_action", required=True)
+
+    bsp = blaze_actions.add_parser("status", parents=[common], help="show verified Blaze binaries, versions, store size, and crate support")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("install", parents=[common], help="install SHA-256-verified Blaze binaries under ~/.blaze/loom")
+    bsp.add_argument("--force", action="store_true", help="re-download even if installed binaries pass probes")
+    bsp.add_argument("--timeout", type=int, default=300, help="seconds (default: 300)")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("check", parents=[common], help="run Blaze incremental workspace check (~330 ms on 1-fn edit; fails closed on Loom errors)")
+    bsp.add_argument("-p", "--pkg", action="append", help="supported non-GUI crate name (repeatable)")
+    bsp.add_argument("--strict", action="store_true", help="also fail on known upstream Blaze gaps (tear-pbt-macros, rune-paint, objc2_app_kit)")
+    bsp.add_argument("--timeout", type=int, default=300, help="seconds (default: 300)")
+    bsp.add_argument("-v", "--verbose", action="store_true", help="include warnings or raw tail")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("test", parents=[common], help="run Blaze incremental JIT unit tests (~0.7-2.2 s on focused filters)")
+    bsp.add_argument("-p", "--pkg", action="append", help="supported non-GUI crate name (single crate)")
+    bsp.add_argument("--lib", action="store_true", help="filter to inline ::tests:: unit tests")
+    bsp.add_argument("--test", action="append", help="integration test target name (rejects Blaze-unsupported pbt_pure/pty)")
+    bsp.add_argument("--filter", help="test name filter")
+    bsp.add_argument("--timeout", type=int, default=300, help="seconds (default: 300)")
+    bsp.add_argument("-v", "--verbose", action="store_true", help="include tail of Blaze output")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("run", parents=[common], help="run a supported Loom binary through Blaze lazy JIT (~40 ms warm)")
+    bsp.add_argument("-p", "--pkg", required=True, help="supported non-GUI package name (e.g. loomctl, loom-fakeagent)")
+    bsp.add_argument("--bin", help="binary target name")
+    bsp.add_argument("--timeout", type=int, default=120, help="seconds (default: 120)")
+    bsp.add_argument("run_args", nargs=argparse.REMAINDER, help="arguments after `--` passed to the binary")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("inspect", parents=[common], help="inspect a file, line range, or item with inline inferred types and hover docs")
+    bsp.add_argument("target", help="path[:start-end|::item], e.g. crates/loom-core/src/readiness.rs")
+    bsp.add_argument("--lines", help="inclusive 1-based line range, e.g. 1-60")
+    bsp.add_argument("--no-types", action="store_true", help="skip semantic type inlay hints")
+    bsp.add_argument("--no-docs", action="store_true", help="omit inline hover docs")
+    bsp.add_argument("--no-outline", action="store_true", help="omit item outline header")
+    bsp.add_argument("--timeout", type=int, default=60, help="seconds (default: 60)")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("why", parents=[common], help="explain why Blaze rechecked a file or item")
+    bsp.add_argument("path", help="repo-relative path, e.g. crates/loom-core/src/readiness.rs")
+    bsp.add_argument("--timeout", type=int, default=30, help="seconds (default: 30)")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("codemod", parents=[common], help="syntax-aware, comment- and string-safe Rust codemod (dry-run by default)")
+    bsp.add_argument("--pattern", help="Rust token pattern with $x / $...args metavariables")
+    bsp.add_argument("--replace", help="replacement template for --pattern")
+    bsp.add_argument("--rename-path", help="exact Rust path to rename")
+    bsp.add_argument("--to", help="target Rust path for --rename-path")
+    bsp.add_argument("--in", dest="in_path", default="crates/", help="directory or file to scan (default: crates/)")
+    bsp.add_argument("--skip-tests", action="store_true", help="skip tests/ and *_test(s).rs files")
+    bsp.add_argument("--apply", action="store_true", help="write rewritten files atomically (dry-run if omitted)")
+    bsp.add_argument("--timeout", type=int, default=60, help="seconds (default: 60)")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    bsp = blaze_actions.add_parser("gc", parents=[common], help="compact ~/.blaze/store and evict stale records")
+    bsp.add_argument("--timeout", type=int, default=120, help="seconds (default: 120)")
+    bsp.set_defaults(fn=cmd_blaze)
+
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.fn(args)
+    return 0 if OK else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

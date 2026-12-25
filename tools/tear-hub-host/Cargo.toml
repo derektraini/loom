@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "tear-hub-host"
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+# Standalone excluded crate so normal workspace builds/tests do not compile the
+# `tear-host` model-based test binary or pull `tear-host` into the root `Cargo.lock`
+# (`loom-core` dev-dependencies already use `tear-pbt` from `anomalyco/tear`).
+[dependencies]
+loom-core = { path = "../../crates/loom-core" }
+loom-engine = { path = "../../crates/loom-engine" }
+loom-fakeagent = { path = "../../crates/loom-fakeagent" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "1ab5c8bdaf74fc60ac61a0aef3d68bcd35002539" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+enum_glob_use = "deny"
+option_option = "deny"
+fn_params_excessive_bools = "deny"
+mem_forget = "deny"
+exit = "deny"
