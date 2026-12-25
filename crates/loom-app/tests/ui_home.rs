@@ -257,6 +257,22 @@ fn assert_real_drafts_restored(rt: &rune::Runtime<loom_app::state::UiState>, rea
 }
 
 #[test]
+fn a_late_answer_to_opening_a_project_does_not_close_the_tour() {
+    let f = Fake::new("tour-late-open", json!([]));
+    let mut rt = f.boot();
+    create_project(&mut rt, "Demo");
+    // Pick the project, then start the tour before the hub has answered.
+    rt.update(|s, tx| {
+        s.select_project("demo");
+        loom_app::view::tour::open(s, tx);
+    });
+    pump_until(&mut rt, 10.0, "the hub's answer", |rt| rt.state.pending_project_opens.is_empty());
+    assert!(rt.state.is_tour_active(), "the tour stays open");
+    assert_eq!(rt.state.draft.text, loom_core::tour::PREFILL_GOAL);
+    loom_app::bridge::shutdown(&mut rt.state);
+}
+
+#[test]
 fn phase2_tour_preserves_real_draft_and_never_leaks_prefill() {
     let f = Fake::new("tour-sg6", json!([]));
     let mut rt = f.boot();
@@ -311,6 +327,7 @@ fn phase2_tour_preserves_real_draft_and_never_leaks_prefill() {
 
     // Empty real draft + Delete / ProjectOpened leaving Tour never leaks PREFILL_GOAL.
     rt.state.draft.clear(); rt.state.draft_pastes.clear(); rt.state.draft_images.clear();
+    pump_until(&mut rt, 5.0, "the tour button again", |rt| has(rt, "welcome-tour"));
     click(&mut rt, "welcome-tour");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.draft.text, loom_core::tour::PREFILL_GOAL);
@@ -318,6 +335,7 @@ fn phase2_tour_preserves_real_draft_and_never_leaks_prefill() {
     rt.state.send(loom_core::hub::Command::Delete { slug: loom_core::tour::TOUR_SLUG.into(), remove_worktrees: false, skip_teardown: false });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.draft.text.is_empty());
+    pump_until(&mut rt, 5.0, "the tour button again", |rt| has(rt, "welcome-tour"));
     click(&mut rt, "welcome-tour");
     rt.frame(1.0 / 60.0);
     create_project(&mut rt, "BrandNew");

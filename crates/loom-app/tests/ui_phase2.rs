@@ -318,7 +318,7 @@ fn the_thread_composer_steers_queues_and_interrupts_and_its_hint_says_which() {
 #[test]
 fn the_coordinator_composer_queues_while_busy_and_cmd_enter_interrupts() {
     let rules = json!([
-        {"when": {"role": "coordinator", "event_contains": "first question"}, "delay_ms": 400, "envelope": {"say": "First answer.", "actions": []}},
+        {"when": {"role": "coordinator", "event_contains": "first question"}, "delay_ms": 3000, "envelope": {"say": "First answer.", "actions": []}},
         coord("second question", "Second answer.", json!([])),
         {"when": {"role": "coordinator", "event_contains": "slow question"}, "delay_ms": 2000, "envelope": {"say": "Slow answer.", "actions": []}},
         coord("urgent question", "Urgent answer.", json!([])),

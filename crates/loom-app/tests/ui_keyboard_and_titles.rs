@@ -577,7 +577,7 @@ fn sg2_click_stopped_card(rt: &mut rune::Runtime<loom_app::state::UiState>, beta
         rt.settle_all();
         rt.elements().iter().any(|e| e.key.as_deref() == Some(target) && !e.moving && (e.rect[0] - e.target[0]).abs() < 0.5 && (e.rect[1] - e.target[1]).abs() < 0.5)
     });
-    click(rt, target);
+    click_now(rt, target);
 }
 
 /// SG-2 (Zero Context-Switch Tax): Answering background project cards in place in Right Rail `All`

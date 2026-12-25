@@ -11,6 +11,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 - **Less idle work with many threads:** ten times a second, Loom checked every thread of every project for a free slot, even with no scheduled job due. It now checks only when a job is due.
 - **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
+- **The feature tour stays open:** If you picked a project and started the tour right away, the project could load late and close the tour.
 - **Undo stays after a quick plan edit:** If you edited the Plan right after you pressed Undo, the new edit lost its own Undo button. It keeps it now.
 - **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
 - **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
