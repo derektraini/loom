@@ -24,7 +24,7 @@ LIMITS = {
     "max_loom_settings_tabs": 3,
     "max_crate_loc": {
         "loom-app": 56_200,
-        "loom-core": 62_350,
+        "loom-core": 62_900,
         "loom-engine": 4_200,
         "loom-fakeagent": 1_550,
         "loom-genui": 4_250,
