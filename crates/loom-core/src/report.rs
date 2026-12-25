@@ -146,7 +146,7 @@ pub struct Report {
     /// Threads (ids or exact titles) this thread's work builds on: it lands after them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
-    /// What this turn did to the thread's safeguards (`checks::apply` takes them at turn end).
+    /// What this turn did to the thread's safeguards (`checks::apply_with_receipts` takes them at turn end).
     /// Items are decoded one by one, so a bad item never fails the report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub safeguards: Vec<crate::checks::Reported>,
@@ -202,15 +202,11 @@ pub const MAX_SUGGESTIONS: usize = 8;
 /// Split a turn's final text into the parsed report and the text to display.
 pub fn parse(final_text: &str) -> (Report, String) {
     if let Some((start, end, body)) = find_block(final_text)
-        && let Some((mut r, sugg, guards, issues, artifacts)) = decode(body.trim()) {
+        && let Some(mut r) = decode(body.trim()) {
             r.structured = true;
             r.summary = crate::model::clip(r.summary.trim(), SUMMARY_LIMIT);
             r.question = r.question.filter(|q| !q.trim().is_empty());
             tidy_options(&mut r);
-            r.suggest_threads = sugg;
-            r.safeguards = guards;
-            r.harness_issues = issues;
-            r.artifacts = artifacts;
             r.messages.retain(|m| !m.to.trim().is_empty() && !m.text.trim().is_empty());
             r.messages.truncate(MAX_MESSAGES);
             for m in &mut r.messages {
@@ -234,36 +230,27 @@ pub fn parse(final_text: &str) -> (Report, String) {
 
 /// Decode a block's JSON. `suggest_threads`, `safeguards`, `harness_issues`, and `artifacts` are
 /// taken out first so a malformed item never fails the report. A `ui` key is ignored.
-type Decoded = (Report, Vec<crate::model::Suggestion>, Vec<crate::checks::Reported>, Vec<HarnessIssue>, Vec<String>);
-
-fn decode(body: &str) -> Option<Decoded> {
+fn decode(body: &str) -> Option<Report> {
     let mut v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let guards = match v.as_object_mut().and_then(|o| o.remove("safeguards")) {
-        Some(serde_json::Value::Array(a)) => a.iter().filter_map(safeguard).collect(),
+    let mut take = |key: &str| match v.as_object_mut().and_then(|o| o.remove(key)) {
+        Some(serde_json::Value::Array(a)) => a,
         _ => Vec::new(),
     };
-    let issues = match v.as_object_mut().and_then(|o| o.remove("harness_issues")) {
-        Some(serde_json::Value::Array(a)) => a.iter().filter_map(harness_issue).take(MAX_HARNESS_ISSUES).collect(),
-        _ => Vec::new(),
-    };
-    let artifacts = match v.as_object_mut().and_then(|o| o.remove("artifacts")) {
-        Some(serde_json::Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
-            .take(MAX_ARTIFACTS)
-            .collect(),
-        _ => Vec::new(),
-    };
-    let sugg = match v.as_object_mut().and_then(|o| o.remove("suggest_threads")) {
-        Some(serde_json::Value::Array(a)) => a
-            .into_iter()
-            .filter_map(|i| serde_json::from_value::<crate::model::Suggestion>(i).ok())
-            .map(|i| crate::model::Suggestion { title: i.title.trim().to_owned(), prompt: i.prompt.trim().to_owned(), started: None, ..i })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let r = serde_json::from_value::<Report>(v).ok()?;
-    Some((r, sugg, guards, issues, artifacts))
+    let (guards, issues, artifacts, sugg) = (take("safeguards"), take("harness_issues"), take("artifacts"), take("suggest_threads"));
+    let mut r = serde_json::from_value::<Report>(v).ok()?;
+    r.safeguards = guards.iter().filter_map(safeguard).collect();
+    r.harness_issues = issues.iter().filter_map(harness_issue).take(MAX_HARNESS_ISSUES).collect();
+    r.artifacts = artifacts
+        .iter()
+        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+        .take(MAX_ARTIFACTS)
+        .collect();
+    r.suggest_threads = sugg
+        .into_iter()
+        .filter_map(|i| serde_json::from_value::<crate::model::Suggestion>(i).ok())
+        .map(|i| crate::model::Suggestion { title: i.title.trim().to_owned(), prompt: i.prompt.trim().to_owned(), started: None, ..i })
+        .collect();
+    Some(r)
 }
 
 /// One `harness_issues` item, read leniently: strings are trimmed and bounded, and an item

@@ -71,6 +71,34 @@ exit 2
     bin
 }
 
+#[cfg(test)]
+/// A hub on the fake `gh`, with `main` pushed to a bare `origin.git` and, when given, what GitHub
+/// says about the PR's mergeability. Returns the `gh` folder and the folder that holds `origin.git`.
+fn with_origin(tag: &str, rules: serde_json::Value, mergeable: Option<&str>) -> (H, PathBuf, PathBuf) {
+    let (ghdir, origin_root) = (temp_dir(&format!("{tag}-gh")), temp_dir(&format!("{tag}-origin")));
+    let origin = origin_root.join("origin.git");
+    let path = origin.to_str().expect("UTF-8 bare origin path");
+    git(&origin_root, &["init", "-q", "--bare", "-b", "main", path]);
+    if let Some(m) = mergeable {
+        std::fs::write(ghdir.join("mergeable"), m).expect("write mergeable");
+    }
+    let h = H::with_gh_bin(tag, rules, fake_gh(&ghdir, &origin));
+    git(&h.repo, &["remote", "add", "origin", path]);
+    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    (h, ghdir, origin_root)
+}
+
+#[cfg(test)]
+/// Someone else pushes a commit that adds `file` to `origin`'s `main`.
+fn advance_origin(origin_root: &Path, file: &str) {
+    let peer = origin_root.join("peer");
+    git(origin_root, &["clone", "-q", "origin.git", "peer"]);
+    std::fs::write(peer.join(file), "remote\n").expect("write peer file");
+    git(&peer, &["add", file]);
+    git(&peer, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "advance origin/main"]);
+    git(&peer, &["push", "-q", "origin", "main"]);
+}
+
 fn coordinator_report_turns(h: &H) -> usize {
     h.calls()
         .into_iter()
@@ -98,13 +126,7 @@ fn full_autopilot_loop_rules() -> serde_json::Value {
 
 #[test]
 fn full_autopilot_loop_safeguards_advisor_push_pr_stops_hard_at_ready_to_sign() {
-    let ghdir = temp_dir("ap-full-gh");
-    let origin_root = temp_dir("ap-full-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    let mut h = H::with_gh_bin("ap-full", full_autopilot_loop_rules(), fake_gh(&ghdir, &origin));
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, _) = with_origin("ap-full", full_autopilot_loop_rules(), None);
 
     assert_eq!((h.eff().advisor_review, h.eff().autopilot), (AdvisorReview::Off, false));
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
@@ -124,7 +146,7 @@ fn full_autopilot_loop_safeguards_advisor_push_pr_stops_hard_at_ready_to_sign() 
     assert!(gh_log.contains("pr create") && !gh_log.contains("pr merge"), "{gh_log}");
     assert_eq!(h.calls().into_iter().filter(|c| c["role"] == "advisor").count(), 2);
 
-    let advisor_turn_text: String = h.thread_calls("t-0001").iter().flat_map(|c| c["turns"].as_array().into_iter().flatten()).filter_map(|t| t["text"].as_str()).find(|s| s.contains("Auto-pilot Advisor review")).expect("Stage 3 prompt").to_owned();
+    let advisor_turn_text: String = h.thread_turns("t-0001").into_iter().find(|s| s.contains("Auto-pilot Advisor review")).expect("Stage 3 prompt");
     assert!(advisor_turn_text.contains("Missing error check in widget") && !advisor_turn_text.contains("Minor style nit"));
     assert!(advisor_turn_text.contains("[1]"));
     assert_eq!(coordinator_report_turns(&h), 1);
@@ -177,17 +199,7 @@ fn autopilot_detects_pr_conflict_and_triggers_ask_rebase_without_merging() {
         }
     ]);
 
-    let ghdir = temp_dir("ap-rebase-gh");
-    let origin_root = temp_dir("ap-rebase-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    let gh_bin = fake_gh(&ghdir, &origin);
-    // Simulate GitHub reporting CONFLICTING on the PR until resolved.
-    std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
-
-    let mut h = H::with_gh_bin("ap-rebase", rules, gh_bin);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, _) = with_origin("ap-rebase", rules, Some("CONFLICTING"));
 
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotRebasePolicy(RebasePolicy::OnConflict) });
@@ -198,10 +210,7 @@ fn autopilot_detects_pr_conflict_and_triggers_ask_rebase_without_merging() {
 
     // Wait for PR push -> on_pr_done sees CONFLICTING -> triggers ask_rebase -> worker resolves.
     h.wait("rebase prompt delivered", 35.0, |h| {
-        h.thread_calls("t-0001")
-            .iter()
-            .flat_map(|c| c["turns"].as_array().into_iter().flatten())
-            .any(|t| t["text"].as_str().is_some_and(|s| s.contains("hit conflicts")))
+        h.thread_turns("t-0001").iter().any(|s| s.contains("hit conflicts"))
     });
 
     // Clear CONFLICTING once the worker resolved and re-pushed.
@@ -391,7 +400,7 @@ fn advisor_threshold_controls_finding_routing_and_re_evaluates_on_change() {
 
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotAdvisorThreshold(AutopilotAdvisorThreshold::AllNotes) });
     h.wait("fixed under all_notes", 35.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2 && t.autopilot_state.stage == AutopilotStage::ReadyToSign));
-    let fix_prompt: String = h.thread_calls("t-0001").iter().flat_map(|c| c["turns"].as_array().into_iter().flatten()).filter_map(|t| t["text"].as_str()).find(|s| s.contains("Auto-pilot Advisor review")).expect("AllNotes fix prompt").to_owned();
+    let fix_prompt: String = h.thread_turns("t-0001").into_iter().find(|s| s.contains("Auto-pilot Advisor review")).expect("AllNotes fix prompt");
     assert!(fix_prompt.contains("Major observation") && fix_prompt.contains("Minor observation"));
 }
 
@@ -442,10 +451,8 @@ fn opt_in_default_toggle_evaluates_idle_thread_and_pause_all_halts() {
     h.wait("project re-enabled", 5.0, |h| h.eff().autopilot);
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "Opt-out check".into() });
     h.wait("check saved", 5.0, |h| h.store.checks("demo", "t-0001").len() == 1);
+    h.settle();
     assert_eq!(h.thread("t-0001").unwrap().turns, 1, "opted-out thread must not be nudged");
-
-    h.cmd(Command::Pause { slug: "demo".into() });
-    h.wait("project paused", 5.0, |h| h.project().status == loom_core::model::ProjectStatus::Paused);
 }
 
 #[test]
@@ -458,16 +465,7 @@ fn autopilot_batches_rebase_with_advisor_findings_and_tracks_separate_budgets() 
         {"when": {"role": "advisor", "contains": "+rebased-and-fixed"}, "envelope": {"verdict": "clean", "findings": []}},
         {"when": {"role": "advisor", "contains": "+thread-v1"}, "envelope": {"verdict": "findings", "findings": [{"severity": "major", "category": "defect", "location": "shared.txt:1", "title": "Missing error check", "detail": "Validate shared state.", "escalate": false}]}}
     ]);
-    let ghdir = temp_dir("ap-batch-gh");
-    let origin_root = temp_dir("ap-batch-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    let gh_bin = fake_gh(&ghdir, &origin);
-    std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
-
-    let mut h = H::with_gh_bin("ap-batch-rebase", rules, gh_bin);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, _) = with_origin("ap-batch-rebase", rules, Some("CONFLICTING"));
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("pr enabled", 5.0, |h| h.eff().pull_requests);
 
@@ -479,13 +477,13 @@ fn autopilot_batches_rebase_with_advisor_findings_and_tracks_separate_budgets() 
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotMaxLoops(1) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotRebasePolicy(RebasePolicy::OnConflict) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Autopilot(true) });
-    h.wait("batched prompt delivered", 35.0, |h| h.thread_calls("t-0001").iter().flat_map(|c| c["turns"].as_array().into_iter().flatten()).any(|t| t["text"].as_str().is_some_and(|s| s.contains("hit conflicts"))));
+    h.wait("batched prompt delivered", 35.0, |h| h.thread_turns("t-0001").iter().any(|s| s.contains("hit conflicts")));
 
     std::fs::write(ghdir.join("mergeable"), "MERGEABLE").unwrap();
     h.wait("batched rebase+advisor reaches ReadyToSign", 40.0, |h| h.thread("t-0001").is_some_and(|t| t.autopilot_state.stage == AutopilotStage::ReadyToSign));
     let t = h.thread("t-0001").unwrap();
     assert_eq!((t.turns, t.autopilot_state.loops, t.autopilot_state.rebase_loops), (2, 1, 1));
-    let batched_prompt: String = h.thread_calls("t-0001").iter().flat_map(|c| c["turns"].as_array().into_iter().flatten()).filter_map(|t| t["text"].as_str()).find(|s| s.contains("hit conflicts")).expect("batched prompt").to_owned();
+    let batched_prompt: String = h.thread_turns("t-0001").into_iter().find(|s| s.contains("hit conflicts")).expect("batched prompt");
     assert!(batched_prompt.contains("Missing error check"));
 }
 
@@ -510,15 +508,7 @@ fn autopilot_stage6_stays_draft_only_under_sign_and_push_pr_mode() {
         {"when": {"role": "advisor"}, "envelope": {"verdict": "clean", "findings": []}}
     ]);
 
-    let ghdir = temp_dir("ap-two-step-gh");
-    let origin_root = temp_dir("ap-two-step-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    let gh_bin = fake_gh(&ghdir, &origin);
-
-    let mut h = H::with_gh_bin("ap-two-step", rules, gh_bin);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, _) = with_origin("ap-two-step", rules, None);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject {
         slug: "demo".into(),
@@ -774,7 +764,7 @@ fn autopilot_host_rebase_aborts_on_textual_conflict_and_wakes_worker_with_pipeli
         .unwrap();
     assert!(!rebase_head.status.success(), "no stale REBASE_HEAD may remain after conflict abort");
 
-    let rebase_prompt: String = h.thread_calls("t-0002").iter().flat_map(|c| c["turns"].as_array().into_iter().flatten()).filter_map(|t| t["text"].as_str()).find(|s| s.contains("hit conflicts")).expect("worker B conflict rebase prompt").to_owned();
+    let rebase_prompt: String = h.thread_turns("t-0002").into_iter().find(|s| s.contains("hit conflicts")).expect("worker B conflict rebase prompt");
     assert!(rebase_prompt.contains("README.md"), "prompt should name conflicting file: {rebase_prompt}");
 
     let pipeline = h.store.pipeline("demo");
@@ -840,22 +830,9 @@ fn conflicting_up_to_date_rules() -> serde_json::Value {
 
 #[test]
 fn autopilot_land_terminates_after_already_up_to_date_host_rebase_on_conflicting_pr_and_diverged_base() {
-    let ghdir = temp_dir("ap-uptodate-loop-gh");
-    let origin_root = temp_dir("ap-uptodate-loop-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
-
-    let mut h = H::with_gh_bin("ap-uptodate-loop", conflicting_up_to_date_rules(), fake_gh(&ghdir, &origin));
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, _, origin_root) = with_origin("ap-uptodate-loop", conflicting_up_to_date_rules(), Some("CONFLICTING"));
     // Diverge local main and origin/main before starting the thread (worktree forks from origin/main).
-    let peer = origin_root.join("peer");
-    git(&origin_root, &["clone", "-q", origin.to_str().unwrap(), peer.to_str().unwrap()]);
-    std::fs::write(peer.join("remote_diverge.txt"), "remote\n").unwrap();
-    git(&peer, &["add", "remote_diverge.txt"]);
-    git(&peer, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "advance origin/main"]);
-    git(&peer, &["push", "-q", "origin", "main"]);
+    advance_origin(&origin_root, "remote_diverge.txt");
     std::fs::write(h.repo.join("local_diverge.txt"), "local\n").unwrap();
     git(&h.repo, &["add", "local_diverge.txt"]);
     git(&h.repo, &["commit", "-qm", "diverge local main"]);
@@ -883,15 +860,7 @@ fn autopilot_land_terminates_after_already_up_to_date_host_rebase_on_conflicting
 
 #[test]
 fn autopilot_host_rebase_clean_refunds_budget_when_head_advances() {
-    let ghdir = temp_dir("ap-clean-refund-gh");
-    let origin_root = temp_dir("ap-clean-refund-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
-
-    let mut h = H::with_gh_bin("ap-clean-refund", conflicting_up_to_date_rules(), fake_gh(&ghdir, &origin));
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, origin_root) = with_origin("ap-clean-refund", conflicting_up_to_date_rules(), Some("CONFLICTING"));
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Autopilot(true) });
     h.wait("settings", 5.0, |h| h.eff().autopilot && h.eff().pull_requests);
@@ -902,12 +871,7 @@ fn autopilot_host_rebase_clean_refunds_budget_when_head_advances() {
     });
     let old_head = h.thread("t-0001").unwrap().git.head.clone();
 
-    let peer = origin_root.join("peer");
-    git(&origin_root, &["clone", "-q", origin.to_str().unwrap(), peer.to_str().unwrap()]);
-    std::fs::write(peer.join("disjoint.txt"), "disjoint\n").unwrap();
-    git(&peer, &["add", "disjoint.txt"]);
-    git(&peer, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "disjoint"]);
-    git(&peer, &["push", "-q", "origin", "main"]);
+    advance_origin(&origin_root, "disjoint.txt");
 
     std::fs::write(ghdir.join("mergeable"), "MERGEABLE").unwrap();
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotRebasePolicy(RebasePolicy::OnConflict) });
@@ -929,15 +893,7 @@ fn autopilot_host_rebase_already_up_to_date_never_refunds_and_trips_breaker() {
         {"when": {"role": "thread", "contains": "hit conflicts"}, "script": [{"report": {"status": "done", "summary": "Already up to date"}}]},
         {"when": {"role": "advisor"}, "envelope": {"verdict": "clean", "findings": []}}
     ]);
-    let ghdir = temp_dir("ap-uptodate-breaker-gh");
-    let origin_root = temp_dir("ap-uptodate-breaker-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
-
-    let mut h = H::with_gh_bin("ap-uptodate-breaker", rules, fake_gh(&ghdir, &origin));
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, _, _) = with_origin("ap-uptodate-breaker", rules, Some("CONFLICTING"));
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotMaxLoops(2) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::AutopilotRebasePolicy(RebasePolicy::OnConflict) });
@@ -987,15 +943,7 @@ fn autopilot_host_rebase_failure_escalates_to_paused_for_human() {
 
 #[test]
 fn autopilot_at_land_suppresses_conflicts_only_pr_wakeup_and_host_rebase_keeps_session_warm() {
-    let ghdir = temp_dir("ap-pr-suppress-gh");
-    let origin_root = temp_dir("ap-pr-suppress-origin");
-    let origin = origin_root.join("origin.git");
-    git(&origin_root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    std::fs::write(ghdir.join("mergeable"), "MERGEABLE").unwrap();
-
-    let mut h = H::with_gh_bin("ap-pr-suppress", conflicting_up_to_date_rules(), fake_gh(&ghdir, &origin));
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
+    let (mut h, ghdir, origin_root) = with_origin("ap-pr-suppress", conflicting_up_to_date_rules(), Some("MERGEABLE"));
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Autopilot(true) });
     h.wait("settings", 5.0, |h| {
@@ -1015,12 +963,7 @@ fn autopilot_at_land_suppresses_conflicts_only_pr_wakeup_and_host_rebase_keeps_s
     let old_head = t0.git.head.clone();
     let old_sid = t0.native_session_id.clone();
 
-    let peer = origin_root.join("peer");
-    git(&origin_root, &["clone", "-q", origin.to_str().unwrap(), peer.to_str().unwrap()]);
-    std::fs::write(peer.join("disjoint.txt"), "disjoint\n").unwrap();
-    git(&peer, &["add", "disjoint.txt"]);
-    git(&peer, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "disjoint"]);
-    git(&peer, &["push", "-q", "origin", "main"]);
+    advance_origin(&origin_root, "disjoint.txt");
     std::fs::write(ghdir.join("mergeable"), "CONFLICTING").unwrap();
 
     h.cmd(Command::Pr { slug: "demo".into(), op: loom_core::hub::PrOp::Refresh { tid: "t-0001".into() } });

@@ -9,7 +9,8 @@
 
 use crate::advisor::{AdvisorRecord, ReviewStatus, Severity};
 use crate::autopilot::{AutopilotStage, LoopBudget};
-use crate::model::{RoutedBy, StateKind, ThreadKind, ThreadMeta, ThreadState, UsageRow};
+use crate::coordinator::prompt::{attr, esc};
+use crate::model::{RoutedBy, StateKind, ThreadKind, ThreadMeta, ThreadState, UsageRow, clip};
 use loom_engine::Probe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -83,16 +84,6 @@ pub enum PartitionStatus {
     Calibrated,
     /// Previous default model retained for 30 days in case the user switches back.
     Archived,
-}
-
-impl PartitionStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WarmingUp => "warming_up",
-            Self::Calibrated => "calibrated",
-            Self::Archived => "archived",
-        }
-    }
 }
 
 /// What triggered a routing harvest pass.
@@ -189,15 +180,6 @@ impl CatalogSeen {
         (changed, debuted)
     }
 
-    /// Record a model debut timestamp explicitly (for tests or manual seeding).
-    pub fn record_debut(&mut self, provider: &str, model: &str, first_seen: i64, supported_efforts: Vec<String>) {
-        let key = partition_key(&canonical_provider(provider), &canonical_model_id(model));
-        if self.initialized_at == 0 {
-            self.initialized_at = first_seen.max(1);
-        }
-        self.models.insert(key, CatalogModelEntry { first_seen, supported_efforts });
-    }
-
     /// True when `(provider, model)` debuted within the 14-day `CatalogDebut` grace window at `at`.
     pub fn is_catalog_debut(&self, provider: &str, model: &str, at: i64) -> bool {
         let key = partition_key(&canonical_provider(provider), &canonical_model_id(model));
@@ -216,12 +198,6 @@ pub struct EffortCellStats {
     pub score_sum: f64,
     pub clean: u32,
     pub rework: u32,
-}
-
-impl EffortCellStats {
-    pub fn ewma_score(&self) -> f64 {
-        if self.weight_sum > 1e-9 { self.score_sum / self.weight_sum } else { 0.0 }
-    }
 }
 
 /// EWMA counters for one `(provider, canonical_model, archetype)` cell.
@@ -256,10 +232,6 @@ impl ArchetypeCell {
 
     pub fn avg_cost_usd(&self) -> Option<f64> {
         (self.priced_samples > 0).then(|| self.cost_usd_sum / f64::from(self.priced_samples))
-    }
-
-    pub fn avg_turns(&self) -> Option<f64> {
-        (self.samples > 0).then(|| f64::from(self.turns_sum) / f64::from(self.samples))
     }
 
     /// Dominant effort level observed in this cell (most samples, tie-broken by rank).
@@ -448,7 +420,7 @@ pub struct RoutingStats {
 }
 
 /// Append-only audit entry persisted in `projects/<slug>/routing/log.jsonl`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutingLogEntry {
     pub ts: i64,
     pub event: String,
@@ -617,7 +589,7 @@ pub fn decay_factor(dt_secs: f64) -> f64 {
 }
 
 /// True when `needle` appears in ASCII-lowercased `haystack` at non-alphanumeric word boundaries.
-fn has_word(haystack: &str, needle: &str) -> bool {
+pub(crate) fn has_word(haystack: &str, needle: &str) -> bool {
     let hb = haystack.as_bytes();
     let nb = needle.as_bytes();
     if nb.is_empty() || nb.len() > hb.len() {
@@ -684,13 +656,6 @@ pub fn is_harvest_eligible(thread: &ThreadMeta, usage_rows: &[UsageRow]) -> bool
     thread.state.kind() == StateKind::Resolved || crate::usage::is_landed_code_thread(thread)
 }
 
-/// Extract the deterministic [`ThreadSignal`] for one thread.
-///
-/// Key invariants enforced here:
-/// - `LoopBudget::Rebase` (`autopilot_state.rebase_loops` and rebase circuit trips) contributes `0.0`.
-/// - Clean switches to a model within its 14-day `CatalogDebut` window contribute `0.0` and never
-///   penalize the previous default model.
-/// - Pre-turn-1 user switches still preserve Coordinator provenance via `ThreadMeta.initial_route`.
 struct ResolvedRoute {
     provider: String,
     initial_model: String,
@@ -726,34 +691,21 @@ fn resolve_initial_and_final_route(
     Some(ResolvedRoute { provider, initial_model, initial_effort, final_model, final_effort })
 }
 
-struct SwitchParams<'a> {
-    user_switched: bool,
-    had_failure_or_rework: bool,
-    provider: &'a str,
-    initial_model: &'a str,
-    final_model: &'a str,
-    initial_effort: Option<&'a str>,
-    final_effort: Option<&'a str>,
-    ts: i64,
-}
-
-fn classify_switch_kind(p: &SwitchParams<'_>, catalog: &CatalogSeen) -> SwitchKind {
-    if p.user_switched && p.final_model != p.initial_model {
-        if p.had_failure_or_rework {
+fn classify_switch_kind(route: &ResolvedRoute, had_failure_or_rework: bool, ts: i64, catalog: &CatalogSeen) -> SwitchKind {
+    if route.final_model != route.initial_model {
+        if had_failure_or_rework {
             SwitchKind::CapabilityRescue
-        } else if catalog.is_catalog_debut(p.provider, p.final_model, p.ts) {
+        } else if catalog.is_catalog_debut(&route.provider, &route.final_model, ts) {
             SwitchKind::CatalogDebut
         } else {
             SwitchKind::CleanModelAffinity
         }
-    } else if p.user_switched && p.final_model == p.initial_model && p.final_effort != p.initial_effort {
-        match (p.initial_effort, p.final_effort) {
+    } else {
+        match (&route.initial_effort, &route.final_effort) {
             (Some(a), Some(b)) if effort_rank(b) > effort_rank(a) => SwitchKind::EffortUp,
             (Some(a), Some(b)) if effort_rank(b) < effort_rank(a) => SwitchKind::EffortDown,
             _ => SwitchKind::None,
         }
-    } else {
-        SwitchKind::None
     }
 }
 
@@ -793,6 +745,13 @@ fn compute_thread_score(
     score.clamp(-3.0, 4.0)
 }
 
+/// Extract the deterministic [`ThreadSignal`] for one thread.
+///
+/// Key invariants enforced here:
+/// - `LoopBudget::Rebase` (`autopilot_state.rebase_loops` and rebase circuit trips) contributes `0.0`.
+/// - Clean switches to a model within its 14-day `CatalogDebut` window contribute `0.0` and never
+///   penalize the previous default model.
+/// - Pre-turn-1 user switches still preserve Coordinator provenance via `ThreadMeta.initial_route`.
 pub fn score_thread(input: &ThreadInput<'_>, catalog: &CatalogSeen) -> Option<ThreadSignal> {
     let t = input.thread;
     let route = resolve_initial_and_final_route(t, input.usage_rows.first(), input.usage_rows.last())?;
@@ -806,19 +765,7 @@ pub fn score_thread(input: &ThreadInput<'_>, catalog: &CatalogSeen) -> Option<Th
     });
     let had_failure_or_rework = matches!(t.state, ThreadState::Failed { .. }) || has_review_rework || has_advisor_escalation;
     let user_switched = t.routed_by == RoutedBy::User || input.usage_rows.iter().any(|r| r.routed_by == Some(RoutedBy::User));
-    let switch_kind = classify_switch_kind(
-        &SwitchParams {
-            user_switched,
-            had_failure_or_rework,
-            provider: &route.provider,
-            initial_model: &route.initial_model,
-            final_model: &route.final_model,
-            initial_effort: route.initial_effort.as_deref(),
-            final_effort: route.final_effort.as_deref(),
-            ts,
-        },
-        catalog,
-    );
+    let switch_kind = if user_switched { classify_switch_kind(&route, had_failure_or_rework, ts, catalog) } else { SwitchKind::None };
     let is_clean_model_switch = matches!(switch_kind, SwitchKind::CatalogDebut | SwitchKind::CleanModelAffinity);
     let active_effort = if is_clean_model_switch { route.final_effort.as_deref() } else { route.initial_effort.as_deref() };
     let (cost_usd, duration_ms) = aggregate_usage(input.usage_rows);
@@ -911,9 +858,8 @@ impl RoutingStats {
                 event: "partition_activated".into(),
                 trigger: Some(HarvestTrigger::ModelChanged),
                 partition: Some(key),
-                archetype: None,
-                thread: None,
                 detail: Some(reactivated.into()),
+                ..Default::default()
             });
         } else {
             self.partitions.entry(key).or_insert_with(|| ModelPartition::new(prov, canon, now));
@@ -937,19 +883,11 @@ impl RoutingStats {
         if self.paused || !is_harvest_eligible(input.thread, input.usage_rows) || self.harvested.contains_key(&input.thread.id) {
             return (None, Vec::new());
         }
-        let turns = input.thread.turns.max(input.usage_rows.len() as u32);
         let Some(sig) = score_thread(input, catalog) else {
             return (None, Vec::new());
         };
         let key = partition_key(&sig.provider, &sig.target_model);
-        let is_active = self.active_partition.as_deref() == Some(key.as_str());
-        let part = self.partitions.entry(key.clone()).or_insert_with(|| {
-            let mut p = ModelPartition::new(sig.provider.clone(), sig.target_model.clone(), now);
-            if !is_active && self.active_partition.is_some() {
-                p.status = PartitionStatus::WarmingUp;
-            }
-            p
-        });
+        let part = self.partitions.entry(key.clone()).or_insert_with(|| ModelPartition::new(sig.provider.clone(), sig.target_model.clone(), now));
         part.updated_at = now;
         let cell = part.cells.entry(sig.archetype).or_default();
         let obs_effort = match sig.switch_kind {
@@ -972,26 +910,26 @@ impl RoutingStats {
             logs.push(RoutingLogEntry {
                 ts: now,
                 event: event.into(),
-                trigger: None,
                 partition: Some(key.clone()),
                 archetype: Some(sig.archetype),
                 thread: Some(sig.thread_id.clone()),
                 detail: Some(format!("{} -> {} (0.0 penalty to prior default)", sig.initial_model, sig.final_model)),
+                ..Default::default()
             });
         }
         if shifted {
             logs.push(RoutingLogEntry {
                 ts: now,
                 event: "capability_shift_decay".into(),
-                trigger: None,
                 partition: Some(key),
                 archetype: Some(sig.archetype),
                 thread: Some(sig.thread_id.clone()),
                 detail: Some("rolling 10-thread rework rate shifted >25pp; halved historical EWMA weights".into()),
+                ..Default::default()
             });
         }
         part.refresh_status();
-        self.harvested.insert(sig.thread_id.clone(), HarvestedMarker { ts: now, turns });
+        self.harvested.insert(sig.thread_id.clone(), HarvestedMarker { ts: now, turns: sig.turns });
         (Some(sig), logs)
     }
 
@@ -1108,30 +1046,6 @@ impl RoutingStats {
     }
 }
 
-fn xml_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn xml_text(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-fn clip_chars(s: &str, max: usize) -> String {
-    let count = s.chars().count();
-    if count <= max {
-        return s.to_owned();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut out: String = s.chars().take(max - 1).collect();
-    out.push('…');
-    out
-}
-
-/// Format a deterministic, timestamp-free `<routing_calibration>` block guaranteed `<= 600` chars.
-///
-/// Returns an empty string when calibration is paused or no partitions have been initialized yet.
 fn build_calibration_lines(
     stats: &RoutingStats,
     prov: &str,
@@ -1160,11 +1074,14 @@ fn build_calibration_lines(
         }
     }
     for aff in affinities {
-        lines.push(format!("- {}: user picked {} cleanly ({}x); match when fitting.", aff.archetype.as_str(), xml_text(&clip_chars(&aff.model, 40)), aff.clean_switches));
+        lines.push(format!("- {}: user picked {} cleanly ({}x); match when fitting.", aff.archetype.as_str(), esc(&clip(&aff.model, 40)), aff.clean_switches));
     }
     lines
 }
 
+/// Format a deterministic, timestamp-free `<routing_calibration>` block guaranteed `<= 600` chars.
+///
+/// Returns an empty string when calibration is paused or no partitions have been initialized yet.
 pub fn format_calibration_brief(stats: &RoutingStats, provider: &str, model: &str, now: i64) -> String {
     if stats.paused || stats.partitions.is_empty() {
         return String::new();
@@ -1182,7 +1099,7 @@ pub fn format_calibration_brief(stats: &RoutingStats, provider: &str, model: &st
     }
 
     let calibrated = part.is_some_and(|p| p.status == PartitionStatus::Calibrated);
-    let model_attr = xml_attr(&clip_chars(&canon, 64));
+    let model_attr = attr(&clip(&canon, 64));
     let open = if calibrated {
         format!("<routing_calibration model=\"{model_attr}\">\n")
     } else {
@@ -1196,13 +1113,13 @@ pub fn format_calibration_brief(stats: &RoutingStats, provider: &str, model: &st
     let mut budget = CALIBRATION_BRIEF_MAX_CHARS - overhead;
     let mut body = String::new();
     for raw in build_calibration_lines(stats, &prov, &canon, part, &affinities) {
-        let line = format!("{}\n", xml_text(&raw));
+        let line = format!("{}\n", esc(&raw));
         let len = line.chars().count();
         if len <= budget {
             body.push_str(&line);
             budget -= len;
         } else if body.is_empty() && budget > 4 {
-            body.push_str(&clip_chars(&xml_text(&raw), budget - 1));
+            body.push_str(&clip(&esc(&raw), budget - 1));
             body.push('\n');
             break;
         }
@@ -1284,7 +1201,7 @@ pub fn advisory_hint_for_idea(view: &RoutingInspectorView, kind: ThreadKind, tit
             archetype,
             provider: other.provider.clone(),
             model: other.model.clone(),
-            badge: format!("{arch_str} · {} affinity", clip_chars(&other.model, 24)),
+            badge: format!("{arch_str} · {} affinity", clip(&other.model, 24)),
             note: format!("{}/{}: picked cleanly {}x for {arch_str} · advisory", other.provider, other.model, cell.recent_clean_switches),
             tone: AdvisoryTone::Affinity,
         });
@@ -1325,11 +1242,10 @@ impl RoutingStats {
     pub fn is_proposal_dismissed(&self, rule_key: &str, now: i64) -> bool {
         self.dismissed_until.get(rule_key).is_some_and(|&until| until > now)
     }
+}
 
-    /// Clear the active proposal marker (e.g. after Undo) so a rule may be re-evaluated if needed.
-    pub fn clear_proposal_marker(&mut self, rule_key: &str) {
-        self.proposed_at.remove(rule_key);
-    }
+fn proposal_already_covered(stats: &RoutingStats, rule_key: &str, rule_line: &str, rules_md: &str, now: i64) -> bool {
+    stats.is_proposal_dismissed(rule_key, now) || stats.proposed_at.contains_key(rule_key) || rules_md.contains(rule_line)
 }
 
 /// Pick at most one calm, high-confidence routing rule proposal to surface in Coordinator chat.
@@ -1339,10 +1255,6 @@ impl RoutingStats {
 /// - `N >= 8` threads on the active model show strong effort bias (`|ewma_score| >= 1.2`).
 ///
 /// Skips rules already present in `rules_md`, already proposed, or inside a 30-day dismiss cooldown.
-fn proposal_already_covered(stats: &RoutingStats, rule_key: &str, rule_line: &str, rules_md: &str, now: i64) -> bool {
-    stats.is_proposal_dismissed(rule_key, now) || stats.proposed_at.contains_key(rule_key) || rules_md.contains(rule_line)
-}
-
 pub fn next_routing_proposal(
     stats: &RoutingStats,
     catalog: &CatalogSeen,
@@ -1432,7 +1344,7 @@ pub fn format_routing_rules_block(rules_md: &str) -> String {
     let open = "<routing_rules>\n";
     let close = "\n</routing_rules>";
     let budget = ROUTING_RULES_MAX_CHARS.saturating_sub(open.chars().count() + close.chars().count());
-    let body = clip_chars(&xml_text(trimmed), budget);
+    let body = clip(&esc(trimmed), budget);
     format!("{open}{body}{close}")
 }
 

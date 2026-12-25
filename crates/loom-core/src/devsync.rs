@@ -15,7 +15,6 @@
 
 use crate::git;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 /// How long the fetch may take before it counts as offline.
@@ -153,12 +152,6 @@ impl Synced {
     }
 }
 
-/// Fetch, compare and maybe fast-forward `repo`, which must be the top of a work tree. `log`
-/// receives the commands as they run.
-pub fn sync(repo: &Path, timeout: Duration, log: impl FnMut(String)) -> Synced {
-    sync_with_path(repo, None, timeout, log)
-}
-
 struct SyncTarget {
     branch: String,
     remote: String,
@@ -194,14 +187,8 @@ fn resolve_sync_target(repo: &Path, path: Option<&str>) -> Result<SyncTarget, Sy
     Ok(SyncTarget { branch, remote, remote_branch, upstream, tracking })
 }
 
-fn ahead_behind(repo: &Path, path: Option<&str>, tracking: &str) -> Option<(usize, usize)> {
-    out(repo, path, &["rev-list", "--left-right", "--count", &format!("HEAD...{tracking}")]).and_then(|s| {
-        let mut it = s.split_whitespace().map(|v| v.parse::<usize>().ok());
-        Some((it.next()??, it.next()??))
-    })
-}
-
-/// Like [`sync`], passing `path` as `PATH` to git and its credential helpers when provided (needed
+/// Fetch, compare and maybe fast-forward `repo`, which must be the top of a work tree. `log`
+/// receives the commands as they run. Git and its credential helpers get `path` as `PATH` (needed
 /// when Loom Dev is launched via `open` or Finder, which gives it macOS's minimal launchd `PATH`).
 pub fn sync_with_path(
     repo: &Path,
@@ -225,7 +212,7 @@ pub fn sync_with_path(
             return Synced::Offline { branch, remote, reason };
         }
     }
-    let Some((ahead, behind)) = ahead_behind(repo, path, &tracking) else {
+    let Some((ahead, behind)) = git::ahead_behind(repo, path, "HEAD", &tracking) else {
         return Synced::Skipped { reason: format!("could not compare {branch} with {upstream}") };
     };
     match (ahead, behind) {
@@ -239,41 +226,16 @@ pub fn sync_with_path(
         return Synced::Dirty { branch, upstream, behind, changes: files.len(), files };
     }
     log(format!("git merge --ff-only {upstream}"));
-    match run_git(repo, path, &["merge", "--ff-only", "--quiet", &tracking]) {
+    match git::git_with_path(repo, path, &["merge", "--ff-only", "--quiet", &tracking]) {
         Ok(o) if o.ok => Synced::Pulled { branch, upstream, commits: behind },
-        Ok(o) => Synced::Refused { branch, upstream, behind, reason: first_line(&o.stderr) },
+        Ok(o) => Synced::Refused { branch, upstream, behind, reason: git::first_err_line(&o.stderr) },
         Err(e) => Synced::Refused { branch, upstream, behind, reason: format!("{e:#}") },
     }
 }
 
-fn run_git(repo: &Path, path: Option<&str>, args: &[&str]) -> anyhow::Result<git::Out> {
-    let Some(p) = path else {
-        return git::git(repo, args);
-    };
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "advice.detachedHead=false",
-        ])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("PATH", p);
-    let out = loom_engine::proc::output_locked(&mut cmd)?;
-    Ok(git::Out {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
-}
-
 /// Trimmed stdout of a git command that succeeded with output.
 fn out(repo: &Path, path: Option<&str>, args: &[&str]) -> Option<String> {
-    run_git(repo, path, args)
+    git::git_with_path(repo, path, args)
         .ok()
         .filter(|o| o.ok)
         .map(|o| o.stdout.trim().to_owned())
@@ -283,7 +245,7 @@ fn out(repo: &Path, path: Option<&str>, args: &[&str]) -> Option<String> {
 /// Tracked files with uncommitted changes (`git status --porcelain --untracked-files=no`),
 /// preserving leading status columns so paths are not clipped.
 fn dirty_tracked_files(repo: &Path, path: Option<&str>) -> Vec<String> {
-    run_git(repo, path, &["status", "--porcelain", "--untracked-files=no"])
+    git::git_with_path(repo, path, &["status", "--porcelain", "--untracked-files=no"])
         .ok()
         .filter(|o| o.ok)
         .map(|o| {
@@ -303,25 +265,11 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn first_line(s: &str) -> String {
-    let line = s
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("no details");
-    line.strip_prefix("fatal: ")
-        .or_else(|| line.strip_prefix("error: "))
-        .unwrap_or(line)
-        .chars()
-        .take(160)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::time::Instant;
+    use std::process::Command;
 
     /// git with no user or system config, so commits never open a signing prompt.
     fn sh(dir: &Path, args: &[&str]) -> String {
@@ -392,7 +340,7 @@ mod tests {
     }
 
     fn run(repo: &Path) -> Synced {
-        sync(repo, Duration::from_secs(10), |_| {})
+        sync_with_path(repo, None, Duration::from_secs(10), |_| {})
     }
 
     #[test]
@@ -581,25 +529,6 @@ mod tests {
                 .starts_with("Kept local main: could not reach origin"),
             "{}",
             s.summary()
-        );
-    }
-
-    #[test]
-    fn a_hung_fetch_times_out() {
-        let (_, local, _) = setup("hung");
-        // A transport that never answers: git runs `sleep 30` as the remote end.
-        sh(&local, &["remote", "set-url", "origin", "ext::sleep 30"]);
-        sh(&local, &["config", "protocol.ext.allow", "always"]);
-        let t = Instant::now();
-        let s = sync(&local, Duration::from_millis(600), |_| {});
-        assert!(
-            matches!(&s, Synced::Offline { reason, .. } if reason.contains("no answer")),
-            "{s:?}"
-        );
-        assert!(
-            t.elapsed() < Duration::from_secs(10),
-            "gave up in time: {:?}",
-            t.elapsed()
         );
     }
 

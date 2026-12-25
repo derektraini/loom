@@ -77,11 +77,7 @@
 
   function saveOpenDraft(draft, text) {
     try {
-      if (!draft) {
-        sessionStorage.removeItem(DRAFT_KEY);
-      } else {
-        sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, text: String(text || "") }));
-      }
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, text: String(text || "") }));
     } catch {}
   }
 
@@ -110,12 +106,7 @@
     } catch {}
   }
 
-  let host = document.getElementById("loom-review-host");
-  if (!host) {
-    host = document.createElement("loom-review-host");
-    host.id = "loom-review-host";
-    document.body.appendChild(host);
-  }
+  const host = document.getElementById("loom-review-host");
   const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
 
   let mode = "interact";
@@ -691,16 +682,13 @@
     const rawNote = popInput.value.trim();
     if (!rawNote) return;
     const noteSan = sanitizeBidiAndZw(rawNote);
-    const quoteSan = sanitizeBidiAndZw(activeDraft.quote || "");
-    const labelSan = sanitizeBidiAndZw(activeDraft.label || "");
-    const totalStripped = noteSan.stripped + quoteSan.stripped + labelSan.stripped;
-    if (totalStripped > 0) lastSanitizedCount += totalStripped;
+    lastSanitizedCount += noteSan.stripped;
 
     comments.push({
       id: newId("c"),
       selector: activeDraft.selector,
-      label: labelSan.clean,
-      quote: quoteSan.clean,
+      label: activeDraft.label || "",
+      quote: activeDraft.quote || "",
       note: noteSan.clean,
       theme: activeDraft.theme,
       version: activeDraft.version,

@@ -682,7 +682,7 @@ pub fn autopilot_tripped(s: &mut UiState) {
             failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0,
         });
         t1.autopilot_state.loops = 2;
-        t1.autopilot_state.mark_ready(REVIEW_HEAD.into());
+        t1.autopilot_state.mark_ready(REVIEW_HEAD.into(), false);
     }
     let mut c1 = Check::new(1, "Zero auto-merge call path proven", Origin::Coordinator, NOW - 120);
     c1.status = Status::Verified;

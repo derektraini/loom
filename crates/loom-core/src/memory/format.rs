@@ -8,13 +8,9 @@ use crate::model::{clip, slugify};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
-pub(super) fn norm(title: &str) -> String {
-    title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
 /// Normalize a memory entry title for case/whitespace-insensitive identity matching.
-pub fn norm_title(title: &str) -> String {
-    norm(title)
+pub fn norm(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// Confine a model- or user-supplied file name to a bare `*.md` inside the memory folder.
@@ -126,10 +122,6 @@ pub(super) fn clean_meta_token(raw: Option<&str>) -> Option<String> {
     }
 }
 
-pub(super) fn clean_source(raw: Option<&str>) -> Option<String> {
-    clean_meta_token(raw)
-}
-
 pub(super) fn clean_verified(raw: Option<&str>) -> Option<String> {
     clean_meta_token(raw)
 }
@@ -155,7 +147,7 @@ pub fn infer_candidate_provenance(title: &str, candidates: &[Candidate]) -> Cand
         return CandidateProvenance::default();
     };
     CandidateProvenance {
-        source: clean_source(c.source.as_deref()).or_else(|| clean_source(Some(&c.thread))),
+        source: clean_meta_token(c.source.as_deref()).or_else(|| clean_meta_token(Some(&c.thread))),
         source_turn: c.source_turn.filter(|&n| n > 0),
         cue: clean_cue(c.cue.as_deref()),
         evidence: clean_evidence(c.evidence.as_deref()),
@@ -202,7 +194,7 @@ pub fn parse_sections(text: &str) -> Vec<Section> {
                             "tier" => s.tier = MemoryTier::parse(v),
                             "paths" => s.paths = split_paths_meta(v),
                             "rejected" | "rejected_alternatives" => s.rejected_alternatives = split_pipe_meta(v),
-                            "source" | "source_thread" => s.source = clean_source(Some(v)),
+                            "source" | "source_thread" => s.source = clean_meta_token(Some(v)),
                             "source_turn" => s.source_turn = v.trim().parse::<u32>().ok().filter(|&n| n > 0),
                             "cue" => s.cue = clean_cue(Some(v)),
                             "evidence" => s.evidence = clean_evidence(Some(v)),
@@ -246,7 +238,7 @@ pub(super) fn render_sections(file: &str, sections: &[Section]) -> String {
         if !rejected.is_empty() {
             meta.push_str(&format!("; rejected={}", rejected.join(" | ")));
         }
-        if let Some(source) = clean_source(s.source.as_deref()) {
+        if let Some(source) = clean_meta_token(s.source.as_deref()) {
             meta.push_str(&format!("; source={source}"));
         }
         if let Some(turn) = s.source_turn.filter(|&n| n > 0) {
@@ -461,30 +453,4 @@ pub(super) fn bullet_identity(line: &str) -> Option<(String, String)> {
 pub fn hash(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-/// Added and removed index lines between two index texts, for `<memory_update>`.
-pub fn index_diff(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
-    let lines = |s: &str| -> Vec<String> { s.lines().filter(|l| l.starts_with("- ")).map(str::to_owned).collect() };
-    let (o, n) = (lines(old), lines(new));
-    let added = n.iter().filter(|l| !o.contains(l)).cloned().collect();
-    let removed = o.iter().filter(|l| !n.contains(l)).cloned().collect();
-    (added, removed)
-}
-
-/// The block prepended to a running thread's next message when memory changed since it last looked.
-pub fn update_block(old: &str, new: &str) -> Option<String> {
-    let (added, removed) = index_diff(old, new);
-    if added.is_empty() && removed.is_empty() {
-        return None;
-    }
-    let mut out = String::from("<memory_update>\nProject memory changed since you last saw it.\n");
-    for l in &added {
-        out.push_str(&format!("added: {}\n", l.trim_start_matches("- ")));
-    }
-    for l in &removed {
-        out.push_str(&format!("removed: {}\n", l.trim_start_matches("- ")));
-    }
-    out.push_str("</memory_update>\n\n");
-    Some(out)
 }

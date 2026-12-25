@@ -7,6 +7,7 @@
 //! A safeguard can be made from a diff comment. The comment stays on its thread; the safeguard
 //! keeps a link to it (`source`).
 
+use crate::advisor::finding_norm_key;
 use crate::comments::{CommentState, DiffComment, Side};
 use serde::{Deserialize, Serialize};
 
@@ -99,12 +100,8 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<CheckSource>,
     /// When the status last changed (0 when never).
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "crate::model::is_default")]
     pub updated: i64,
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
 }
 
 /// `checks.json` as written by any version: lists from before safeguards have `done` and no
@@ -201,11 +198,6 @@ impl Check {
             Status::Confirmed => "Confirmed",
         }
     }
-}
-
-/// Settled at `head` (see `Check::settled`).
-pub fn settled(c: &Check, head: Option<&str>) -> bool {
-    c.settled(head)
 }
 
 /// The safeguards not settled at `head`, in list order: Open, Stale, Failed and Needs you.
@@ -316,9 +308,6 @@ pub struct CheckPatch {
 /// Bound on a check's text.
 pub const TEXT_LIMIT: usize = 400;
 
-/// The Review page's words when a thread has no checks.
-pub const EMPTY_HINT: &str = "Add a check that must be done before this branch merges, for example 'Run the migration on staging'.";
-
 /// One line of text, trimmed and bounded; `None` when empty.
 pub fn clean_text(text: &str) -> Option<String> {
     let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -409,15 +398,6 @@ pub fn pr_section(checks: &[Check], head: Option<&str>) -> Option<String> {
         }
     }
     Some(out.trim_end().to_owned())
-}
-
-/// "2 of 3 done", "No merge checks".
-pub fn count_text(checks: &[Check]) -> String {
-    if checks.is_empty() {
-        return "No merge checks".to_owned();
-    }
-    let done = checks.iter().filter(|t| t.done()).count();
-    format!("{} of {} done", crate::words::number(done), crate::words::number(checks.len()))
 }
 
 fn origin_words(o: Origin) -> &'static str {
@@ -584,15 +564,10 @@ fn want(word: &str) -> Option<Want> {
     }
 }
 
-/// Lowercase letters and digits only, for duplicate checks.
-fn norm(t: &str) -> String {
-    t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
 /// Evidence counts when it is long enough and is not the safeguard said again.
 fn is_evidence(ev: &str, text: &str) -> bool {
     let ev = ev.trim();
-    ev.chars().count() >= MIN_EVIDENCE && norm(ev) != norm(text)
+    ev.chars().count() >= MIN_EVIDENCE && finding_norm_key(ev) != finding_norm_key(text)
 }
 
 /// Programs an evidence line can start with and still read as a command.
@@ -782,8 +757,8 @@ pub fn apply_with_receipts(list: &mut Vec<Check>, items: &[Reported], t: &Turn) 
             continue;
         }
         let Some(text) = clean_text(&item.text) else { continue };
-        let key = norm(&text);
-        if list.iter().any(|c| norm(&c.text) == key) {
+        let key = finding_norm_key(&text);
+        if list.iter().any(|c| finding_norm_key(&c.text) == key) {
             continue;
         }
         wanted += 1;
@@ -810,16 +785,13 @@ pub fn apply_with_receipts(list: &mut Vec<Check>, items: &[Reported], t: &Turn) 
     outcome
 }
 
-/// Apply a report's `safeguards` to the thread's list. New ones are capped (`MAX_ADDS_PER_TURN`,
-/// `MAX_AGENT_PER_THREAD`) and deduplicated; an update needs evidence; unknown ids are dropped;
-/// the agent can remove only what it added. Returns one note per thing Loom did not take.
-pub fn apply(list: &mut Vec<Check>, items: &[Reported], t: &Turn) -> Vec<String> {
-    apply_with_receipts(list, items, t).notes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn apply(list: &mut Vec<Check>, items: &[Reported], t: &Turn) -> Vec<String> {
+        apply_with_receipts(list, items, t).notes
+    }
 
     fn t(id: u64, text: &str, done: bool) -> Check {
         let mut c = Check::new(id, text, Origin::User, 0);
@@ -947,13 +919,10 @@ mod tests {
     }
 
     #[test]
-    fn text_is_one_bounded_line_and_the_count_says_how_many_are_done() {
+    fn text_is_one_bounded_line_and_ids_go_up() {
         assert_eq!(clean_text("  a\n b  ").as_deref(), Some("a b"));
         assert_eq!(clean_text(" \n "), None);
         assert_eq!(clean_text(&"x".repeat(900)).unwrap().len(), TEXT_LIMIT);
-        assert_eq!(count_text(&[]), "No merge checks");
-        assert_eq!(count_text(&[t(1, "a", true), t(2, "b", true), t(3, "c", false)]), "2 of 3 done");
-        assert_eq!(count_text(&[t(1, "a", false)]), "0 of 1 done");
         assert_eq!(next_id(&[t(3, "a", false)]), 4);
     }
 

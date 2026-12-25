@@ -6,7 +6,7 @@
 
 use crate::checks::{Check, Status as CheckStatus};
 use crate::logstream;
-use crate::model::{Delivery, Item, ToolStatus, TranscriptItem};
+use crate::model::{Delivery, Item, ToolStatus, TranscriptItem, clip};
 use crate::report::Report;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -616,12 +616,12 @@ fn collect_check_failures(thread_dir: &Path, record: &mut impl FnMut(TestFailure
             parsed.into_iter().for_each(&mut *record);
             continue;
         }
-        let summary = if ev_text.trim().is_empty() { "Safeguard failed".to_owned() } else { clip_chars(ev_text.trim(), 160) };
-        let excerpt = clip_chars(if ev_text.trim().is_empty() { check.text.trim() } else { ev_text.trim() }, MAX_EXCERPT_CHARS);
+        let summary = if ev_text.trim().is_empty() { "Safeguard failed".to_owned() } else { clip(ev_text.trim(), 160) };
+        let excerpt = clip(if ev_text.trim().is_empty() { check.text.trim() } else { ev_text.trim() }, MAX_EXCERPT_CHARS);
         record(TestFailure {
             turn: ev_turn,
             suite: "safeguard".to_owned(),
-            test_name: clip_chars(check.text.trim(), 120),
+            test_name: clip(check.text.trim(), 120),
             location: None,
             summary,
             excerpt,
@@ -745,7 +745,7 @@ fn parse_cargo(lines: &[&str], turn: u32, command: &str, exit_code: Option<i32>)
             let excerpt = if body.is_empty() {
                 format!("test {name} ... FAILED")
             } else {
-                clip_chars(&body.join("\n"), MAX_EXCERPT_CHARS)
+                clip(&body.join("\n"), MAX_EXCERPT_CHARS)
             };
             TestFailure { turn, suite: "cargo".to_owned(), test_name: name, location, summary, excerpt, command: command.to_owned(), exit_code }
         })
@@ -775,17 +775,17 @@ fn cargo_summary(body: &[&str]) -> Option<String> {
         let t = line.trim();
         if t.contains("panicked at ") {
             if let Some(next) = body.get(idx + 1).map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("note:")) {
-                return Some(clip_chars(next, 160));
+                return Some(clip(next, 160));
             }
             if let Some((_, after)) = t.split_once("panicked at '")
                 && let Some((msg, _)) = after.split_once("', ")
             {
-                return Some(clip_chars(msg, 160));
+                return Some(clip(msg, 160));
             }
-            return Some(clip_chars(t, 160));
+            return Some(clip(t, 160));
         }
     }
-    body.iter().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with("note:")).map(|l| clip_chars(l, 160))
+    body.iter().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with("note:")).map(|l| clip(l, 160))
 }
 
 fn collect_pytest_blocks<'a>(lines: &[&'a str]) -> Vec<(String, Vec<&'a str>)> {
@@ -847,16 +847,16 @@ fn parse_pytest(lines: &[&str], turn: u32, command: &str, exit_code: Option<i32>
             .or_else(|| target.split("::").next().filter(|p| p.contains(".py")).map(str::to_owned));
         let summary = reason
             .filter(|r| !r.is_empty())
-            .map(|r| clip_chars(r, 160))
-            .or_else(|| e_lines.first().map(|l| clip_chars(l.trim_start().trim_start_matches("E ").trim(), 160)))
+            .map(|r| clip(r, 160))
+            .or_else(|| e_lines.first().map(|l| clip(l.trim_start().trim_start_matches("E ").trim(), 160)))
             .unwrap_or_else(|| "Assertion failed".to_owned());
         let excerpt = if let Some(b) = matched {
             let trimmed: Vec<&str> = b.iter().copied().filter(|l| !l.trim().is_empty()).collect();
-            clip_chars(&trimmed.join("\n"), MAX_EXCERPT_CHARS)
+            clip(&trimmed.join("\n"), MAX_EXCERPT_CHARS)
         } else if !e_lines.is_empty() {
-            clip_chars(&e_lines.join("\n"), MAX_EXCERPT_CHARS)
+            clip(&e_lines.join("\n"), MAX_EXCERPT_CHARS)
         } else {
-            clip_chars(t, MAX_EXCERPT_CHARS)
+            clip(t, MAX_EXCERPT_CHARS)
         };
         out.push(TestFailure { turn, suite: "pytest".to_owned(), test_name: target.to_owned(), location, summary, excerpt, command: command.to_owned(), exit_code });
     }
@@ -901,7 +901,7 @@ fn parse_jest_vitest(lines: &[&str], turn: u32, command: &str, exit_code: Option
             let excerpt = if body.is_empty() {
                 format!("● {title}")
             } else {
-                clip_chars(&body.join("\n"), MAX_EXCERPT_CHARS)
+                clip(&body.join("\n"), MAX_EXCERPT_CHARS)
             };
             out.push(TestFailure {
                 turn,
@@ -935,9 +935,9 @@ fn js_summary(body: &[&str]) -> Option<String> {
     let expected = body.iter().map(|l| l.trim()).find(|l| l.starts_with("Expected"));
     let received = body.iter().map(|l| l.trim()).find(|l| l.starts_with("Received"));
     match (expected, received) {
-        (Some(e), Some(r)) => Some(clip_chars(&format!("{e} · {r}"), 160)),
-        (Some(e), None) => Some(clip_chars(e, 160)),
-        _ => body.iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(|l| clip_chars(l, 160)),
+        (Some(e), Some(r)) => Some(clip(&format!("{e} · {r}"), 160)),
+        (Some(e), None) => Some(clip(e, 160)),
+        _ => body.iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(|l| clip(l, 160)),
     }
 }
 
@@ -951,13 +951,13 @@ fn parse_fallback(lines: &[&str], turn: u32, command: &str, exit_code: Option<i3
         {
             let name = rest.split_whitespace().next().unwrap_or("check").trim();
             let detail = rest.split_once("detail=").map(|(_, d)| d.trim()).unwrap_or(t);
-            let excerpt = clip_chars(t, MAX_EXCERPT_CHARS);
+            let excerpt = clip(t, MAX_EXCERPT_CHARS);
             out.push(TestFailure {
                 turn,
                 suite: "agent-cli".to_owned(),
                 test_name: name.to_owned(),
                 location: None,
-                summary: clip_chars(detail, 160),
+                summary: clip(detail, 160),
                 excerpt,
                 command: command.to_owned(),
                 exit_code,
@@ -989,8 +989,8 @@ fn parse_fallback(lines: &[&str], turn: u32, command: &str, exit_code: Option<i3
                 suite: "rustc".to_owned(),
                 test_name: format!("error[{code}]"),
                 location,
-                summary: clip_chars(msg, 160),
-                excerpt: clip_chars(&body.join("\n"), MAX_EXCERPT_CHARS),
+                summary: clip(msg, 160),
+                excerpt: clip(&body.join("\n"), MAX_EXCERPT_CHARS),
                 command: command.to_owned(),
                 exit_code,
             });
@@ -1012,14 +1012,6 @@ fn strip_col(token: &str) -> String {
         (Some(file), Some(line)) => format!("{file}:{line}"),
         _ => token.to_owned(),
     }
-}
-
-fn clip_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let clipped: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{clipped}…")
 }
 
 #[cfg(test)]
@@ -1162,15 +1154,20 @@ mod tests {
         }
     }
 
+    /// An empty thread dir and its transcript path, under a base dir the test removes.
+    #[cfg(test)]
+    fn failure_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("loom-artifacts-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let thread_dir = base.join("thread");
+        fs::create_dir_all(&thread_dir).unwrap();
+        let tr_path = thread_dir.join("transcript.jsonl");
+        (base, thread_dir, tr_path)
+    }
+
     #[test]
     fn turn_2_passing_clears_turn_1_failure_and_preserves_unresolved_or_regressed_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-clear-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("clear");
         let mut tr = vec![
             tr_user(1, "Run tests"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test procs::tests::fails ... FAILED\ntest procs::tests::other ... FAILED\n\n---- procs::tests::fails stdout ----\npanicked at crates/loom-core/src/procs.rs:10:5:\nboom\n---- procs::tests::other stdout ----\npanicked at crates/loom-core/src/procs.rs:20:5:\nstill broken\n\ntest result: FAILED. 10 passed; 2 failed;\n"),
@@ -1178,14 +1175,14 @@ mod tests {
             tr_bash(4, ToolStatus::Error, "cargo check -p loom-core", Some(101), "error[E0308]: mismatched types\n  --> crates/loom-core/src/procs.rs:99:12\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 4);
+        assert_eq!(collect_failures(&thread_dir).len(), 4);
 
         // Turn 2a: targeted pass clears ONLY `fails` + compile error; unrelated crate pass keeps `other`.
         tr.push(tr_user(5, "Fix failing test"));
         tr.push(tr_bash(6, ToolStatus::Ok, "cargo test -p loom-core procs::tests::fails", Some(0), "test procs::tests::fails ... ok\ntest result: ok. 1 passed; 0 failed;\n"));
         tr.push(tr_bash(7, ToolStatus::Ok, "cargo test -p other-crate", Some(0), "test unrelated::ok ... ok\ntest result: ok. 5 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let mid: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let mid: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert!(!mid.iter().any(|n| n == "procs::tests::fails" || n == "error[E0308]"), "resolved cleared: {mid:?}");
         assert!(mid.iter().any(|n| n == "procs::tests::other") && mid.iter().any(|n| n == "surface_budget"), "unresolved kept: {mid:?}");
 
@@ -1193,65 +1190,53 @@ mod tests {
         tr.push(tr_bash(8, ToolStatus::Ok, "cargo test -p loom-core", Some(0), "test result: ok. 42 passed; 0 failed;\n"));
         tr.push(tr_bash(9, ToolStatus::Ok, "./bin/agent-cli checks", Some(0), "check=surface_budget ok=True detail=ok\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty());
+        assert!(collect_failures(&thread_dir).is_empty());
 
         // Turn 3: regression re-surfaces at turn 3.
         tr.push(tr_user(10, "Refactor"));
         tr.push(tr_bash(11, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test procs::tests::fails ... FAILED\ntest result: FAILED. 41 passed; 1 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let reg = collect_verification(&thread_dir, &outbox, &lib_art);
-        assert_eq!((reg.failures.len(), reg.failures[0].turn, reg.failures[0].test_name.as_str()), (1, 3, "procs::tests::fails"));
+        let reg = collect_failures(&thread_dir);
+        assert_eq!((reg.len(), reg[0].turn, reg[0].test_name.as_str()), (1, 3, "procs::tests::fails"));
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn filtered_agent_cli_and_target_scoped_cargo_passes_do_not_clear_unrelated_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-scope-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("scope");
         let mut tr = vec![
             tr_user(1, "Run tests"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core --lib", Some(101), "test autopilot::tests::x ... FAILED\ntest result: FAILED. 19 passed; 1 failed;\n"),
             tr_bash(3, ToolStatus::Error, "cargo test -p loom-core --test hub_autopilot", Some(101), "test hub_auto_case ... FAILED\ntest result: FAILED. 13 passed; 1 failed;\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 2);
+        assert_eq!(collect_failures(&thread_dir).len(), 2);
 
         // Filtered `agent-cli test` on another module + `--lib` pass + different `--test` bin pass must keep both failures.
         tr.push(tr_user(2, "Run unrelated subset"));
         tr.push(tr_bash(4, ToolStatus::Ok, "./bin/agent-cli test -p loom-core --lib --filter artifacts::tests", Some(0), "ok=True\ncmd=cargo test -p loom-core --lib artifacts::tests\npassed=3\nfailed=0\n"));
         tr.push(tr_bash(5, ToolStatus::Ok, "./bin/agent-cli test -p loom-core --test hub_safety", Some(0), "ok=True\ncmd=cargo test -p loom-core --test hub_safety\npassed=8\nfailed=0\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let kept: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let kept: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert!(kept.iter().any(|n| n == "autopilot::tests::x"), "filtered agent-cli pass must NOT clear unrelated unit test: {kept:?}");
         assert!(kept.iter().any(|n| n == "hub_auto_case"), "different --test binary pass must NOT clear hub_autopilot failure: {kept:?}");
 
         // Plain `cargo test -p loom-core --lib` clears ONLY the `--lib` failure, NOT the `--test hub_autopilot` failure.
         tr.push(tr_bash(6, ToolStatus::Ok, "cargo test -p loom-core --lib", Some(0), "test result: ok. 20 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let after_lib: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let after_lib: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(after_lib, vec!["hub_auto_case"], "--lib pass must NOT clear --test hub_autopilot failure");
 
         // Matching `--test hub_autopilot` pass clears the remaining failure.
         tr.push(tr_bash(7, ToolStatus::Ok, "./bin/agent-cli test -p loom-core --test hub_autopilot", Some(0), "ok=True\npassed=14\nfailed=0\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty());
+        assert!(collect_failures(&thread_dir).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn non_resolving_cargo_flags_and_non_runner_commands_do_not_clear_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-nonres-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("nonres");
         let mut tr = vec![
             tr_user(1, "Run suites"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test auth::tests::rejects ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"),
@@ -1259,7 +1244,7 @@ mod tests {
             tr_bash(4, ToolStatus::Error, "npm test", Some(1), "FAIL src/cart.test.ts\n  ● Cart › coupon\n    Expected: 1\n    Received: 2\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 3);
+        assert_eq!(collect_failures(&thread_dir).len(), 3);
 
         // Non-resolving cargo flags + non-runner file reads must NOT clear any failure.
         tr.push(tr_user(2, "Inspect configs and skip failing test"));
@@ -1271,7 +1256,7 @@ mod tests {
         tr.push(tr_bash(10, ToolStatus::Ok, "cat jest.config.js", Some(0), "module.exports = {};\n"));
         tr.push(tr_bash(11, ToolStatus::Ok, "grep PASS log.txt", Some(0), "PASS src/cart.test.ts\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let remaining: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.suite).collect();
+        let remaining: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.suite).collect();
         assert_eq!(remaining.len(), 3, "non-resolving commands must keep all 3 failures: {remaining:?}");
 
         // Real runner passes clear each respective suite.
@@ -1279,49 +1264,37 @@ mod tests {
         tr.push(tr_bash(13, ToolStatus::Ok, "pytest", Some(0), "=== 3 passed in 0.1s ===\n"));
         tr.push(tr_bash(14, ToolStatus::Ok, "npm test", Some(0), "PASS src/cart.test.ts\nTests: 2 passed, 2 total\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty());
+        assert!(collect_failures(&thread_dir).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn shell_redirections_do_not_act_as_cargo_filters_when_clearing_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-redir-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("redir");
         let mut tr = vec![
             tr_user(1, "Run tests"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test auth::tests::rejects ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 1);
+        assert_eq!(collect_failures(&thread_dir).len(), 1);
 
         // Passing rerun with `2>&1 | tail -20` must clear the earlier failure (not treat `2>&1` as a filter).
         tr.push(tr_user(2, "Fix and re-run with redirection"));
         tr.push(tr_bash(3, ToolStatus::Ok, "cargo test -p loom-core 2>&1 | tail -20", Some(0), "test result: ok. 6 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "2>&1 | tail -20 must clear failure");
+        assert!(collect_failures(&thread_dir).is_empty(), "2>&1 | tail -20 must clear failure");
 
         // Re-fail then clear with file redirection `> /tmp/out.log 2>&1` and input redirection `< /dev/null`.
         tr.push(tr_bash(4, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test auth::tests::rejects ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"));
         tr.push(tr_bash(5, ToolStatus::Ok, "cargo test -p loom-core > /tmp/out.log 2>&1 < /dev/null", Some(0), "test result: ok. 6 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "> /tmp/out.log 2>&1 < /dev/null must clear failure");
+        assert!(collect_failures(&thread_dir).is_empty(), "> /tmp/out.log 2>&1 < /dev/null must clear failure");
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn unrecognised_narrowing_in_pytest_jest_and_cargo_does_not_clear_unrelated_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-narrow-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("narrow");
         let mut tr = vec![
             tr_user(1, "Run suites"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test auth::tests::rejects ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"),
@@ -1329,7 +1302,7 @@ mod tests {
             tr_bash(4, ToolStatus::Error, "npm test", Some(1), "FAIL src/cart.test.ts\n  ● Cart › coupon\n    Expected: 1\n    Received: 2\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 3);
+        assert_eq!(collect_failures(&thread_dir).len(), 3);
 
         tr.push(tr_user(2, "Run narrowed subsets"));
         for (n, cmd, out) in [
@@ -1347,7 +1320,7 @@ mod tests {
             tr.push(tr_bash(n, ToolStatus::Ok, cmd, Some(0), out));
         }
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let kept: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.suite).collect();
+        let kept: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.suite).collect();
         assert_eq!(kept.len(), 3, "narrowed passes must keep all 3 unrelated failures: {kept:?}");
 
         // Full workspace/suite passes clear all 3.
@@ -1355,19 +1328,13 @@ mod tests {
         tr.push(tr_bash(16, ToolStatus::Ok, "pytest", Some(0), "=== 5 passed in 0.1s ===\n"));
         tr.push(tr_bash(17, ToolStatus::Ok, "npm test", Some(0), "Tests: 4 passed, 4 total\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty());
+        assert!(collect_failures(&thread_dir).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn no_pkg_cargo_pass_clears_no_pkg_failure_including_cargo_check_rustc_error() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-nopkg-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("nopkg");
         let mut tr = vec![
             tr_user(1, "Check build"),
             tr_bash(
@@ -1386,40 +1353,34 @@ mod tests {
             ),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 2);
+        assert_eq!(collect_failures(&thread_dir).len(), 2);
 
         // Passing `cargo check` (no `-p`) clears the no-`-p` `cargo check` rustc failure,
         // while keeping the `--workspace` failure intact.
         tr.push(tr_user(2, "Fix type error"));
         tr.push(tr_bash(4, ToolStatus::Ok, "cargo check", Some(0), "Finished `dev` profile [unoptimized + debuginfo] target(s)\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let remaining: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let remaining: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(remaining, vec!["ws::tests::broken"], "no-`-p` cargo check pass must clear no-`-p` rustc failure only");
 
         // Plain `cargo test` (no `-p`) must still NOT clear a `--workspace` failure.
         tr.push(tr_bash(5, ToolStatus::Ok, "cargo test", Some(0), "test result: ok. 5 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let still_kept: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let still_kept: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(still_kept, vec!["ws::tests::broken"], "no-`-p` cargo test must not clear --workspace failure");
 
         // No-`-p` `cargo test` failing then passing clears itself.
         tr.push(tr_bash(6, ToolStatus::Error, "cargo test", Some(101), "test local::tests::flaky ... FAILED\ntest result: FAILED. 4 passed; 1 failed;\n"));
         tr.push(tr_bash(7, ToolStatus::Ok, "cargo test", Some(0), "test result: ok. 5 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let after_local: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let after_local: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(after_local, vec!["ws::tests::broken"], "no-`-p` cargo test pass must clear no-`-p` cargo test failure");
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn exact_rerun_of_failing_command_clears_its_own_failure() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-exact-rerun-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("exact-rerun");
         let mut tr = vec![
             tr_user(1, "Run targeted gates and suites"),
             tr_bash(2, ToolStatus::Error, "./bin/agent-cli gate --changed 2>&1 | tail -30", Some(1), "test auth::tests::rejects ... FAILED
@@ -1434,14 +1395,14 @@ test result: FAILED. 5 passed; 1 failed;
 "),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 3);
+        assert_eq!(collect_failures(&thread_dir).len(), 3);
 
         // Sharing only the piped tail segment must NOT clear any failure.
         tr.push(tr_user(2, "Check unrelated piped output"));
         tr.push(tr_bash(5, ToolStatus::Ok, "echo ok 2>&1 | tail -30", Some(0), "ok
 "));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 3, "shared tail pipe must not clear failure");
+        assert_eq!(collect_failures(&thread_dir).len(), 3, "shared tail pipe must not clear failure");
 
         // Re-running the exact failing commands (even with different redirections/pipes) clears each failure.
         tr.push(tr_user(3, "Fix and re-run exact commands"));
@@ -1454,19 +1415,13 @@ fail=0
         tr.push(tr_bash(8, ToolStatus::Ok, "jest --testPathPattern auth > /tmp/jest.log 2>&1", Some(0), "Tests: 2 passed, 2 total
 "));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "exact reruns must clear their own failures");
+        assert!(collect_failures(&thread_dir).is_empty(), "exact reruns must clear their own failures");
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn explicit_ok_lines_respect_package_target_and_file_scope() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-explicit-scope-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("explicit-scope");
         let mut tr = vec![
             tr_user(1, "Run suites"),
             tr_bash(2, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test tests::roundtrip ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"),
@@ -1474,7 +1429,7 @@ fail=0
             tr_bash(4, ToolStatus::Error, "npm test", Some(1), "FAIL src/cart.test.ts\n  ● applies coupon\n    at Object.<anonymous> (src/cart.test.ts:27:19)\n    Expected: 42\n    Received: 45\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 3);
+        assert_eq!(collect_failures(&thread_dir).len(), 3);
 
         // Same-named passing tests in another package, another target binary, or another JS file must NOT clear failures.
         tr.push(tr_user(2, "Run unrelated packages/targets/files with colliding test names"));
@@ -1483,7 +1438,7 @@ fail=0
         tr.push(tr_bash(7, ToolStatus::Ok, "jest src/auth.test.ts", Some(0), "PASS src/auth.test.ts\n  ✓ applies coupon\nTests: 1 passed, 1 total\n"));
         tr.push(tr_bash(8, ToolStatus::Ok, "jest --testPathPattern auth", Some(0), "  ✓ applies coupon\nTests: 1 passed, 1 total\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let kept: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let kept: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(kept.len(), 3, "cross-package/target/file explicit passes must NOT clear failures: {kept:?}");
 
         // Matching package/target/file explicit passes DO clear each failure.
@@ -1492,26 +1447,20 @@ fail=0
         tr.push(tr_bash(10, ToolStatus::Ok, "cargo test -p loom-core --test hub_autopilot smoke", Some(0), "test smoke ... ok\ntest result: ok. 1 passed; 0 failed;\n"));
         tr.push(tr_bash(11, ToolStatus::Ok, "jest src/cart.test.ts -t \"applies coupon\"", Some(0), "  ✓ applies coupon\nTests: 1 passed, 1 total\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "matching scoped explicit passes must clear failures");
+        assert!(collect_failures(&thread_dir).is_empty(), "matching scoped explicit passes must clear failures");
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn failing_pipelines_and_cargo_exclude_or_exact_do_not_clear_unrelated_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-pipe-exclude-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("pipe-exclude");
         let mut tr = vec![
             tr_user(1, "Run checks and tests"),
             tr_bash(2, ToolStatus::Error, "cargo check -p loom-core", Some(101), "error[E0308]: mismatched types\n  --> crates/loom-core/src/procs.rs:99:12\n"),
             tr_bash(3, ToolStatus::Error, "cargo test -p loom-core", Some(101), "test foo::bar ... FAILED\ntest result: FAILED. 5 passed; 1 failed;\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert_eq!(collect_verification(&thread_dir, &outbox, &lib_art).failures.len(), 2);
+        assert_eq!(collect_failures(&thread_dir).len(), 2);
 
         // 1. Piped commands without pipefail that exit 0 from head/grep MUST NOT clear failures.
         // 2. `--workspace --exclude loom-core` MUST NOT clear loom-core rustc errors.
@@ -1520,32 +1469,26 @@ fail=0
         tr.push(tr_bash(5, ToolStatus::Ok, "cargo test -p loom-core 2>&1 | grep -E '^test .*FAILED'", Some(0), "test foo::bar ... FAILED\n"));
         tr.push(tr_bash(6, ToolStatus::Ok, "cargo check --workspace --exclude loom-core", Some(0), "Finished `dev` profile target(s)\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let kept: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let kept: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(kept.len(), 2, "piped failures and --exclude must keep both failures: {kept:?}");
 
         // 3. Clean piped summary (`Finished ...`) clears the rustc error; `foo -- --exact` MUST NOT clear `foo::bar`.
         tr.push(tr_bash(7, ToolStatus::Ok, "cargo check -p loom-core 2>&1 | tail -5", Some(0), "Finished `dev` profile [unoptimized + debuginfo] target(s)\n"));
         tr.push(tr_bash(8, ToolStatus::Ok, "cargo test -p loom-core foo -- --exact", Some(0), "test result: ok. 1 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let after_exact: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let after_exact: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(after_exact, vec!["foo::bar"], "foo -- --exact must NOT clear foo::bar");
 
         // 4. Exact matching test name (`foo::bar -- --exact`) clears `foo::bar`.
         tr.push(tr_bash(9, ToolStatus::Ok, "cargo test -p loom-core foo::bar -- --exact", Some(0), "test foo::bar ... ok\ntest result: ok. 1 passed; 0 failed;\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "exact match must clear foo::bar");
+        assert!(collect_failures(&thread_dir).is_empty(), "exact match must clear foo::bar");
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn gate_multiline_env_and_only_clear_failures() {
-        let base = std::env::temp_dir().join(format!("loom-artifacts-gate-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let (thread_dir, outbox, lib_art) = (base.join("thread"), base.join("outbox"), base.join("lib_art"));
-        for d in [&thread_dir, &outbox, &lib_art] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let tr_path = thread_dir.join("transcript.jsonl");
+        let (base, thread_dir, tr_path) = failure_dirs("gate");
 
         // 1. Multiline `&& \` continuation before `./bin/agent-cli gate` clears prior failure.
         let mut tr = vec![
@@ -1554,19 +1497,19 @@ fail=0
             tr_bash(3, ToolStatus::Ok, "echo hi && \\\n  ./bin/agent-cli gate", Some(0), "ok=True\n"),
         ];
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "multiline && \\ gate must clear failure");
+        assert!(collect_failures(&thread_dir).is_empty(), "multiline && \\ gate must clear failure");
 
         // 2. `env -u ... ./bin/agent-cli gate` clears prior failure.
         tr.push(tr_bash(4, ToolStatus::Error, "./bin/agent-cli gate", Some(1), "check=ALL.loom-core.lib ok=False detail=failed\n"));
         tr.push(tr_bash(5, ToolStatus::Ok, "env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM ./bin/agent-cli gate", Some(0), "ok=True\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        assert!(collect_verification(&thread_dir, &outbox, &lib_art).failures.is_empty(), "env -u gate must clear failure");
+        assert!(collect_failures(&thread_dir).is_empty(), "env -u gate must clear failure");
 
         // 3. `./bin/agent-cli gate --only '^ALL\.loom-core\.lib$'` clears only matching check.
         tr.push(tr_bash(6, ToolStatus::Error, "./bin/agent-cli gate", Some(1), "check=ALL.loom-core.lib ok=False detail=failed\ncheck=ALL.loom-core.hub_safety ok=False detail=failed\n"));
         tr.push(tr_bash(7, ToolStatus::Ok, "./bin/agent-cli gate --only '^ALL\\.loom-core\\.lib$'", Some(0), "ok=True\n"));
         crate::store::write_rows(&tr_path, &tr).unwrap();
-        let rem: Vec<String> = collect_verification(&thread_dir, &outbox, &lib_art).failures.into_iter().map(|f| f.test_name).collect();
+        let rem: Vec<String> = collect_failures(&thread_dir).into_iter().map(|f| f.test_name).collect();
         assert_eq!(rem, vec!["ALL.loom-core.hub_safety"], "gate --only must clear only matching failure");
         let _ = fs::remove_dir_all(&base);
     }

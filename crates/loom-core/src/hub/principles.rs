@@ -191,9 +191,7 @@ impl Hub {
         let clean_rel = safe_rel_path(rel_path)?;
         let repo_meta = p
             .meta
-            .repos
-            .iter()
-            .find(|r| r.name == repo)
+            .repo(repo)
             .ok_or_else(|| anyhow::anyhow!("repository `{repo}` is not in this project"))?;
         let abs = crate::principles::resolve_contained_repo_file(Path::new(&repo_meta.path), &clean_rel)?;
         let bytes = std::fs::read(&abs).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", abs.display()))?;
@@ -317,6 +315,24 @@ mod tests {
         })
     }
 
+    /// A hub whose one project `demo` has the repository `loom` at `repo_dir`.
+    #[cfg(test)]
+    fn demo_hub(dir: &std::path::Path, repo_dir: &std::path::Path, sink: Box<dyn Fn(UiEvent) + Send>) -> Hub {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut opts = HubOptions::new(dir, sink);
+        opts.providers = Some(Vec::new());
+        opts.exclusive = false;
+        let mut hub = Hub::new(opts, tx);
+        let p = Project {
+            id: "p1".into(), slug: "demo".into(), name: "Demo".into(),
+            repos: vec![Repo { name: "loom".into(), path: repo_dir.to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() }],
+            ..Default::default()
+        };
+        hub.store.save_project(&p).unwrap();
+        hub.load_project("demo");
+        hub
+    }
+
     #[test]
     fn hub_principles_link_detects_staleness_refreshes_and_undoes_remove() {
         let dir = std::env::temp_dir().join(format!("loom-prin-hub-{}", std::process::id()));
@@ -331,18 +347,7 @@ mod tests {
 
         let events = Arc::new(Mutex::new(Vec::<UiEvent>::new()));
         let sink = events.clone();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut opts = HubOptions::new(&dir, Box::new(move |e| sink.lock().unwrap().push(e)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let mut hub = Hub::new(opts, tx);
-        let p = Project {
-            id: "p1".into(), slug: "demo".into(), name: "Demo".into(),
-            repos: vec![Repo { name: "loom".into(), path: repo_dir.to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() }],
-            ..Default::default()
-        };
-        hub.store.save_project(&p).unwrap();
-        hub.load_project("demo");
+        let mut hub = demo_hub(&dir, &repo_dir, Box::new(move |e| sink.lock().unwrap().push(e)));
 
         hub.handle_principles_op("demo", PrinciplesOp::LinkRepoFile { repo: "loom".into(), rel_path: "DESIGN.md".into(), title: None });
         let brief_section = hub.principles_brief_section("demo");
@@ -398,21 +403,11 @@ mod tests {
         let threat_path = repo_dir.join("THREAT_MODEL.md");
         std::fs::write(&threat_path, "# Threat Model\n- Never auto-merge.\n").unwrap();
 
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut opts = HubOptions::new(&dir, Box::new(|_| {}));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let mut hub = Hub::new(opts, tx);
-        let p = Project {
-            id: "p1".into(), slug: "demo".into(), name: "Demo".into(),
-            repos: vec![Repo { name: "loom".into(), path: repo_dir.to_string_lossy().into_owned(), base: "main".into(), use_worktree: true, setup_cmd: String::new(), teardown_cmd: String::new() }],
-            ..Default::default()
-        };
-        hub.store.save_project(&p).unwrap();
-        hub.load_project("demo");
+        let hub = demo_hub(&dir, &repo_dir, Box::new(|_| {}));
+        let repos = hub.projects["demo"].meta.repos.clone();
 
         // 1. Discovery skips symlinked DESIGN.md pointing outside repo.
-        let cands = crate::principles::discover_repo_candidates(&p.repos, &hub.store.principles("demo"));
+        let cands = crate::principles::discover_repo_candidates(&repos, &hub.store.principles("demo"));
         assert!(!cands.iter().any(|(_, rel, _)| rel == "DESIGN.md"), "escaped symlink must not be offered");
 
         // 2. Link rejects symlink escape.
@@ -424,10 +419,10 @@ mod tests {
         std::fs::remove_file(&threat_path).unwrap();
         std::os::unix::fs::symlink(&secret, &threat_path).unwrap();
         let mut reg = hub.store.principles("demo");
-        assert!(!refresh_entry_from_disk(&mut reg.entries[0], &p.repos, &hub.store.project_dir("demo"), 999));
-        let views = build_views(&reg, &p.repos, &hub.store.project_dir("demo"));
+        assert!(!refresh_entry_from_disk(&mut reg.entries[0], &repos, &hub.store.project_dir("demo"), 999));
+        let views = build_views(&reg, &repos, &hub.store.project_dir("demo"));
         assert!(views[0].missing && views[0].abs_path.is_empty());
-        let brief = format_brief_section(&reg, &p.repos, &hub.store.project_dir("demo"));
+        let brief = format_brief_section(&reg, &repos, &hub.store.project_dir("demo"));
         assert!(!brief.contains("THREAT_MODEL.md") && !brief.contains("private token"));
 
         let _ = std::fs::remove_dir_all(&dir);

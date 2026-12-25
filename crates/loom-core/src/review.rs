@@ -270,9 +270,6 @@ pub fn anchor_comment(c: &DiffComment, file: usize, lines: &[DiffLineProbe<'_>])
     let delta = c.end_line.saturating_sub(c.line);
     let candidates: Vec<&DiffLineProbe<'_>> =
         lines.iter().filter(|p| p.side == c.side && p.text.trim() == needle).collect();
-    if candidates.is_empty() {
-        return CommentAnchor::Adrift;
-    }
 
     let max_dist = if needle.len() < 4 && candidates.len() > 1 { 15 } else { 40 };
     let best = candidates

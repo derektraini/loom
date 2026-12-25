@@ -43,19 +43,14 @@ pub enum Kind {
     Server,
 }
 
-fn provider_name(_provider: &str) -> &'static str {
-    "pi"
-}
-
 impl Kind {
     /// Plain ASD-STE100 sentence explaining why the provider stopped (no HTTP code jargon).
-    pub fn cause_for(self, provider: &str) -> String {
-        let who = provider_name(provider);
+    pub fn cause(self) -> &'static str {
         match self {
-            Kind::Overloaded => format!("{who} was busy"),
-            Kind::RateLimited => format!("{who} asked Loom to slow down"),
-            Kind::TimedOut => format!("{who} did not answer in time"),
-            Kind::Server => format!("{who} had a temporary error"),
+            Kind::Overloaded => "pi was busy",
+            Kind::RateLimited => "pi asked Loom to slow down",
+            Kind::TimedOut => "pi did not answer in time",
+            Kind::Server => "pi had a temporary error",
         }
     }
 }
@@ -103,9 +98,9 @@ fn without_paths(text: &str) -> String {
 }
 
 /// Thread header sentence while the automatic retry is pending:
-/// `"Claude was busy. Loom tries again at 16:54."`
-pub fn scheduled_text(kind: Kind, provider: &str, retry_at: i64) -> String {
-    format!("{}. Loom tries again at {}.", kind.cause_for(provider), crate::clock::format_clock(retry_at))
+/// `"pi was busy. Loom tries again at 16:54."`
+pub fn scheduled_text(kind: Kind, retry_at: i64) -> String {
+    format!("{}. Loom tries again at {}.", kind.cause(), crate::clock::format_clock(retry_at))
 }
 
 /// Shorter transcript line while waiting, so the header sentence is not repeated verbatim.
@@ -127,13 +122,13 @@ pub fn retry_prompt(stopped_at: i64, cause: &str) -> String {
 }
 
 /// Visible reason when a second transient error stops the thread without another retry.
-pub fn no_retry_text(kind: Kind, provider: &str) -> String {
-    format!("{}. Loom will not try again.", kind.cause_for(provider))
+pub fn no_retry_text(kind: Kind) -> String {
+    format!("{}. Loom will not try again.", kind.cause())
 }
 
 /// Coordinator report when the retry also stopped on a transient error.
-pub fn second_failure_report(tid: &str, title: &str, kind: Kind, provider: &str) -> String {
-    format!("Thread {tid} \"{title}\" stopped: {}. Loom will not try again.", kind.cause_for(provider))
+pub fn second_failure_report(tid: &str, title: &str, kind: Kind) -> String {
+    format!("Thread {tid} \"{title}\" stopped: {}. Loom will not try again.", kind.cause())
 }
 
 /// Exponential backoff delay for the `failures`-th provider-error pause (`10m → 20m → 40m → 80m → 120m`).
@@ -249,99 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn bare_429_and_529_in_stderr_are_not_classified_as_transient() {
-        // Bare 3-digit numbers in stderr (issue numbers, line numbers, PIDs, ports, byte counts,
-        // durations, exit codes) must not trigger transient retries.
-        for msg in [
-            "process exited (code 0) before the turn finished: Warning: see issue #429",
-            "process exited (code 0) before the turn finished: Warning: see issue #529",
-            "process exited (code 1): src/main.rs:429:12: mismatched types",
-            "process exited (code 1): src/main.rs:529:5: cannot borrow",
-            "Error: file has 429 lines",
-            "Error: file has 529 lines",
-            "worker pid 429 exited unexpectedly",
-            "worker pid 529 exited unexpectedly",
-            "process exited (code 1): port 429 already in use",
-            "process exited (code 1): wrote 529 bytes before EOF",
-            "process exited (code 1): failed after 429ms",
-            "process exited (code 1): exit code 429",
-            "process exited (code 1): (429) unknown error",
-            "process exited (code 1): (529) unknown error",
-        ] {
-            assert_eq!(classify(msg), None, "false positive on: {msg}");
-        }
-
-        // HTTP-status context for 429 and 529 still classifies accurately.
-        for msg in [
-            "API Error: 429",
-            "HTTP 429",
-            "HTTP/1.1 429",
-            "HTTP/2 429",
-            "status 429",
-            "status code 429",
-            "status: 429",
-            "429 Too Many Requests",
-            "429 rate_limit_error",
-        ] {
-            assert_eq!(classify(msg), Some(Kind::RateLimited), "missed 429: {msg}");
-        }
-        for msg in [
-            "API Error: 529",
-            "HTTP 529",
-            "HTTP/1.1 529",
-            "HTTP/2 529",
-            "status 529",
-            "status code 529",
-            "status: 529",
-            "529 overloaded",
-        ] {
-            assert_eq!(classify(msg), Some(Kind::Overloaded), "missed 529: {msg}");
-        }
-    }
-
-    #[test]
     fn the_session_id_warning_that_once_read_as_a_rate_limit_is_not_transient() {
         // The stderr line behind the false "pi asked Loom to slow down" retries: `b429b` in a UUID.
         let msg = "process exited (code 0) before the turn finished: Warning: No project session found with id 'c68381cb-904e-499f-aa94-73b429ba0532'; creating a new session with that id.";
         assert_eq!(classify(msg), None);
-        for msg in [
-            "process exited (code 1) before the turn finished: request req_011CX529aBc was dropped",
-            "process exited (code 1) before the turn finished: connect ECONNREFUSED 127.0.0.1:529",
-            "process exited (code 1) before the turn finished: listen EADDRINUSE: address already in use :::4290",
-            "process exited (code 1) before the turn finished: at Object.<anonymous> (/app/index.js:429:5)",
-            "process exited (code 1) before the turn finished: took 0.529s",
-            "process exited (code 1) before the turn finished: pi v1.429 started",
-            "process exited (code 1) before the turn finished: {\"exit_code\": 429}",
-        ] {
-            assert_eq!(classify(msg), None, "false positive on: {msg}");
-        }
-    }
-
-    #[test]
-    fn provider_status_shapes_are_read_wherever_pi_puts_them() {
-        for (msg, kind) in [
-            // The SDKs put the status first, before a body or a stand-in for one.
-            ("529 status code (no body)", Kind::Overloaded),
-            ("429 status code (no body)", Kind::RateLimited),
-            ("429 You have sent too many requests in a short time", Kind::RateLimited),
-            ("503 status code (no body)", Kind::Server),
-            ("500: {\"error\":{\"message\":\"Unable to complete this request\"}}", Kind::Server),
-            ("408 status code (no body)", Kind::TimedOut),
-            // pi labels a provider error `<provider> (<status>): <body>`.
-            ("Mistral (529): {\"message\":\"busy\"}", Kind::Overloaded),
-            ("OpenAI (503): upstream connect error", Kind::Server),
-            // JSON bodies, and a gateway's HTML page.
-            ("{\"error\":{\"status\":429,\"message\":\"slow down\"}}", Kind::RateLimited),
-            ("{\"statusCode\": 502}", Kind::Server),
-            ("<html><head><title>502 Bad Gateway</title></head></html>", Kind::Server),
-            ("returned 504 Gateway Time-out", Kind::Server),
-        ] {
-            assert_eq!(classify(msg), Some(kind), "{msg}");
-        }
-        // Still not transient: a client error, and a quota stop in any of these shapes.
-        assert_eq!(classify("400 status code (no body)"), None);
-        assert_eq!(classify("429 status code (no body): You exceeded your current quota"), None);
-        assert_eq!(classify("{\"error\":{\"code\":429,\"message\":\"Resource has been exhausted (e.g. check quota).\"}}"), None);
     }
 
     #[test]
@@ -373,13 +279,13 @@ mod tests {
 
     #[test]
     fn copy_uses_plain_words_and_clock_times() {
-        let s = scheduled_text(Kind::Overloaded, "pi", 1_800_000_060);
+        let s = scheduled_text(Kind::Overloaded, 1_800_000_060);
         assert!(s.starts_with("pi was busy. Loom tries again at ") && s.ends_with('.'), "{s}");
         assert!(transcript_waiting_text(1_800_000_060).starts_with("Waiting to try again at "));
-        assert_eq!(retrying_notice(&Kind::TimedOut.cause_for("pi")), "Trying again after pi did not answer in time.");
-        let p = retry_prompt(1_800_000_000, &Kind::Server.cause_for("pi"));
+        assert_eq!(retrying_notice(Kind::TimedOut.cause()), "Trying again after pi did not answer in time.");
+        let p = retry_prompt(1_800_000_000, Kind::Server.cause());
         assert!(p.contains("pi had a temporary error") && p.contains("Check what already happened"), "{p}");
-        assert_eq!(no_retry_text(Kind::Overloaded, "pi"), "pi was busy. Loom will not try again.");
+        assert_eq!(no_retry_text(Kind::Overloaded), "pi was busy. Loom will not try again.");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Phase 2 interactive feature-discovery onboarding: disposable Tour sandbox
+//! Interactive feature-discovery onboarding: disposable Tour sandbox
 //! (`is_tour: true`, 0 tokens, zero real git/pi side effects) and the 8 core feature steps.
 
 use crate::activity::ThreadActivity;
@@ -78,10 +78,6 @@ pub struct TourSim {
     pub next_comment_id: u64,
     pub extra_conv: Vec<ConvEntry>,
     pub memory_files: BTreeMap<String, String>,
-}
-
-impl Default for TourSim {
-    fn default() -> Self { Self::new(crate::now()) }
 }
 
 impl TourSim {

@@ -67,44 +67,22 @@ impl Hub {
     pub(crate) fn handle_plan_op(&mut self, slug: &str, op_id: u64, op: crate::plan::PlanOp) {
         use crate::plan::PlanOp;
         let op_tag = (op_id > 0).then_some(op_id);
-        match op {
-            PlanOp::EditGoal(goal) => self.edit_plan_goal(slug, &goal, op_tag),
-            PlanOp::RefreshGoal => self.refresh_plan_goal(slug),
-            PlanOp::ToggleStep(step_id) => self.toggle_plan_step(slug, &step_id, op_tag),
-            PlanOp::AddStep(text) => self.add_plan_step(slug, &text, op_tag),
-            PlanOp::AddLooseThread { title, provenance } => self.add_loose_thread(slug, &title, provenance.as_deref(), op_tag),
-            PlanOp::StartStep(step_id) => self.start_plan_step(slug, &step_id),
-            PlanOp::PromoteLooseThread(step_id) => self.promote_loose_thread(slug, &step_id, op_tag),
-            PlanOp::ResolveLooseThread { step_id, reason } => self.resolve_loose_thread(slug, &step_id, reason.as_deref(), op_tag),
-            PlanOp::ScanLooseThreads => self.scan_loose_threads(slug),
-            PlanOp::Restore { markdown, expected_revision } => self.restore_plan(slug, &markdown, expected_revision),
-        }
-    }
-
-    pub(crate) fn edit_plan_goal(&mut self, slug: &str, goal: &str, op_id: Option<u64>) {
-        let (old, _) = self.store.plan(slug);
-        if let Some(updated) = crate::plan::set_goal(&old, goal) {
-            self.save_user_plan(slug, &updated, op_id);
-        } else {
-            self.emit_plan(slug);
-        }
-    }
-
-    pub(crate) fn toggle_plan_step(&mut self, slug: &str, step_id: &str, op_id: Option<u64>) {
-        let (old, _) = self.store.plan(slug);
-        if let Some(updated) = crate::plan::toggle_step(&old, step_id) {
-            self.save_user_plan(slug, &updated, op_id);
-        } else {
-            self.emit_plan(slug);
-        }
-    }
-
-    pub(crate) fn add_plan_step(&mut self, slug: &str, text: &str, op_id: Option<u64>) {
-        let (old, _) = self.store.plan(slug);
-        if let Some(updated) = crate::plan::add_step(&old, text) {
-            self.save_user_plan(slug, &updated, op_id);
-        } else {
-            self.emit_plan(slug);
+        let old = self.store.plan(slug).0;
+        let updated = match op {
+            PlanOp::EditGoal(goal) => crate::plan::set_goal(&old, &goal),
+            PlanOp::ToggleStep(step_id) => crate::plan::toggle_step(&old, &step_id),
+            PlanOp::AddStep(text) => crate::plan::add_step(&old, &text),
+            PlanOp::PromoteLooseThread(step_id) => crate::plan::promote_loose_thread(&old, &step_id),
+            PlanOp::ResolveLooseThread { step_id, reason } => crate::plan::resolve_loose_thread(&old, &step_id, reason.as_deref()),
+            PlanOp::RefreshGoal => return self.refresh_plan_goal(slug),
+            PlanOp::AddLooseThread { title, provenance } => return self.add_loose_thread(slug, &title, provenance.as_deref(), op_tag),
+            PlanOp::StartStep(step_id) => return self.start_plan_step(slug, &step_id),
+            PlanOp::ScanLooseThreads => return self.scan_loose_threads(slug),
+            PlanOp::Restore { markdown, expected_revision } => return self.restore_plan(slug, &markdown, expected_revision),
+        };
+        match updated {
+            Some(updated) => { self.save_user_plan(slug, &updated, op_tag); }
+            None => self.emit_plan(slug),
         }
     }
 
@@ -190,24 +168,6 @@ impl Hub {
         }
     }
 
-    pub(crate) fn promote_loose_thread(&mut self, slug: &str, step_id: &str, op_id: Option<u64>) {
-        let (old, _) = self.store.plan(slug);
-        if let Some(updated) = crate::plan::promote_loose_thread(&old, step_id) {
-            self.save_user_plan(slug, &updated, op_id);
-        } else {
-            self.emit_plan(slug);
-        }
-    }
-
-    pub(crate) fn resolve_loose_thread(&mut self, slug: &str, step_id: &str, reason: Option<&str>, op_id: Option<u64>) {
-        let (old, _) = self.store.plan(slug);
-        if let Some(updated) = crate::plan::resolve_loose_thread(&old, step_id, reason) {
-            self.save_user_plan(slug, &updated, op_id);
-        } else {
-            self.emit_plan(slug);
-        }
-    }
-
     pub(crate) fn restore_plan(&mut self, slug: &str, markdown: &str, expected_revision: u64) {
         let (_, meta) = self.store.plan(slug);
         if meta.revision != expected_revision {
@@ -277,19 +237,7 @@ impl Hub {
     pub(crate) fn on_plan_goal_refreshed(&mut self, slug: &str, result: Result<TurnEnd, String>) {
         let proposed = match result {
             Ok(end) if matches!(end.reason, EndReason::Completed) => {
-                let parsed = end
-                    .structured
-                    .as_ref()
-                    .and_then(|v| v.get("goal").and_then(serde_json::Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        let t = end.final_text.trim();
-                        serde_json::from_str::<serde_json::Value>(t)
-                            .ok()
-                            .and_then(|v| v.get("goal").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
-                    });
+                let parsed = proposed_goal(&end);
                 if parsed.is_none() {
                     self.toast("Goal refresh returned an unexpected response.");
                 }
@@ -415,6 +363,10 @@ impl Hub {
         }
     }
 
+    fn emit_ideas_err(&self, slug: &str, mode: crate::ideas::SynthMode, signals: Vec<crate::ideas::ProjectSignal>, error: String) {
+        self.emit(UiEvent::ProactiveIdeas { slug: slug.to_owned(), mode, pending: false, signals, ideas: None, starters: Vec::new(), error: Some(error) });
+    }
+
     /// Two-phase Loom Constellation synthesis:
     /// - Phase 1 (<10 ms local): extract ranked [`crate::ideas::ProjectSignal`]s from Memory hubs,
     ///   pitfalls, decisions & rejected alternatives, `friction.jsonl`, `pipeline.jsonl`, and last
@@ -422,10 +374,6 @@ impl Hub {
     ///   0-thread projects with no local context return ColdStart starter sparks at 0 tokens.
     /// - Phase 2 (background): run one tool-free `Effort::Medium` Oneshot across the 4 Creative
     ///   Lenses and emit validated lineage strands.
-    fn emit_ideas_err(&self, slug: &str, mode: crate::ideas::SynthMode, signals: Vec<crate::ideas::ProjectSignal>, error: String) {
-        self.emit(UiEvent::ProactiveIdeas { slug: slug.to_owned(), mode, pending: false, signals, ideas: None, starters: Vec::new(), error: Some(error) });
-    }
-
     pub(crate) fn proactive_ideas(&mut self, slug: &str, mode: crate::ideas::SynthMode) {
         let Some(p) = self.projects.get(slug) else { return };
         if p.meta.status != ProjectStatus::Active {
@@ -558,11 +506,7 @@ impl Hub {
         if let Some(lin) = self.projects.get_mut(slug).and_then(|p| p.shown_idea_lineage.remove(&key)) {
             return Some(lin);
         }
-        self.store.ideas_outcomes(slug).into_iter().rev().find_map(|e| {
-            (e.event == crate::ideas::IdeaOutcomeKind::Shown
-                && e.title.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(&key)))
-            .then_some(crate::ideas::IdeaLineage { lens: e.lens, signal_kinds: e.signal_kinds, landed_recorded: false })
-        })
+        self.lookup_idea_lineage(slug, title)
     }
 
     pub(crate) fn record_idea_launched(&self, slug: &str, tid: &str, title: &str, lineage: &crate::ideas::IdeaLineage) {
@@ -758,4 +702,24 @@ fn format_threads_for_scan<'a>(threads: impl Iterator<Item = &'a ThreadMeta>) ->
     active.sort_by_key(|t| std::cmp::Reverse(t.updated));
     done.sort_by_key(|t| std::cmp::Reverse(t.updated));
     active.into_iter().chain(done).take(PLAN_SCAN_MAX_THREADS).map(format_thread_line).collect()
+}
+
+/// The goal in a finished reply: from its structured value, else from JSON in its text.
+fn proposed_goal(end: &TurnEnd) -> Option<String> {
+    let goal = |v: &serde_json::Value| v.get("goal")?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    end.structured.as_ref().and_then(goal).or_else(|| goal(&crate::coordinator::envelope::json_from_text(&end.final_text)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_goal_in_the_text_is_used_when_the_structured_reply_has_none() {
+        let end = |structured: serde_json::Value, text: &str| TurnEnd { reason: EndReason::Completed, final_text: text.into(), structured: Some(structured), usage: Default::default(), exit_code: Some(0) };
+        assert_eq!(proposed_goal(&end(serde_json::json!({}), r#"{"goal": "From text"}"#)).as_deref(), Some("From text"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({"goal": " "}), r#"{"goal": "From text"}"#)).as_deref(), Some("From text"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({"goal": "Structured"}), r#"{"goal": "From text"}"#)).as_deref(), Some("Structured"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({}), "no goal")), None);
+    }
 }

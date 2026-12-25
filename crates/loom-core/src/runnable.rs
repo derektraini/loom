@@ -366,7 +366,7 @@ fn is_command(w: &str, on_path: &dyn Fn(&str) -> bool) -> bool {
         return !rest.is_empty() && !rest.ends_with('/');
     }
     if w.starts_with('/') {
-        return is_exec(Path::new(w));
+        return loom_engine::resolve::is_executable(Path::new(w));
     }
     let name_like = w.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
     name_like && on_path(w)
@@ -390,11 +390,6 @@ fn balanced(line: &str) -> bool {
     !single && !double && !tick
 }
 
-fn is_exec(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 fn path_dirs(path: &str) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = path.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
     for d in loom_engine::resolve::common_prefixes() {
@@ -414,7 +409,7 @@ fn on_login_path(name: &str) -> bool {
     let Some(login_path) = loom_engine::resolve::try_login_shell_path() else {
         loom_engine::resolve::warm_login_shell_path();
         let fallback = std::env::var("PATH").unwrap_or_default();
-        return path_dirs(&fallback).iter().any(|d| is_exec(&d.join(name)));
+        return path_dirs(&fallback).iter().any(|d| loom_engine::resolve::is_executable(&d.join(name)));
     };
     let hits = HITS.get_or_init(Default::default);
     if let Some(&hit) = hits.lock().ok().as_ref().and_then(|h| h.get(name)) {
@@ -424,7 +419,7 @@ fn on_login_path(name: &str) -> bool {
         let path = login_path.map(str::to_owned).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
         path_dirs(&path)
     });
-    let hit = dirs.iter().any(|d| is_exec(&d.join(name)));
+    let hit = dirs.iter().any(|d| loom_engine::resolve::is_executable(&d.join(name)));
     if let Ok(mut h) = hits.lock() {
         h.insert(name.to_owned(), hit);
     }

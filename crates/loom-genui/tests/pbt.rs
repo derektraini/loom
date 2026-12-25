@@ -123,7 +123,7 @@ struct CapCase {
     via_refs: bool,
     #[arbitrary(with = g::usize_range(1..=25))]
     cols: usize,
-    #[arbitrary(with = g::usize_range(1..=30))]
+    #[arbitrary(with = g::usize_range(0..=30))]
     rows: usize,
 }
 
@@ -151,7 +151,8 @@ fn nesting_depth_and_table_cell_caps_are_exact(case: CapCase) {
     }
     let res = parse(&src, false);
     if case.depth <= MAX_DEPTH {
-        prop_assert!(res.is_ok(), "depth {} should parse: {:?}", case.depth, res.err());
+        let doc = res.unwrap_or_else(|e| panic!("depth {} should parse: {e}", case.depth));
+        prop_assert_eq!(doc.max_depth(), case.depth);
     } else {
         prop_assert!(res.is_err(), "depth {} > MAX_DEPTH must fail", case.depth);
     }
@@ -161,10 +162,36 @@ fn nesting_depth_and_table_cell_caps_are_exact(case: CapCase) {
     let rows = (0..case.rows).map(|_| one_row.as_str()).collect::<Vec<_>>().join(", ");
     let table_src = format!("root = Table([{cols}], [{rows}])");
     let tres = parse(&table_src, false);
-    if case.cols * case.rows <= MAX_TABLE_CELLS {
-        prop_assert!(tres.is_ok(), "cells {} should parse: {:?}", case.cols * case.rows, tres.err());
+    let cells = case.cols * case.rows.max(1);
+    if cells <= MAX_TABLE_CELLS {
+        let doc = tres.unwrap_or_else(|e| panic!("cells {cells} should parse: {e}"));
+        prop_assert_eq!(doc.table_cells(), cells);
     } else {
-        prop_assert!(tres.is_err(), "cells {} > MAX_TABLE_CELLS must fail", case.cols * case.rows);
+        prop_assert!(tres.is_err(), "cells {cells} > MAX_TABLE_CELLS must fail");
+    }
+}
+
+#[derive(Clone, Debug, Arbitrary)]
+struct DagCase {
+    #[arbitrary(with = g::usize_range(1..=14))]
+    levels: usize,
+    #[arbitrary(with = g::usize_range(2..=4))]
+    fanout: usize,
+}
+
+#[tear_pbt::test(runs = 200)]
+fn exponential_reference_dag_hits_max_work(case: DagCase) {
+    let mut src = String::new();
+    for i in 0..case.levels {
+        let kids = vec![format!("d{}", i + 1); case.fanout].join(", ");
+        src.push_str(&format!("d{i} = Stack([{kids}])\n"));
+    }
+    src.push_str(&format!("d{} = Text(\"x\")\nroot = d0\n", case.levels));
+    let res = parse(&src, false);
+    if case.fanout.saturating_pow(case.levels as u32) > MAX_WORK {
+        prop_assert!(res.is_err(), "exponential DAG ({}^{} leaves) must hit MAX_WORK", case.fanout, case.levels);
+    } else if let Ok(doc) = res {
+        prop_assert!(doc.nodes().len() <= MAX_WORK);
     }
 }
 

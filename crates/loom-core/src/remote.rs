@@ -70,12 +70,6 @@ pub enum RemoteOpStatus {
     Replaced,
 }
 
-impl RemoteOpStatus {
-    pub fn is_open(self) -> bool {
-        matches!(self, Self::Open)
-    }
-}
-
 /// Relationship between local `refs/heads/<branch>` and `refs/remotes/origin/<branch>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -101,10 +95,6 @@ pub struct CommitLine {
     pub subject: String,
 }
 
-fn is_zero(n: &usize) -> bool {
-    *n == 0
-}
-
 /// Snapshot of a thread's PR captured at preview time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrPreview {
@@ -121,9 +111,9 @@ pub struct PrPreview {
     pub failing_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_checks: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub passed_checks: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::model::is_default")]
     pub unresolved_threads: usize,
 }
 
@@ -249,11 +239,6 @@ impl RemoteOpRecord {
             return false;
         }
         true
-    }
-
-    /// True when this is a Coordinator-suggested Land whose gates are all green (D5 amber rule).
-    pub fn is_due_suggested_land(&self) -> bool {
-        self.suggested && self.op == RemoteOpKind::Land && self.can_approve()
     }
 }
 
@@ -688,23 +673,9 @@ fn commit_lines(dir: &Path, range: &str, max: usize) -> Vec<CommitLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::tests::test_git;
     use crate::store::temp_home;
     use std::fs;
-    use std::process::Command;
-
-    fn test_git(dir: &Path, args: &[&str]) -> git::Out {
-        let mut cmd = Command::new(loom_engine::resolve::git_program());
-        cmd.arg("-C")
-            .arg(dir)
-            .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
-        let out = loom_engine::proc::output_locked(&mut cmd).unwrap();
-        git::Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
-    }
 
     #[test]
     fn push_args_always_uses_explicit_lease_and_refuses_protected_branches() {
@@ -756,12 +727,10 @@ mod tests {
             result: None,
         };
         assert!(rec.can_approve());
-        assert!(rec.is_due_suggested_land());
 
         // Unsettled safeguard blocks approval hard.
         rec.unsettled_safeguards = vec!["Run gate".into()];
         assert!(!rec.can_approve());
-        assert!(!rec.is_due_suggested_land());
         rec.unsettled_safeguards.clear();
 
         // Draft PR and missing PR both block Land approval.

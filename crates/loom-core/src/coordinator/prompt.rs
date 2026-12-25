@@ -125,16 +125,7 @@ pub fn github_scope_label(scope: &str) -> String {
 }
 
 /// Format one or more read targets into a concise live status line for the Coordinator UI.
-pub fn format_read_status(labels: &[String], all_memory: bool) -> String {
-    if labels.is_empty() {
-        return if all_memory { "Searching memory…".into() } else { "Checking status…".into() };
-    }
-    if all_memory {
-        if labels.len() == 1 {
-            return format!("Searching {}…", labels[0]);
-        }
-        return format!("Searching {}…", labels.join(", "));
-    }
+pub fn format_read_status(labels: &[String]) -> String {
     format!("Checking {}…", labels.join(", "))
 }
 
@@ -192,7 +183,7 @@ impl Event {
             Event::GithubDigest { scope, .. } => Some(format!("Checking {}…", github_scope_label(scope))),
             Event::ReadBatch { items, .. } => {
                 let labels: Vec<String> = items.iter().map(ReadDigestItem::status_label).collect();
-                Some(format_read_status(&labels, false))
+                Some(format_read_status(&labels))
             }
             Event::UserMessage { .. }
             | Event::ThreadReports { .. }
@@ -522,11 +513,11 @@ pub const MEMORY_INDEX_CHARS: usize = 6_000;
 pub const THREADS_MAX_SHOWN: usize = 30;
 pub const THREADS_CHARS: usize = 6_000;
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn attr(s: &str) -> String {
+pub(crate) fn attr(s: &str) -> String {
     esc(s).replace('"', "&quot;")
 }
 
@@ -768,10 +759,6 @@ pub fn worker_brief_breakdown(brief: &str) -> PromptBreakdown {
     PromptBreakdown::from_buckets(buckets)
 }
 
-pub fn assemble(p: &Packet) -> String {
-    assemble_with_breakdown(p).0
-}
-
 fn append_instructions_section(out: &mut String, p: &Packet) {
     let proj = p.project;
     out.push_str(&format!("<project name=\"{}\" goal=\"{}\"/>\n", attr(&proj.name), attr(&proj.goal)));
@@ -788,7 +775,7 @@ fn append_instructions_section(out: &mut String, p: &Packet) {
     out.push_str(&format!(
         "<settings max_parallel={} require_go_ahead={} freeze_new_threads={} default_provider={} default_model=\"{}\" default_effort=\"{}\" supported_efforts=\"{}\" memory={} autopilot={} advisor_review={} safeguard_nudge={} pull_requests={} pr_landing_mode={}/>\n",
         set.parallel_cap(), set.require_go_ahead, proj.freeze_new_threads, set.threads.provider, attr(&set.threads.model), attr(&set.threads.effort), attr(&supported_efforts),
-        on_off(set.memory_enabled), on_off(set.autopilot), set.advisor_review.id(), on_off(set.safeguard_nudge), on_off(set.pull_requests), set.pr_landing_mode.as_str(),
+        on_off(set.memory_enabled), on_off(set.autopilot), crate::model::word(&set.advisor_review), on_off(set.safeguard_nudge), on_off(set.pull_requests), crate::model::word(&set.pr_landing_mode),
     ));
     let cal = p.routing_calibration.trim();
     if !cal.is_empty() {
@@ -1007,15 +994,6 @@ pub fn assemble_turn(p: &Packet) -> AssembledTurn {
     AssembledTurn { system, prompt: user_out, breakdown: PromptBreakdown::from_buckets(buckets) }
 }
 
-pub fn assemble_with_breakdown(p: &Packet) -> (String, PromptBreakdown) {
-    let turn = assemble_turn(p);
-    let sys_ctx = turn.system.strip_prefix(SYSTEM).and_then(|s| s.strip_prefix('\n')).unwrap_or(&turn.system);
-    let mut combined = String::with_capacity(sys_ctx.len() + turn.prompt.len());
-    combined.push_str(sys_ctx);
-    combined.push_str(&turn.prompt);
-    (combined, turn.breakdown)
-}
-
 /// Classify a non-core `MEMORY.md` bullet line into its coordinator quota bucket:
 /// 0 = `preferences.md`, 1 = `requirements.md`, 3 = `pitfalls.md`, 4 = `decisions.md`, 5 = other.
 /// Bucket 2 is reserved for pinned `<!-- loom:core -->` entries regardless of source file.
@@ -1128,6 +1106,30 @@ fn thread_prompt_rank(state: StateKind) -> u8 {
 mod tests {
     use super::*;
 
+    /// A packet with nothing in it but the project and the event.
+    fn base<'a>(project: &'a Project, settings: &'a Settings, event: &'a Event) -> Packet<'a> {
+        Packet {
+            project, settings, event, other_projects: &[], supported_efforts: &[], routing_calibration: "", routing_rules: "",
+            instructions: "", memory_index: "", preferences: "", library: &[], threads: &[],
+            safeguards: const { &std::collections::BTreeMap::new() }, advisors: const { &std::collections::BTreeMap::new() },
+            plan: "", plan_updated: 0, conversation: &[], now: 0,
+        }
+    }
+
+    /// The per-turn context as one text: the system part after the constant prompt, then the user part.
+    fn joined(turn: &AssembledTurn) -> String {
+        let sys_ctx = turn.system.strip_prefix(SYSTEM).and_then(|s| s.strip_prefix('\n')).unwrap_or(&turn.system);
+        format!("{sys_ctx}{}", turn.prompt)
+    }
+
+    fn assemble(p: &Packet) -> String {
+        joined(&assemble_turn(p))
+    }
+
+    fn assemble_memory_packet(proj: &Project, ev: &Event, memory_index: &str) -> String {
+        assemble(&Packet { memory_index, now: 100, ..base(proj, &proj.effective(&Default::default()), ev) })
+    }
+
     pub(crate) fn project() -> Project {
         serde_json::from_value(serde_json::json!({
             "id":"p1","slug":"demo","name":"Demo <app>","goal":"Ship \"it\"","created":0,
@@ -1175,7 +1177,11 @@ mod tests {
         let ev = Event::UserMessage { id: "m-1".into(), text: "What is 2+2? <b>".into(), attachments: vec![] };
         let conv = vec![ConvEntry { n: 1, ts: 0, body: ConvBody::User { text: "hello".into(), attachments: vec![] } }];
         let threads = vec![thread("t-0001", ThreadState::Working, "", 940)];
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "Be terse.", memory_index: "- [Friday](decisions.md#friday) — release moved", preferences: "", library: &[], threads: &threads, safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &conv, now: 1000, event: &ev });
+        let s = assemble(&Packet {
+            instructions: "Be terse.", memory_index: "- [Friday](decisions.md#friday) — release moved", threads: &threads,
+            conversation: &conv, now: 1000,
+            ..base(&proj, &proj.effective(&Default::default()), &ev)
+        });
         let order = ["<openui>", "</openui>", "<project ", "<instructions>", "<settings ", "<repos>", "<preferences>", "<library>", "<plan empty=\"true\"/>", "<memory_index>", "<recent_conversation>", "<threads next=\"t-0001\">", "<event type=\"user_message\">"];
         let mut at = 0;
         for tag in order {
@@ -1195,7 +1201,7 @@ mod tests {
         let proj = project();
         let ev = Event::ThreadReports { body: "r".into() };
         let receipt = ConvEntry { n: 1, ts: 0, body: ConvBody::DecisionReceipt { text: "All 31".into(), thread: "t-0003".into(), asked: "Which locales?".into() } };
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: std::slice::from_ref(&receipt), now: 1000, event: &ev });
+        let s = assemble(&Packet { conversation: std::slice::from_ref(&receipt), now: 1000, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(s.contains("[user answered t-0003's question: All 31]"), "{s}");
     }
 
@@ -1207,7 +1213,7 @@ mod tests {
         // The user's message, then a burst of outcome lines far past the window.
         let mut conv = vec![entry(1, ConvBody::User { text: "Ship the checkout fix".into(), attachments: vec![] })];
         conv.extend((2..2 + RECENT_ENTRIES as u64 * 2).map(|n| entry(n, ConvBody::Outcome(crate::model::Outcome { text: "+2 commits · 14m".into(), thread: "t-0001".into(), title: String::new(), status: crate::model::OutcomeStatus::Ready, told: vec![] }))));
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &conv, now: 1000, event: &ev });
+        let s = assemble(&Packet { conversation: &conv, now: 1000, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let recent = &s[s.find("<recent_conversation>").unwrap()..s.find("</recent_conversation>").unwrap()];
         assert!(recent.contains("user: Ship the checkout fix"), "{recent}");
         assert!(!recent.contains("14m"), "outcome lines are never sent: {recent}");
@@ -1223,7 +1229,7 @@ mod tests {
     #[test]
     fn a_slash_skill_message_carries_a_skill_tag() {
         let proj = project();
-        let packet = |ev: Event| assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &[], now: 0, event: &ev });
+        let packet = |ev: Event| assemble(&base(&proj, &proj.effective(&Default::default()), &ev));
         let msg = |text: &str| packet(Event::UserMessage { id: "m-1".into(), text: text.into(), attachments: vec![] });
         let s = msg("/zz-no-such-skill review <auth>");
         assert!(s.contains("<event type=\"user_message\">\n<skill name=\"zz-no-such-skill\" args=\"review &lt;auth&gt;\" found=\"false\"/>\n/zz-no-such-skill review &lt;auth&gt;\n</event>"), "{s}");
@@ -1293,7 +1299,7 @@ mod tests {
         let mut threads: Vec<ThreadMeta> = (0..3).map(|i| thread(&format!("t-000{i}"), ThreadState::from(StateKind::Idle), &long, 0)).collect();
         threads.extend((0..15).map(|i| thread(&format!("t-01{i:02}"), ThreadState::from(StateKind::Resolved), "", i)));
         let conv: Vec<ConvEntry> = (0..200).map(|n| ConvEntry { n, ts: 0, body: ConvBody::User { text: "w".repeat(900), attachments: vec![] } }).collect();
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &threads, safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &conv, now: 0, event: &ev });
+        let s = assemble(&Packet { threads: &threads, conversation: &conv, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let threads_block = &s[s.find("<threads").unwrap()..s.find("</threads>").unwrap()];
         assert_eq!(threads_block.lines().count() - 1, 3 + RESOLVED_SHOWN);
         assert!(threads_block.lines().all(|l| l.chars().count() < THREAD_REPORT_CHARS + 200));
@@ -1307,7 +1313,7 @@ mod tests {
     fn the_plan_is_in_the_packet_and_the_rules_are_in_the_system_prompt() {
         let proj = project();
         let ev = Event::ThreadReports { body: "r".into() };
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "## To do\n\n- [ ] Ship <it> — @t-0001", plan_updated: 400, conversation: &[], now: 1000, event: &ev });
+        let s = assemble(&Packet { plan: "## To do\n\n- [ ] Ship <it> — @t-0001", plan_updated: 400, now: 1000, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(s.contains("<plan>\n## To do\n\n- [ ] Ship &lt;it&gt; — @t-0001\n</plan>"), "{s}");
         assert!(s.contains("<plan_updated ago=\"10m\"/>"), "{s}");
         assert!(s.find("<plan>").unwrap() < s.find("<threads").unwrap());
@@ -1323,7 +1329,11 @@ mod tests {
         let proj = project();
         let threads = vec![thread("t-0001", ThreadState::Working, "", 940)];
         let ev = Event::ThreadReports { body: "r".into() };
-        let at = |now: i64| assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "Be terse.", memory_index: "- [Friday](decisions.md#friday)", preferences: "", library: &[], threads: &threads, safeguards: &Default::default(), advisors: &Default::default(), plan: "## To do\n\n- [ ] Ship", plan_updated: 400, conversation: &[], now, event: &ev });
+        let at = |now: i64| assemble(&Packet {
+            instructions: "Be terse.", memory_index: "- [Friday](decisions.md#friday)", threads: &threads,
+            plan: "## To do\n\n- [ ] Ship", plan_updated: 400, now,
+            ..base(&proj, &proj.effective(&Default::default()), &ev)
+        });
         let (a, b) = (at(1000), at(1000 + 600));
         assert_ne!(a, b, "plan_updated still tracks age");
         let end = a.find("</threads>").unwrap() + "</threads>".len();
@@ -1337,41 +1347,17 @@ mod tests {
         let proj = project();
         let mut t1 = thread("t-0001", ThreadState::from(StateKind::ReadyForReview), "Done", 900);
         t1.pr = Some(crate::pr::PullRequest {
-            comments: Vec::new(),
-            number: 42,
-            url: "https://example.com/pr/42".into(),
-            state: crate::pr::PrState::Open,
             review: Some("Approved".into()),
-            head: None,
-            checked: 0,
             mergeable: Some(crate::pr::Mergeable::Mergeable),
-            base_ref: Some("main".into()),
-            head_ref: None,
-            failing_checks: Vec::new(),
-            pending_checks: Vec::new(),
-            passed_checks: 0,
-            unresolved_threads: 0,
+            ..crate::pr::test_pr(42, crate::pr::PrState::Open)
         });
         let mut t2 = thread("t-0002", ThreadState::Working, "Editing in repo", 950);
         t2.workspace = Workspace::InRepo { repo: "auth".into(), base: "main".into() };
         let ev = Event::UserMessage { id: "m1".into(), text: "status".into(), attachments: vec![] };
         let turn = assemble_turn(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "Be terse.",
-            memory_index: "- [A](decisions.md#a) — x",
-            preferences: "Short replies.",
-            library: &[],
-            threads: &[t1, t2],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "## Goal\nShip.",
-            plan_updated: 500,
-            conversation: &[],
-            now: 1000,
-            event: &ev,
+            instructions: "Be terse.", memory_index: "- [A](decisions.md#a) — x", preferences: "Short replies.",
+            threads: &[t1, t2], plan: "## Goal\nShip.", plan_updated: 500, now: 1000,
+            ..base(&proj, &proj.effective(&Default::default()), &ev)
         });
         assert!(turn.system.starts_with(SYSTEM));
         let sys_ctx = &turn.system[SYSTEM.len()..];
@@ -1391,7 +1377,7 @@ mod tests {
         };
         let render = |n: u64| {
             let conv = make_conv(n);
-            let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &conv, now: 100, event: &ev });
+            let s = assemble(&Packet { conversation: &conv, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
             s[s.find("<recent_conversation>").unwrap()..s.find("</recent_conversation>").unwrap()].to_owned()
         };
         let r21 = render(21);
@@ -1409,7 +1395,7 @@ mod tests {
         let mut proj = project();
         proj.memory_enabled = Some(false);
         let ev = Event::ProjectCreated;
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "- secret", preferences: "p", library: &[], threads: &[], safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &[], now: 0, event: &ev });
+        let s = assemble(&Packet { memory_index: "- secret", preferences: "p", ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(!s.contains("secret"));
         assert!(s.contains("memory=off"));
     }
@@ -1443,7 +1429,7 @@ mod tests {
             thread("t-0005", ThreadState::from(StateKind::Resolved), "", 0),
             thread("t-0006", ThreadState::from(StateKind::ReadyForReview), "", 0),
         ];
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &threads, safeguards: &Default::default(), advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &[], now: 0, event: &ev });
+        let s = assemble(&Packet { threads: &threads, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let block = &s[s.find("<threads").unwrap()..s.find("</threads>").unwrap()];
         for (id, state) in [("t-0001", "Done"), ("t-0002", "Merging"), ("t-0003", "Queued"), ("t-0004", "Parked on limit (Usage limit reached)"), ("t-0005", "Done"), ("t-0006", "Ready for review")] {
             assert!(block.contains(&format!("{id} | Thread {id} | {state} | ")), "{id}: {block}");
@@ -1472,24 +1458,7 @@ mod tests {
                 thread(&format!("t-{i:04}"), st, &"r".repeat(250), i as i64)
             })
             .collect();
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: &big_mem,
-            preferences: "",
-            library: &[],
-            threads: &threads,
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: &big_plan,
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s = assemble(&Packet { memory_index: &big_mem, threads: &threads, plan: &big_plan, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let mem_block = &s[s.find("<memory_index>").unwrap()..s.find("</memory_index>").unwrap()];
         assert!(mem_block.len() < MEMORY_INDEX_CHARS + 200, "memory_index len={}", mem_block.len());
         assert!(mem_block.contains("Entry 000") && mem_block.contains("memory/MEMORY.md"), "{mem_block}");
@@ -1532,7 +1501,7 @@ mod tests {
             ConvEntry { n: 1, ts: 0, body: ConvBody::SafeguardsReceipt(crate::model::SuggestionCard { text: "Unit tests pass".into(), thread: Some("t-0001".into()), items: vec![Suggestion { title: "Unit tests pass".into(), ..Suggestion::default() }], status: crate::model::CardStatus::Applied }) },
             ConvEntry { n: 2, ts: 0, body: ConvBody::SafeguardsReceipt(crate::model::SuggestionCard { text: "Extra check".into(), thread: Some("t-0002".into()), items: vec![Suggestion { title: "Extra check".into(), ..Suggestion::default() }], status: crate::model::CardStatus::Undone }) },
         ];
-        let s = assemble(&Packet { project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[], routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "", library: &[], threads: &threads, safeguards: &safeguards, advisors: &Default::default(), plan: "", plan_updated: 0, conversation: &conv, now: 100, event: &ev });
+        let s = assemble(&Packet { threads: &threads, safeguards: &safeguards, conversation: &conv, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let th_block = &s[s.find("<threads").unwrap()..s.find("</threads>").unwrap()];
         assert!(th_block.contains("safeguards (1 of 3 settled; Land blocked by 2 unsettled): [Verified] \"Unit tests pass\", [Stale] \"Migration rollback\", [Needs you] \"Run on device\""), "{th_block}");
         assert!(th_block.contains("safeguards (2 of 2 settled): [Verified] \"Unit tests pass\", [Confirmed] \"Ask legal\""), "{th_block}");
@@ -1558,39 +1527,11 @@ mod tests {
 
         let mut t = thread("t-0001", ThreadState::from(StateKind::ReadyForReview), "Done", 10);
         t.pr = Some(crate::pr::PullRequest {
-            comments: Vec::new(),
-            number: 12,
-            url: "https://github.example.com/o/r/pull/12".into(),
-            state: crate::pr::PrState::Open,
             review: Some("Approved".into()),
-            head: None,
-            checked: 0,
             mergeable: Some(crate::pr::Mergeable::Mergeable),
-            base_ref: Some("main".into()),
-            head_ref: None,
-            failing_checks: Vec::new(),
-            pending_checks: Vec::new(),
-            passed_checks: 0,
-            unresolved_threads: 0,
+            ..crate::pr::test_pr(12, crate::pr::PrState::Open)
         });
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[t],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s = assemble(&Packet { threads: &[t], now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(s.contains("<event type=\"github_digest\">"), "{s}");
         assert!(s.contains("<github_digest scope=\"auth#12\">"), "{s}");
         assert!(s.contains("CI: all 3 passed"), "{s}");
@@ -1611,24 +1552,7 @@ mod tests {
         assert_eq!(ev.type_name(), "read_batch");
         assert_eq!(ev.priority(), 1);
         assert_eq!(ev.lookup_status().as_deref(), Some("Checking @t-0232, PR #240…"));
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s = assemble(&Packet { now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(s.contains("<event type=\"read_batch\">"), "{s}");
         assert!(s.contains("<thread_digest thread=\"t-0232\">"), "{s}");
         assert!(s.contains("<github_digest scope=\"loom#240\">"), "{s}");
@@ -1651,24 +1575,7 @@ mod tests {
         idx.push_str("- [Offline Tests](requirements.md#offline-tests) — tests must never hit real CLIs\n");
         idx.push_str("- [Terse Replies](preferences.md#terse-replies) — keep answers short\n");
 
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: &idx,
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s = assemble(&Packet { memory_index: &idx, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let mem_block = &s[s.find("<memory_index>").unwrap()..s.find("</memory_index>").unwrap()];
         assert!(mem_block.len() < MEMORY_INDEX_CHARS + 200, "memory_index len={}", mem_block.len());
 
@@ -1682,24 +1589,7 @@ mod tests {
 
         // Adding a new decision does not alter the cached prefix up through preferences + requirements.
         let idx2 = format!("{idx}- [Decision 200](decisions.md#decision-200) — brand new decision\n");
-        let s2 = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: &idx2,
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s2 = assemble(&Packet { memory_index: &idx2, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let req_marker = "Offline Tests](requirements.md#offline-tests) — tests must never hit real CLIs\n";
         let end = s.find(req_marker).unwrap() + req_marker.len();
         assert_eq!(&s[..end], &s2[..end], "prefix through preferences and requirements must stay cache-stable");
@@ -1733,28 +1623,6 @@ mod tests {
         }
         m.write_file("reference.md", &big_ref, 12).unwrap();
         m
-    }
-
-    fn assemble_memory_packet(proj: &Project, ev: &Event, memory_index: &str) -> String {
-        assemble(&Packet {
-            project: proj,
-            other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index,
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: ev,
-        })
     }
 
     #[test]
@@ -1802,24 +1670,7 @@ mod tests {
         }
         idx.push_str("- [Only Decision](decisions.md#only-decision) — single active decision\n");
 
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: &idx,
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let s = assemble(&Packet { memory_index: &idx, now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         let mem = &s[s.find("<memory_index>").unwrap()..s.find("</memory_index>").unwrap()];
         assert!(mem.len() < MEMORY_INDEX_CHARS + 200, "memory_index len={}", mem.len());
         assert!(mem.len() > 4_800, "leftover budget must be reclaimed instead of sitting idle: {}", mem.len());
@@ -1834,47 +1685,13 @@ mod tests {
         let proj = project();
         let ev = Event::ProjectCreated;
         let probed = vec!["low".to_owned(), "medium".to_owned(), "high".to_owned(), "xhigh".to_owned()];
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &probed,
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 0,
-            event: &ev,
-        });
+        let s = assemble(&Packet { supported_efforts: &probed, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(
             s.contains(r#"default_model="opus" default_effort="medium" supported_efforts="low,medium,high,xhigh""#),
             "{s}"
         );
         // When probed levels are empty, `<settings>` falls back to the standard effort list.
-        let fallback = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 0,
-            event: &ev,
-        });
+        let fallback = assemble(&base(&proj, &proj.effective(&Default::default()), &ev));
         assert!(
             fallback.contains(r#"default_model="opus" default_effort="medium" supported_efforts="low,medium,high,xhigh,max""#),
             "{fallback}"
@@ -1895,40 +1712,18 @@ mod tests {
         let t2 = vec![thread("t-0001", ThreadState::from(StateKind::Idle), "done", 1500)];
 
         let p1 = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
             routing_calibration: brief,
             routing_rules: "- For multi-file-core threads on gemini-4-argon, start at high effort.",
-            instructions: "Be terse.",
-            memory_index: "- [Pref](preferences.md#pref) — concise",
-            preferences: "",
-            library: &[],
-            threads: &t1,
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "## Goal\nShip.",
-            plan_updated: 400,
-            conversation: &[],
-            now: 1000,
-            event: &ev1,
+            instructions: "Be terse.", memory_index: "- [Pref](preferences.md#pref) — concise", threads: &t1,
+            plan: "## Goal\nShip.", plan_updated: 400, now: 1000,
+            ..base(&proj, &proj.effective(&Default::default()), &ev1)
         });
         let p2 = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
             routing_calibration: brief,
             routing_rules: "- For multi-file-core threads on gemini-4-argon, start at high effort.",
-            instructions: "Be terse.",
-            memory_index: "- [Pref](preferences.md#pref) — concise",
-            preferences: "",
-            library: &[],
-            threads: &t2,
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "## Goal\nShip.",
-            plan_updated: 400,
-            conversation: &[],
-            now: 2800,
-            event: &ev2,
+            instructions: "Be terse.", memory_index: "- [Pref](preferences.md#pref) — concise", threads: &t2,
+            plan: "## Goal\nShip.", plan_updated: 400, now: 2800,
+            ..base(&proj, &proj.effective(&Default::default()), &ev2)
         });
 
         let i_set = p1.find("<settings ").unwrap();
@@ -1955,24 +1750,7 @@ mod tests {
         proj.pull_requests = Some(true);
         proj.pr_landing_mode = Some(PrLandingMode::SignAndPushPr);
         let ev = Event::UserMessage { id: "m1".into(), text: "Ship it".into(), attachments: vec![] };
-        let pkt_push = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &["low".into(), "medium".into()],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let pkt_push = assemble(&Packet { supported_efforts: &["low".into(), "medium".into()], now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(
             pkt_push.contains("pull_requests=on pr_landing_mode=sign_and_push_pr/>"),
             "expected pull_requests and pr_landing_mode in <settings>: {pkt_push}"
@@ -1980,24 +1758,7 @@ mod tests {
 
         proj.pull_requests = Some(false);
         proj.pr_landing_mode = None;
-        let pkt_default = assemble(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &["low".into(), "medium".into()],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "",
-            memory_index: "",
-            preferences: "",
-            library: &[],
-            threads: &[],
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "",
-            plan_updated: 0,
-            conversation: &[],
-            now: 100,
-            event: &ev,
-        });
+        let pkt_default = assemble(&Packet { supported_efforts: &["low".into(), "medium".into()], now: 100, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(
             pkt_default.contains("pull_requests=off pr_landing_mode=sign_and_merge/>"),
             "expected default sign_and_merge in <settings>: {pkt_default}"
@@ -2033,7 +1794,7 @@ mod tests {
     }
 
     #[test]
-    fn assemble_with_breakdown_sums_exact_bytes_and_flags_truncations() {
+    fn breakdown_sums_exact_bytes_and_flags_truncations() {
         let proj = project();
         let big_mem: String = (0..200).map(|i| format!("- [Item {i}](decisions.md#item-{i}) — detail about decision number {i}\n")).collect();
         let many_threads: Vec<ThreadMeta> = (0..(THREADS_MAX_SHOWN + 5)).map(|i| thread(&format!("t-{i:04}"), ThreadState::Working, "working on task", 1000 + i as i64)).collect();
@@ -2041,24 +1802,12 @@ mod tests {
             .map(|i| ConvEntry { n: i as u64 + 1, ts: 100 + i as i64, body: ConvBody::User { text: format!("message {i}"), attachments: vec![] } })
             .collect();
         let ev = Event::UserMessage { id: "m1".into(), text: "check status".into(), attachments: vec![] };
-        let (assembled, bd) = assemble_with_breakdown(&Packet {
-            project: &proj, other_projects: &[],
-            settings: &proj.effective(&Default::default()),
-            supported_efforts: &[],
-            routing_calibration: "",
-            routing_rules: "",
-            instructions: "Be concise.",
-            memory_index: &big_mem,
-            preferences: "Short answers.",
-            library: &[],
-            threads: &many_threads,
-            safeguards: &Default::default(), advisors: &Default::default(),
-            plan: "## Goal\nShip.",
-            plan_updated: 900,
-            conversation: &many_conv,
-            now: 1200,
-            event: &ev,
+        let turn = assemble_turn(&Packet {
+            instructions: "Be concise.", memory_index: &big_mem, preferences: "Short answers.", threads: &many_threads,
+            plan: "## Goal\nShip.", plan_updated: 900, conversation: &many_conv, now: 1200,
+            ..base(&proj, &proj.effective(&Default::default()), &ev)
         });
+        let (assembled, bd) = (joined(&turn), &turn.breakdown);
         let names: Vec<&str> = bd.buckets.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, vec!["system", "openui", "instructions", "preferences", "library", "plan", "memory_index", "recent_conversation", "thread_table", "event"]);
         assert_eq!(bd.total_bytes, SYSTEM.len() + assembled.len());
@@ -2120,12 +1869,7 @@ mod tests {
             ..Default::default()
         });
         let conv = vec![ConvEntry { n: 1, ts: 0, body: ConvBody::RemoteOp { op_id: "rop-1".into(), text: "push · Thread t-0001".into() } }];
-        let s = assemble(&Packet {
-            project: &proj, other_projects: &[], settings: &proj.effective(&Default::default()), supported_efforts: &[],
-            routing_calibration: "", routing_rules: "", instructions: "", memory_index: "", preferences: "",
-            library: &[], threads: &[t], safeguards: &Default::default(), advisors: &advisors,
-            plan: "", plan_updated: 0, conversation: &conv, now: 1000, event: &ev,
-        });
+        let s = assemble(&Packet { threads: &[t], advisors: &advisors, conversation: &conv, now: 1000, ..base(&proj, &proj.effective(&Default::default()), &ev) });
         assert!(s.contains("autopilot=off advisor_review=cross_model safeguard_nudge=on"), "{s}");
         assert!(s.contains("route=opus/high · +2 commits dirty · autopilot=Circuit tripped loop 3 (Repeated finding) · advisor=findings(1)"), "{s}");
         assert!(s.contains("[proposed remote op: push · Thread t-0001]"), "{s}");

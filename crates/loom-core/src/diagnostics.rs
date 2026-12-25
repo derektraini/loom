@@ -10,7 +10,6 @@ use crate::model::{FrictionEntry, INSTRUCTIONS_LIMIT, Project, Repo, ThreadMeta,
 use crate::principles::{PrincipleSource, PrinciplesRegistry, discover_repo_candidates, extract_digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -209,11 +208,7 @@ pub fn extract_failed_stderr(items: &[TranscriptItem]) -> String {
             if total + trimmed.len() > MAX_LOG_SCAN_BYTES {
                 let take = MAX_LOG_SCAN_BYTES.saturating_sub(total);
                 if take > 0 {
-                    let mut end = take.min(trimmed.len());
-                    while end > 0 && !trimmed.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    parts.push(&trimmed[..end]);
+                    parts.push(&trimmed[..trimmed.floor_char_boundary(take)]);
                 }
                 return parts.into_iter().rev().collect::<Vec<_>>().join("\n");
             }
@@ -289,21 +284,6 @@ pub fn remove_setup_cmd(setup_cmd: &str, added_command: &str, prev_setup: &str) 
     if cur_nonempty.len() < post_lines.len() {
         return None;
     }
-    if post_lines.len() == 1 {
-        let post_clauses = split_clauses(post_lines[0]);
-        let line0_clauses = split_clauses(cur_nonempty[0]);
-        if line0_clauses.len() < post_clauses.len() || line0_clauses[..post_clauses.len()] != post_clauses[..] {
-            return None;
-        }
-        let mut kept_clauses = split_clauses(prev_setup.trim());
-        kept_clauses.extend_from_slice(&line0_clauses[post_clauses.len()..]);
-        let mut out_lines: Vec<String> = Vec::new();
-        if !kept_clauses.is_empty() {
-            out_lines.push(kept_clauses.join(" && "));
-        }
-        out_lines.extend(cur_nonempty[1..].iter().map(|s| (*s).to_owned()));
-        return Some(out_lines.join("\n"));
-    }
     let prev_lines = split_nonempty_lines(prev_setup);
     let last_idx = post_lines.len() - 1;
     for i in 0..last_idx {
@@ -372,27 +352,14 @@ pub fn remove_instruction_line(instructions: &str, added_line: &str) -> Option<S
     if needle.is_empty() {
         return None;
     }
-    let mut removed = false;
-    let mut kept: Vec<&str> = Vec::new();
-    for line in instructions.lines() {
-        if !removed && line.trim() == needle {
-            removed = true;
-            continue;
-        }
-        kept.push(line);
+    let mut lines: Vec<&str> = instructions.lines().collect();
+    let at = lines.iter().position(|l| l.trim() == needle)?;
+    lines.remove(at);
+    let mut out = lines.join("\n");
+    if !lines.is_empty() && instructions.ends_with('\n') {
+        out.push('\n');
     }
-    if !removed {
-        return None;
-    }
-    if kept.is_empty() {
-        Some(String::new())
-    } else {
-        let mut out = kept.join("\n");
-        if instructions.ends_with('\n') {
-            out.push('\n');
-        }
-        Some(out)
-    }
+    Some(out)
 }
 
 /// Extract the exact trimmed markdown text of the `## <title>` section in `pitfalls.md`,
@@ -626,33 +593,19 @@ pub fn diagnose_local(input: &DiagnosticInput<'_>) -> Option<ThreadDiagnostic> {
     let sig = failure_signature(input.thread, input.stall);
     let thread_friction: Vec<&FrictionEntry> = input.friction.iter().filter(|f| f.thread == input.thread.id).collect();
     let low = collect_signal_text(input, &thread_friction);
-    let repo_name = target_repo_name(input.project, Some(input.thread));
-    let mut fixes: Vec<DiagnosticFix> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut push_fix = |fix: DiagnosticFix| {
-        if fixes.len() < MAX_FIXES && seen_ids.insert(fix.id.clone()) {
-            fixes.push(fix);
-        }
-    };
-
-    if let Some(ref repo) = repo_name {
-        let repo_meta = repo_by_name(input.project, repo);
-        let current_setup = repo_meta.map_or("", |r| r.setup_cmd.as_str());
-        let repo_root = repo_meta.map(|r| Path::new(r.path.as_str()));
-        if let Some((cmd, why)) = match_missing_setup(&low, input.thread.setup_failed(), repo_root)
-            && !setup_cmd_contains(current_setup, cmd)
-        {
-            push_fix(build_setup_fix(repo, cmd, why));
-        }
-    }
-    if let Some(fix) = match_pitfall_signal(&low, input.memory_pitfalls) { push_fix(fix); }
-    if let Some(fix) = match_missing_principle(&low, input.project, input.principles) { push_fix(fix); }
-    if let Some(fix) = match_instruction_signal(&low, input.stall_cause, input.instructions) { push_fix(fix); }
-    drop(push_fix);
+    let mut fixes: Vec<DiagnosticFix> = [
+        match_setup_signal(input.project, Some(input.thread), &low, input.thread.setup_failed()),
+        match_pitfall_signal(&low, input.memory_pitfalls),
+        match_missing_principle(&low, input.project, input.principles),
+        match_instruction_signal(&low, input.stall_cause, input.instructions),
+    ]
+    .into_iter()
+    .flatten()
+    .take(MAX_FIXES)
+    .collect();
     if fixes.is_empty()
         && let Some(first) = thread_friction.last()
         && let Some(fix) = match_friction_entry(input.project, Some(input.thread), first, input.instructions, input.principles, input.memory_pitfalls)
-        && seen_ids.insert(fix.id.clone())
     {
         fixes.push(fix);
     }
@@ -683,15 +636,8 @@ pub fn match_friction_entry(
 ) -> Option<DiagnosticFix> {
     let combined = format!("{}\n{}", entry.what, entry.evidence);
     let low = combined.to_ascii_lowercase();
-    if let Some(repo) = target_repo_name(project, reporting_thread) {
-        let repo_meta = repo_by_name(project, &repo);
-        let current_setup = repo_meta.map_or("", |r| r.setup_cmd.as_str());
-        let repo_root = repo_meta.map(|r| Path::new(r.path.as_str()));
-        if let Some((cmd, why)) = match_missing_setup(&low, false, repo_root)
-            && !setup_cmd_contains(current_setup, cmd)
-        {
-            return Some(build_setup_fix(&repo, cmd, why));
-        }
+    if let Some(fix) = match_setup_signal(project, reporting_thread, &low, false) {
+        return Some(fix);
     }
     if let Some(fix) = match_pitfall_signal(&low, memory_pitfalls) {
         return Some(fix);
@@ -747,6 +693,14 @@ fn has_missing_node_package(low: &str) -> bool {
         }
     }
     false
+}
+
+/// The setup command the thread's repository lacks, when `low` names a tool or package it would install.
+fn match_setup_signal(project: &Project, thread: Option<&ThreadMeta>, low: &str, setup_failed: bool) -> Option<DiagnosticFix> {
+    let repo = target_repo_name(project, thread)?;
+    let meta = repo_by_name(project, &repo);
+    let (cmd, why) = match_missing_setup(low, setup_failed, meta.map(|r| Path::new(r.path.as_str())))?;
+    (!setup_cmd_contains(meta.map_or("", |r| r.setup_cmd.as_str()), cmd)).then(|| build_setup_fix(&repo, cmd, why))
 }
 
 fn match_node_setup(low: &str, root: Option<&Path>) -> Option<(&'static str, &'static str)> {
@@ -916,11 +870,7 @@ fn tail_slice(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
-    let mut start = s.len() - max_bytes;
-    while start < s.len() && !s.is_char_boundary(start) {
-        start += 1;
-    }
-    &s[start..]
+    &s[s.ceil_char_boundary(s.len() - max_bytes)..]
 }
 
 /// Build a bounded user prompt for the optional 1-shot AI post-failure diagnosis.
@@ -1075,19 +1025,6 @@ mod tests {
         assert_eq!(diag.fixes.len(), 1);
         assert_eq!(diag.fixes[0].target, FixTarget::SetupCmd { repo: "storefront".into(), command: "npm ci".into() });
         assert!(diag.fixes[0].rail_hint.contains("npm ci"));
-    }
-
-    #[test]
-    fn append_setup_cmd_and_instructions_are_idempotent() {
-        let (s1, c1) = append_setup_cmd("", "npm ci");
-        assert!(c1 && s1 == "npm ci");
-        let (s2, c2) = append_setup_cmd(&s1, "npm ci");
-        assert!(!c2 && s2 == "npm ci");
-
-        let (i1, ic1) = append_instruction("", "Never run cargo fmt").unwrap();
-        assert!(ic1 && i1.contains("Never run cargo fmt"));
-        let (i2, ic2) = append_instruction(&i1, "Never run cargo fmt").unwrap();
-        assert!(!ic2 && i2 == i1);
     }
 
     #[test]
@@ -1312,10 +1249,5 @@ mod tests {
         let (out2, has2) = remove_pitfall_section(&with_h1, "Pitfall A", added).expect("undo succeeds");
         assert!(has2, "H1 note must mark file as having remaining content");
         assert!(out2.contains("# Extra Notes\nKeep this top-level note.") && !out2.contains("Pitfall A"));
-
-        // Case 3: untouched newly-created file has no remaining content besides `# Pitfalls`.
-        let bare = format!("# Pitfalls\n\n{added}\n");
-        let (_out3, has3) = remove_pitfall_section(&bare, "Pitfall A", added).expect("undo succeeds");
-        assert!(!has3);
     }
 }

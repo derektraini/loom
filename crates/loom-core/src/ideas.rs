@@ -73,26 +73,6 @@ impl SignalKind {
             Self::Friction => "friction",
         }
     }
-
-    /// Infer signal source kind from a structured signal ID prefix (`sig-pip-1`, `sig-dec-2`, …).
-    pub fn from_signal_id(id: &str) -> Option<Self> {
-        let low = id.trim().to_ascii_lowercase();
-        if low.starts_with("sig-pip-") {
-            Some(Self::Pipeline)
-        } else if low.starts_with("sig-pit-") {
-            Some(Self::Pitfall)
-        } else if low.starts_with("sig-dec-") {
-            Some(Self::Decision)
-        } else if low.starts_with("sig-arc-") {
-            Some(Self::RecentArc)
-        } else if low.starts_with("sig-hub-") {
-            Some(Self::MemoryHub)
-        } else if low.starts_with("sig-fri-") {
-            Some(Self::Friction)
-        } else {
-            None
-        }
-    }
 }
 
 /// Lifecycle outcome recorded for a Constellation Idea in `projects/<slug>/ideas_outcomes.jsonl`.
@@ -105,10 +85,6 @@ pub enum IdeaOutcomeKind {
     Landed,
 }
 
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 /// Persisted Idea lineage attached to a spawned `ThreadMeta` so `Landed` is recorded once on merge.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -116,7 +92,7 @@ pub struct IdeaLineage {
     pub lens: IdeaLens,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signal_kinds: Vec<SignalKind>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landed_recorded: bool,
 }
 
@@ -134,13 +110,13 @@ pub struct IdeaOutcomeEvent {
     pub title: Option<String>,
 }
 
-/// Resolve deduplicated [`SignalKind`]s grounding `idea` from `signals` (falling back to ID prefix).
+/// Resolve deduplicated [`SignalKind`]s grounding `idea` from `signals`.
 pub fn signal_kinds_for_idea(idea: &ProactiveIdea, signals: &[ProjectSignal]) -> Vec<SignalKind> {
     let by_id: HashMap<&str, SignalKind> = signals.iter().map(|s| (s.id.as_str(), s.kind)).collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for sid in &idea.signal_ids {
-        if let Some(kind) = by_id.get(sid.as_str()).copied().or_else(|| SignalKind::from_signal_id(sid))
+        if let Some(kind) = by_id.get(sid.as_str()).copied()
             && seen.insert(kind)
         {
             out.push(kind);
@@ -266,8 +242,6 @@ pub struct ProactiveIdea {
     pub title: String,
     #[serde(default)]
     pub lens: IdeaLens,
-    #[serde(default)]
-    pub source: String,
     #[serde(default)]
     pub hook: String,
     #[serde(default)]
@@ -686,7 +660,7 @@ fn mode_directive(mode: &SynthMode, signals: &[ProjectSignal]) -> String {
     }
 }
 
-/// Parse structured JSON returned by the Constellation oneshot (tolerates legacy `source`-only items).
+/// Parse structured JSON returned by the Constellation oneshot.
 pub fn parse_ideas(raw: &serde_json::Value, mode: &SynthMode) -> Option<Vec<ProactiveIdea>> {
     let arr = raw.get("ideas").and_then(serde_json::Value::as_array)?;
     let is_woven = matches!(mode, SynthMode::WeaveCrossover(_));
@@ -699,15 +673,7 @@ pub fn parse_ideas(raw: &serde_json::Value, mode: &SynthMode) -> Option<Vec<Proa
                 .get("lens")
                 .and_then(serde_json::Value::as_str)
                 .map(IdeaLens::parse)
-                .or_else(|| item.get("source").and_then(serde_json::Value::as_str).map(IdeaLens::parse))
                 .unwrap_or(IdeaLens::NextLeap);
-            let source = item
-                .get("source")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| lens.label().to_owned());
             let why_now = item.get("why_now").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or("").to_owned();
             let hook = item
                 .get("hook")
@@ -732,7 +698,6 @@ pub fn parse_ideas(raw: &serde_json::Value, mode: &SynthMode) -> Option<Vec<Proa
                 id: format!("{}-{}", if is_woven { "woven" } else { "idea" }, idx + 1),
                 title,
                 lens,
-                source,
                 hook,
                 why_now,
                 prompt,
@@ -766,9 +731,6 @@ pub fn filter_duplicate_ideas(
             continue;
         }
         idea.signal_ids = validate_signal_ids(&idea, signals, &valid_ids, mode);
-        if matches!(mode, SynthMode::WeaveCrossover(_)) {
-            idea.is_woven = true;
-        }
         kept.push(idea);
         if kept.len() >= max_items {
             break;
@@ -859,15 +821,9 @@ mod tests {
     fn schema_is_strict_and_covers_four_creative_lenses() {
         let v: serde_json::Value = serde_json::from_str(CONSTELLATION_SCHEMA).expect("valid schema");
         assert_eq!(v["additionalProperties"], false);
-        assert_eq!(v["properties"]["ideas"]["maxItems"], 4);
+        assert_eq!(v["properties"]["ideas"]["maxItems"], MAX_IDEAS);
         assert_eq!(v["properties"]["ideas"]["items"]["additionalProperties"], false);
-        let lenses: Vec<&str> = v["properties"]["ideas"]["items"]["properties"]["lens"]["enum"]
-            .as_array()
-            .expect("lens enum")
-            .iter()
-            .filter_map(|x| x.as_str())
-            .collect();
-        assert_eq!(lenses, vec!["next_leap", "friction_killer", "wild_card", "unfinished"]);
+        assert_eq!(v["properties"]["ideas"]["items"]["properties"]["lens"]["enum"], serde_json::json!(IdeaLens::ALL));
     }
 
     #[test]
@@ -948,7 +904,6 @@ mod tests {
                 id: "idea-1".into(),
                 title: "Bring Quiet Core 4-slot rhythm to Review".into(),
                 lens: IdeaLens::NextLeap,
-                source: "Next Leap".into(),
                 hook: "Unify Review strip with t-0367 popover.".into(),
                 why_now: "Builds directly on @t-0367's Quiet Core popover to prevent narrow-window wrapping.".into(),
                 prompt: "Audit view/review.rs against @t-0367 (view/thread.rs) and extract a floating details popover.".into(),
@@ -960,7 +915,6 @@ mod tests {
                 id: "idea-2".into(),
                 title: "Implement dark theme polish".into(),
                 lens: IdeaLens::Unfinished,
-                source: "Unfinished".into(),
                 hook: "Duplicate active.".into(),
                 why_now: "Already active.".into(),
                 prompt: "Duplicate.".into(),
@@ -972,7 +926,6 @@ mod tests {
                 id: "idea-3".into(),
                 title: "Add sound effects on merge".into(),
                 lens: IdeaLens::WildCard,
-                source: "Wild Card".into(),
                 hook: "Dismissed.".into(),
                 why_now: "Dismissed.".into(),
                 prompt: "Dismissed.".into(),
@@ -984,7 +937,6 @@ mod tests {
                 id: "idea-4".into(),
                 title: "Auto-quarantine flaky UI suites behind solo lock".into(),
                 lens: IdeaLens::FrictionKiller,
-                source: "Friction Killer".into(),
                 hook: "Stop concurrent gate flakes.".into(),
                 why_now: "friction.jsonl shows concurrent ui_phase3b timing contention after t-0342.".into(),
                 prompt: "Route flaky.json UI tests behind solo lock citing t-0342.".into(),

@@ -1,8 +1,6 @@
 //! Phase 3 (Tier 2) hub behaviour, against the fake CLI.
 //!
-//! Q1: same-thread provider handoff. A thread continues on the other provider in place; the
-//! receiving provider starts a fresh session seeded with a handoff packet whose summary comes from
-//! one stripped one-shot on that provider.
+//! Start fresh: a thread's handoff to a new pi session in place.
 //!
 //! The worker cap: each project's own cap, the Loom default it inherits, and the app-wide ceiling.
 

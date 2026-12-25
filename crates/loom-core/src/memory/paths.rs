@@ -28,7 +28,7 @@ fn expand_braces(pattern: &str) -> Vec<String> {
 }
 
 /// Match one path segment against a pattern segment supporting `*` and `?`.
-fn segment_match(pat: &str, text: &str) -> bool {
+pub(crate) fn segment_match(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
@@ -320,12 +320,6 @@ pub fn suggest_path_globs(paths: &[String]) -> Vec<String> {
 
 /// Extract directory-level globs from referenced crate/file paths in a memory section's title and content.
 pub fn extract_backfill_globs(title: &str, content: &str) -> Vec<String> {
-    extract_backfill_globs_for_crates(title, content, &[])
-}
-
-/// Like [`extract_backfill_globs`], also resolving Rust crate paths (`loom_core::...`) for crates
-/// present in `known_crates`.
-pub fn extract_backfill_globs_for_crates(title: &str, content: &str, known_crates: &[String]) -> Vec<String> {
     let mut combined = String::with_capacity(title.len() + content.len() + 1);
     combined.push_str(title);
     combined.push('\n');
@@ -371,23 +365,6 @@ pub fn extract_backfill_globs_for_crates(title: &str, content: &str, known_crate
         {
             // Partial repo path like `hub/threads.rs` or `view/settings.rs`.
             raw_paths.push(format!("**/{parent}/**"));
-        }
-    }
-
-    if !known_crates.is_empty() {
-        for raw in combined.split_whitespace() {
-            let tok = raw
-                .trim_start_matches(['`', '\'', '"', '(', '[', '<', '{', ',', ';'])
-                .trim_end_matches(['`', '\'', '"', ')', ']', '>', '}', ',', ';', '.', ':']);
-            // Only match explicit Rust module paths (`loom_core::checks`), never bare prose crate names.
-            let Some((head, tail)) = tok.split_once("::") else { continue };
-            if head.is_empty() || tail.is_empty() {
-                continue;
-            }
-            let kebab = head.replace('_', "-");
-            if known_crates.iter().any(|c| c == &kebab) {
-                raw_paths.push(format!("crates/{kebab}/**"));
-            }
         }
     }
 

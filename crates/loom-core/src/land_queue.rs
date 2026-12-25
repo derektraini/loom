@@ -23,7 +23,6 @@ pub struct LandQueueCandidate {
     pub repo: String,
     pub base: String,
     pub created: i64,
-    pub pr_number: Option<u64>,
     pub conflicting: bool,
     pub dirty: bool,
     pub after: Vec<String>,
@@ -49,8 +48,6 @@ pub struct LandQueueEntry {
     pub shared_with_prev: Vec<String>,
     /// Total modified files in this worktree against its base.
     pub file_count: usize,
-    pub pr_number: Option<u64>,
-    pub conflicting: bool,
 }
 
 /// Connected component of 2+ threads that share at least one modified file in the same `(repo, base)`.
@@ -63,8 +60,6 @@ pub struct OverlapCluster {
     pub member_tids: Vec<String>,
     /// Sorted union of files modified by two or more threads in this cluster.
     pub shared_files: Vec<String>,
-    /// Number of overlapping thread pairs in this cluster.
-    pub pair_count: usize,
 }
 
 /// Computed Land Queue & Overlap Map for one project.
@@ -145,7 +140,6 @@ pub fn candidate_from_thread(t: &ThreadMeta, mut files: Vec<String>) -> Option<L
         repo,
         base,
         created: t.created,
-        pr_number: t.pr.as_ref().filter(|p| p.is_live()).map(|p| p.number),
         conflicting: Conflict::of(t) != Conflict::None,
         dirty: t.git.dirty,
         after: t.after.iter().map(|AfterLink { on, .. }| on.clone()).collect(),
@@ -175,7 +169,7 @@ pub fn compute(candidates: &[LandQueueCandidate]) -> LandQueuePlan {
     let mut cluster_of: Vec<Option<usize>> = vec![None; candidate_count];
     let mut preferred_pos: Vec<usize> = vec![usize::MAX; candidate_count];
     let mut next_pos = 0usize;
-    for (cid, (members, _, _)) in raw_clusters.iter().enumerate() {
+    for (cid, (members, _)) in raw_clusters.iter().enumerate() {
         for &idx in members {
             cluster_of[idx] = Some(cid);
             preferred_pos[idx] = next_pos;
@@ -200,7 +194,7 @@ pub fn compute(candidates: &[LandQueueCandidate]) -> LandQueuePlan {
     let clusters: Vec<OverlapCluster> = raw_clusters
         .into_iter()
         .enumerate()
-        .map(|(cid, (_, shared_union, pair_count))| {
+        .map(|(cid, (_, shared_union))| {
             let members = &cluster_members[cid];
             let first = &candidates[members[0]];
             OverlapCluster {
@@ -209,7 +203,6 @@ pub fn compute(candidates: &[LandQueueCandidate]) -> LandQueuePlan {
                 base: first.base.clone(),
                 member_tids: members.iter().map(|&i| candidates[i].tid.clone()).collect(),
                 shared_files: shared_union.into_iter().collect(),
-                pair_count,
             }
         })
         .collect();
@@ -239,7 +232,7 @@ fn build_overlap_graph(candidates: &[LandQueueCandidate]) -> Vec<BTreeMap<usize,
     adj
 }
 
-type RawCluster = (Vec<usize>, BTreeSet<String>, usize);
+type RawCluster = (Vec<usize>, BTreeSet<String>);
 
 fn partition_clusters(
     candidates: &[LandQueueCandidate],
@@ -267,16 +260,14 @@ fn partition_clusters(
         }
         if comp.len() >= 2 {
             let mut shared_union = BTreeSet::new();
-            let mut pair_count = 0usize;
             for &u in &comp {
                 for (&v, files) in &adj[u] {
                     if u < v {
-                        pair_count += 1;
                         shared_union.extend(files.iter().cloned());
                     }
                 }
             }
-            raw_clusters.push((order_indices(&comp, candidates, id_to_idx), shared_union, pair_count));
+            raw_clusters.push((order_indices(&comp, candidates, id_to_idx), shared_union));
         } else {
             independent.push(comp[0]);
         }
@@ -325,8 +316,6 @@ fn build_global_entries(
             wait_for_title,
             shared_with_prev,
             file_count: c.files.len(),
-            pr_number: c.pr_number,
-            conflicting: c.conflicting,
         });
     }
     order
@@ -412,7 +401,6 @@ mod tests {
             repo: "loom".into(),
             base: "main".into(),
             created: 100,
-            pr_number: None,
             conflicting: false,
             dirty: false,
             after: Vec::new(),
@@ -537,30 +525,11 @@ mod tests {
         t
     }
 
-    fn make_pr(number: u64, state: crate::pr::PrState) -> crate::pr::PullRequest {
-        crate::pr::PullRequest {
-            comments: Vec::new(),
-            number,
-            url: format!("https://github.com/derektraini/loom/pull/{number}"),
-            state,
-            review: None,
-            head: Some("deadbeef".into()),
-            checked: 0,
-            mergeable: None,
-            base_ref: Some("main".into()),
-            head_ref: None,
-            failing_checks: Vec::new(),
-            pending_checks: Vec::new(),
-            passed_checks: 0,
-            unresolved_threads: 0,
-        }
-    }
-
     #[test]
     fn resolved_historical_thread_with_stale_open_pr_is_excluded() {
         let mut t = thread_meta("t-0004", crate::model::ThreadState::Resolved { at: Some(100), why: "Merged".into() });
         t.git.landed = false;
-        t.pr = Some(make_pr(11, crate::pr::PrState::Open));
+        t.pr = Some(crate::pr::test_pr(11, crate::pr::PrState::Open));
         assert!(!is_candidate(&t));
         assert!(candidate_from_thread(&t, vec!["STATUS.md".into()]).is_none());
     }
@@ -571,7 +540,7 @@ mod tests {
         use crate::pr::PrState;
 
         let mut merged_pr = thread_meta("t-0010", ThreadState::from(StateKind::ReadyForReview));
-        merged_pr.pr = Some(make_pr(10, PrState::Merged));
+        merged_pr.pr = Some(crate::pr::test_pr(10, PrState::Merged));
         assert!(!is_candidate(&merged_pr));
 
         let mut git_landed = thread_meta("t-0011", ThreadState::from(StateKind::ReadyForReview));
@@ -580,15 +549,15 @@ mod tests {
 
         let mut closed_pr_no_work = thread_meta("t-0012", ThreadState::from(StateKind::ReadyForReview));
         closed_pr_no_work.git.ahead = 0;
-        closed_pr_no_work.pr = Some(make_pr(12, PrState::Closed));
+        closed_pr_no_work.pr = Some(crate::pr::test_pr(12, PrState::Closed));
         assert!(!is_candidate(&closed_pr_no_work));
 
         let mut failed_stale_pr = thread_meta("t-0013", ThreadState::from(StateKind::Failed));
-        failed_stale_pr.pr = Some(make_pr(13, PrState::Open));
+        failed_stale_pr.pr = Some(crate::pr::test_pr(13, PrState::Open));
         assert!(!is_candidate(&failed_stale_pr));
 
         let mut working_with_pr = thread_meta("t-0014", ThreadState::Working);
-        working_with_pr.pr = Some(make_pr(14, PrState::Open));
+        working_with_pr.pr = Some(crate::pr::test_pr(14, PrState::Open));
         assert!(!is_candidate(&working_with_pr));
 
         let mut research = thread_meta("t-0015", ThreadState::from(StateKind::ReadyForReview));
@@ -606,10 +575,10 @@ mod tests {
         use crate::pr::PrState;
 
         let mut a = thread_meta("t-0101", ThreadState::from(StateKind::ReadyForReview));
-        a.pr = Some(make_pr(101, PrState::Open));
+        a.pr = Some(crate::pr::test_pr(101, PrState::Open));
         let mut b = thread_meta("t-0102", ThreadState::from(StateKind::Idle));
         b.git.ahead = 0;
-        b.pr = Some(make_pr(102, PrState::Open));
+        b.pr = Some(crate::pr::test_pr(102, PrState::Open));
 
         assert!(is_candidate(&a));
         assert!(is_candidate(&b));
