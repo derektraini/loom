@@ -857,8 +857,7 @@ fn match_missing_principle(low: &str, project: &Project, principles: &Principles
         || low.contains("mix 2");
     let threat_cue = low.contains("threat_model") || low.contains("threat model") || low.contains("security.md") || low.contains("untrusted");
     let arch_cue = low.contains("architecture.md") || low.contains("import boundary") || low.contains("layer violation");
-    // The Tooling notes list calls this for every card on every frame, so read the repositories
-    // only when the note names a rule that a document could match.
+    // This runs for every card on every frame: read the repositories only for a note that names a rule.
     if !(design_cue || threat_cue || arch_cue) {
         return None;
     }
