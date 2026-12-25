@@ -756,7 +756,7 @@ class EnvGitShimTests(unittest.TestCase):
     """scripts/env.sh skips the slow macOS /usr/bin/git shim, and leaves any other git alone."""
 
     def git_after_env(self, path, **extra):
-        env = {k: v for k, v in os.environ.items() if k != "LOOM_GIT_SHIM"}
+        env = {k: v for k, v in os.environ.items() if k not in ("LOOM_GIT_SHIM", "GIT_EXEC_PATH")}
         env.update(PATH=path, LOOM_SEED_TARGET="0", **extra)
         p = subprocess.run(
             ["/bin/sh", "-c", ". scripts/env.sh 2>/dev/null; command -v git; echo \"$PATH\""],
@@ -786,6 +786,8 @@ class EnvGitShimTests(unittest.TestCase):
             fake.chmod(0o755)
             base = f"{d}:/usr/bin:/bin"
             self.assertEqual(self.git_after_env(base), (str(fake), base))
+            # GIT_EXEC_PATH names helper programs. It must not choose which git runs.
+            self.assertEqual(self.git_after_env("/usr/bin:/bin", GIT_EXEC_PATH=d), ("/usr/bin/git", "/usr/bin:/bin"))
 
 
 class WorkerEnvIsolationTests(unittest.TestCase):

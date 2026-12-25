@@ -61,7 +61,9 @@ pub fn configured_identity(dir: &Path) -> GitIdentity {
 
 /// Like [`configured_identity`], applying `extra_env` (ignoring `GIT_CONFIG_GLOBAL=/dev/null`).
 pub fn configured_identity_with_env(dir: &Path, extra_env: &[(String, String)]) -> GitIdentity {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
+    // A project `PATH` can choose another git, whose own config also counts.
+    let bin = if extra_env.iter().any(|(k, _)| k == "PATH") { "git".into() } else { loom_engine::resolve::git_program() };
+    let mut cmd = Command::new(bin);
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false", "config", "--get-regexp", "-z", r"^user\.(name|email)$"])
@@ -3184,6 +3186,14 @@ line5
         );
         assert_eq!(with_dev_null.name.as_deref(), Some("Alex Rivera"));
         assert_eq!(with_dev_null.email.as_deref(), Some("repo-local@example.com"));
+
+        // A project PATH chooses the git that answers.
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("git"), "#!/bin/sh\nprintf 'user.name\\nFrom Project Git\\0'\n").unwrap();
+        fs::set_permissions(bin.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let from_path = configured_identity_with_env(&repo, &[("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]);
+        assert_eq!(from_path.name.as_deref(), Some("From Project Git"));
     }
 
     #[test]
