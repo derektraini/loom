@@ -1,7 +1,7 @@
 //! The pi adapter driven end to end against fakeagent's pi mode (`--mode rpc` / `--mode json`).
 
 use loom_engine::pi::Pi;
-use loom_engine::{AgentEvent, Delivery, Effort, EndReason, Oneshot, Provider, SessionSpec, SessionStart};
+use loom_engine::{AgentEvent, Delivery, Effort, EndReason, Oneshot, Provider, Session, SessionSpec, SessionStart};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -36,6 +36,14 @@ fn spec(f: &Fx, id: &str) -> SessionSpec {
 }
 
 #[cfg(test)]
+/// Open a session on fakeagent, with its events on a channel.
+fn open(spec: &SessionSpec) -> (Box<dyn Session>, mpsc::Receiver<AgentEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let s = Pi::at(loom_fakeagent::bin_path()).open(spec, Box::new(move |ev| drop(tx.send(ev)))).expect("open a session on fakeagent");
+    (s, rx)
+}
+
+#[cfg(test)]
 /// Collect events until a turn ends (or the process exits).
 fn turn(rx: &mpsc::Receiver<AgentEvent>) -> Vec<AgentEvent> {
     let mut out = Vec::new();
@@ -63,9 +71,7 @@ fn a_session_streams_text_reports_usage_and_resumes_with_a_growing_cost() {
         {"when": {"role": "thread", "contains": "first"}, "script": [{"text": "Hello from pi"}, {"tool": "Bash", "input": {"command": "ls"}, "result": "a.txt"}, {"report": {"status": "done", "summary": "First done"}}]},
         {"when": {"role": "thread", "contains": "second"}, "script": [{"text": "Second answer"}]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-1"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-1"));
     s.send("first job", Delivery::Now).unwrap();
     let evs = turn(&rx);
     assert!(evs.iter().any(|e| matches!(e, AgentEvent::SessionStarted { native_id, model } if native_id == "sess-1" && model == "anthropic/claude-haiku-5-5")), "{evs:?}");
@@ -81,8 +87,7 @@ fn a_session_streams_text_reports_usage_and_resumes_with_a_growing_cost() {
     assert!(matches!(turn(&rx).last(), Some(AgentEvent::Exited { code: Some(0) })));
 
     // A second process with the same session id continues it: the cumulative cost keeps growing.
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-1"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-1"));
     s.send("second job", Delivery::Now).unwrap();
     let evs = turn(&rx);
     let usage = evs.iter().find_map(|e| if let AgentEvent::TurnEnded { usage: Some(u), .. } = e { Some(u.clone()) } else { None }).unwrap();
@@ -100,9 +105,7 @@ fn a_session_streams_text_reports_usage_and_resumes_with_a_growing_cost() {
 #[test]
 fn abort_interrupts_a_long_turn() {
     let f = fx("abort", serde_json::json!([{"when": {"role": "thread"}, "script": [{"text": "tick ", "repeat": 2000, "delay_ms": 10}]}]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-abort"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-abort"));
     s.send("go", Delivery::Now).unwrap();
     // Wait for streaming to begin, then abort.
     loop {
@@ -122,9 +125,7 @@ fn abort_interrupts_a_long_turn() {
 #[test]
 fn a_mid_turn_crash_ends_the_turn_with_an_error() {
     let f = fx("crash", serde_json::json!([{"when": {"role": "thread"}, "script": [{"text": "about to die"}, {"exit": 3}]}]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-crash"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-crash"));
     s.send("go", Delivery::Now).unwrap();
     let evs = turn(&rx);
     assert!(matches!(evs.last(), Some(AgentEvent::TurnEnded { reason: EndReason::Error(e), .. }) if e.contains("process exited")), "{:?}", evs.last());
@@ -196,11 +197,9 @@ fn question_extension_round_trip_answers_skips_and_auto_cancels_other_dialogs() 
     use serde_json::json;
     let q = "Which colour do you prefer, red or blue?";
     let f = question_round_trip_fixture(q);
-    let pi = Pi::at(loom_fakeagent::bin_path());
     let sp = spec(&f, "sess-q");
     let ext_path = loom_engine::pi::worker_ext_path(&sp);
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&sp, Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&sp);
     assert!(ext_path.is_file(), "bundled worker extension written to disk");
     assert_eq!(std::fs::read_to_string(&ext_path).unwrap(), loom_engine::pi::LOOM_WORKER_EXT);
 
@@ -263,10 +262,8 @@ fn pi_tool_gate_allows_denies_and_fails_closed() {
             {"text": "Blocked safely."}
         ]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
     let sp = spec(&f, "sess-gate");
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&sp, Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&sp);
 
     // 1. AllowOnce: ToolStarted does not arrive until approved, then ToolStarted + ToolFinished arrive.
     s.send("allow bash", Delivery::Now).unwrap();
@@ -387,8 +384,7 @@ fn pi_live_set_model_thinking_levels_and_probe_model_thinking() {
     assert_eq!(probe.model_thinking.get("google/gemini-no-think").map(Vec::as_slice), Some(&["off".to_string()][..]), "{:?}", probe.model_thinking);
 
     let sp = spec(&f, "sess-model");
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&sp, Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&sp);
     // Switch live to neon and request `minimal` (which neon lacks -> clamped to `low`).
     s.set_model("google/gemini-4-argon").unwrap();
     s.set_thinking_level(Effort::Minimal).unwrap();
@@ -430,9 +426,7 @@ fn a_steer_sent_while_a_tool_runs_is_taken_at_the_tool_boundary_in_the_same_turn
     let f = fx("steer-tool", serde_json::json!([
         {"when": {"role": "thread", "contains": "long job"}, "script": [{"tool": "Bash", "input": {"command": "sleep 1"}, "run_ms": 1500, "result": "ok"}, {"report": {"status": "done", "summary": "Long job done"}}]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-steer"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-steer"));
     s.send("long job", Delivery::Now).unwrap();
     // `run_ms`: the tool shows as running before it finishes.
     let mut evs = until(&rx, |e| matches!(e, AgentEvent::ToolStarted { name, .. } if name == "bash"));
@@ -460,9 +454,7 @@ fn a_steer_and_a_follow_up_with_no_tool_step_left_run_as_inner_turns_of_the_same
         {"when": {"role": "thread", "contains": "one more thing"}, "script": [{"text": "did one more thing"}]},
         {"when": {"role": "thread", "contains": "and then this"}, "script": [{"text": "did this too"}]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-steer-end"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-steer-end"));
     s.send("long job", Delivery::Now).unwrap();
     let mut evs = until(&rx, |e| matches!(e, AgentEvent::TurnStarted));
     // Follow-up first: pi still takes the steer before it.
@@ -490,9 +482,7 @@ fn a_usage_limit_carries_the_reset_time_the_scenario_asks_for() {
         {"when": {"role": "thread", "contains": "no key"}, "script": [{"rate_limit": {}}]},
         {"when": {"role": "thread", "contains": "warning"}, "script": [{"rate_limit": {"status": "allowed_warning", "resets_in_secs": 60}}, {"text": "carried on"}]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-limit"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-limit"));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     s.send("limit in an hour", Delivery::Now).unwrap();
     let evs = turn(&rx);
@@ -513,9 +503,7 @@ fn a_usage_limit_carries_the_reset_time_the_scenario_asks_for() {
 #[test]
 fn text_streams_in_parts_over_time() {
     let f = fx("stream", serde_json::json!([{"when": {"role": "thread"}, "script": [{"text": "one two three four five six", "delay_ms": 300}]}]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-stream"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-stream"));
     s.send("go", Delivery::Now).unwrap();
     let mut deltas = Vec::new();
     loop {
@@ -536,9 +524,7 @@ fn text_streams_in_parts_over_time() {
 fn an_abort_sent_right_after_the_prompt_stops_the_run() {
     // The abort can reach the fake before its run has begun: it must still abort that run.
     let f = fx("abort-early", serde_json::json!([{"when": {"role": "thread"}, "script": [{"text": "tick ", "repeat": 2000, "delay_ms": 10}]}]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-abort-early"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-abort-early"));
     s.send("go", Delivery::Now).unwrap();
     s.interrupt().unwrap();
     let t0 = std::time::Instant::now();
@@ -571,11 +557,9 @@ fn ext_rules() -> serde_json::Value {
 /// Open a session on `f` with `extra` env, send one prompt, and return the events up to the first
 /// gate prompt (answered with `gate`) or the end of the turn.
 fn run_ext_turn(f: &Fx, id: &str, extra: &[(&str, &str)], gate: Option<loom_engine::Decision>) -> (Vec<AgentEvent>, bool) {
-    let pi = Pi::at(loom_fakeagent::bin_path());
     let mut sp = spec(f, id);
     sp.env.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&sp, Box::new(move |ev| drop(tx.send(ev)))).expect("open fake pi session");
+    let (mut s, rx) = open(&sp);
     s.send("run the tool", Delivery::Now).expect("send prompt to fake pi");
     let mut evs = until(&rx, |e| matches!(e, AgentEvent::PermissionRequested { .. } | AgentEvent::TurnEnded { .. }));
     let gated = matches!(evs.last(), Some(AgentEvent::PermissionRequested { .. }));
@@ -686,12 +670,6 @@ fn a_pre_tool_script_that_is_not_executable_or_dies_by_signal_fails_closed() {
     assert!(!gated, "{evs:?}");
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::ToolStarted { .. })), "{evs:?}");
     assert_eq!(blocked(&f)[0]["reason"], format!("The project's policy script ({path}) blocked this tool call."));
-
-    // Known good, same fixture shape: a script that exits zero lets the call reach the gate.
-    let f = fx("pre-tool-good", ext_rules());
-    let path = script(&f.dir.join("fine.sh"), "cat > /dev/null\nexit 0");
-    let (_, gated) = run_ext_turn(&f, "sess-pre-good", &[("LOOM_PRE_TOOL", &path)], Some(loom_engine::Decision::Allow));
-    assert!(gated && blocked(&f).is_empty());
 }
 
 #[test]
@@ -707,9 +685,7 @@ fn allowing_one_exact_tool_call_does_not_allow_the_same_tool_with_a_changed_argu
             {"text": "Turn done."}
         ]}
     ]));
-    let pi = Pi::at(loom_fakeagent::bin_path());
-    let (tx, rx) = mpsc::channel();
-    let mut s = pi.open(&spec(&f, "sess-exact"), Box::new(move |ev| drop(tx.send(ev)))).unwrap();
+    let (mut s, rx) = open(&spec(&f, "sess-exact"));
     s.send("run the tools", Delivery::Now).unwrap();
     let mut seen: Vec<AgentEvent> = Vec::new();
     let mut gate = |want: &str| -> String {

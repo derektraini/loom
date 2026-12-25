@@ -182,16 +182,6 @@ impl Default for SessionStart {
     }
 }
 
-impl SessionStart {
-    /// The provider-native session id; a record file has none.
-    pub fn id(&self) -> Option<&str> {
-        match self {
-            SessionStart::New(id) | SessionStart::Resume(id) => Some(id),
-            SessionStart::File(_) => None,
-        }
-    }
-}
-
 /// What a deny says when the caller gave no reason.
 pub const DENIED: &str = "The user denied this request.";
 
@@ -204,7 +194,7 @@ pub enum Decision {
     Deny { message: Option<String> },
     /// Answer an `AskUserQuestion` request: allow it with the original input plus `answers`, an
     /// object mapping each question's text to the chosen label(s) or the user's own words
-    /// (shape captured from 2.1.326, `fixtures/claude/*-s7-askuserquestion.stdin.jsonl`).
+    /// (shape captured from 2.1.326).
     Answer { answers: Value },
 }
 
@@ -465,15 +455,12 @@ mod tests {
     }
 
     #[test]
-    fn effort_words_parse_and_a_session_start_names_its_id() {
+    fn effort_words_parse_and_a_session_start_defaults_to_new() {
         use super::{Effort, SessionStart};
         for e in Effort::ALL {
             assert_eq!(Effort::parse(e.as_str()), Some(e));
         }
         assert_eq!((Effort::parse(" high "), Effort::parse(""), Effort::parse("ludicrous")), (Some(Effort::High), None, None));
-        assert_eq!(SessionStart::New("a".into()).id(), Some("a"));
-        assert_eq!(SessionStart::Resume("b".into()).id(), Some("b"));
-        assert_eq!(SessionStart::File("/x/y.jsonl".into()).id(), None);
         assert_eq!(SessionStart::default(), SessionStart::New(String::new()));
     }
 }
