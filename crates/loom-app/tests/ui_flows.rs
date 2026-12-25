@@ -524,6 +524,13 @@ fn instructions_past_the_limit_cannot_be_saved() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(std::fs::read_to_string(f.home.join("projects/demo/instructions.md")).unwrap(), "Use pnpm.", "the over-limit text was not saved");
+    // Leaving and coming back keeps the refused text, to be shortened.
+    rt.update(|s, _| {
+        s.leave_settings();
+        s.load_settings_drafts();
+        s.screen = Screen::Settings;
+    });
+    pump_until(&mut rt, 5.0, "still over the limit", |rt| has(rt, "settings-instructions-over"));
     // Escape in the field restores the saved text (and stays on the page).
     click(&mut rt, "settings-instructions-input");
     rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });

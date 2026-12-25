@@ -4002,7 +4002,12 @@ impl UiState {
         }
         self.commit_setups();
         // The next visit starts from what is saved then: kept drafts would undo changes made since.
-        self.instr_loaded_for = None;
+        // Text that was refused stays, to be corrected (`update_projects` keeps the rest fresh).
+        let path = self.pre_tool_edit.text.trim();
+        let refused = self.instr_edit.text.chars().count() > INSTRUCTIONS_LIMIT || (!path.is_empty() && loom_core::model::check_pre_tool(path).is_err());
+        if !refused {
+            self.instr_loaded_for = None;
+        }
         self.writes.clear_prefix("settings-");
         self.screen = Screen::Main;
     }
