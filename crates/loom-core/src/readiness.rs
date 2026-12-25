@@ -442,7 +442,8 @@ pub fn holds(t: &ThreadMeta, all: &[ThreadMeta]) -> Vec<Hold> {
             WaitState::NoReply | WaitState::Deleted => {}
         }
     }
-    if let Some(cycle) = path(all, &t.id, &t.id) {
+    // A loop needs a link out of `t`. Without one, skip the search: this runs for every thread.
+    if let Some(cycle) = (!t.after.is_empty()).then(|| path(all, &t.id, &t.id)).flatten() {
         out.push(Hold::Loop { with: cycle[1..].to_vec() });
         return out;
     }
@@ -879,6 +880,39 @@ mod tests {
     }
 
     #[test]
+    fn holds_reports_a_loop_for_exactly_the_threads_on_one() {
+        // Random link graphs: skipping the search for threads without links never hides a loop.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let (mut loops, mut unlinked) = (0, 0);
+        for _ in 0..400 {
+            let n = 2 + next(7);
+            let plain: Vec<ThreadMeta> = (0..n).map(|i| code(&format!("t-{i:04}"), &format!("Thread {i}"))).collect();
+            let mut all = plain.clone();
+            for _ in 0..next(n + 3) {
+                let (from, on) = (next(n), next(n));
+                link(&mut all[from], &plain[on]);
+            }
+            if next(3) == 0 {
+                let i = next(n);
+                all[i].state = ThreadState::from(StateKind::Resolved);
+            }
+            for t in &all {
+                let on_loop = path(&all, &t.id, &t.id).is_some();
+                assert_eq!(matches!(holds(t, &all).as_slice(), [Hold::Loop { .. }]), on_loop, "{} in {all:?}", t.id);
+                loops += usize::from(on_loop);
+                unlinked += usize::from(t.after.is_empty());
+            }
+        }
+        assert!(loops > 50 && unlinked > 50, "both cases are covered: {loops} on a loop, {unlinked} without links");
+    }
+
+    #[test]
     fn a_link_that_would_make_a_loop_is_refused_with_the_titles() {
         let a = code("t-0001", "Login form");
         let mut b = code("t-0002", "Search bar");
@@ -1076,6 +1110,7 @@ mod tests {
         assert_eq!(h, vec![waiting("t-0002", "Search bar", true)]);
         assert_eq!(h[0].words(), "Waiting on Search bar · it stopped");
         assert!(h[0].needs_you());
+        assert_eq!(slot(&a, &h), Slot::InProgressWaiting, "still In progress, not Ready to land");
 
         // Peer delete: the wait is gone (the hub writes the receipt) and the title survives.
         assert_eq!(wait_state(&w, &[a.clone()], false), WaitState::Deleted);

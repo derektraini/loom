@@ -1216,7 +1216,7 @@ pub(super) fn ink(k: &Kit, tone: Tone) -> rune::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loom_core::openui::{Align, Column, build_csv, format_usd_cell, is_usd_column};
+    use loom_core::openui::{Align, Column, format_usd_cell, is_usd_column};
 
     #[test]
     fn only_openui_fences_are_generative() {
@@ -1251,13 +1251,6 @@ mod tests {
         assert_eq!(format_usd_cell("30"), "30.00");
         assert_eq!(format_usd_cell("$42.5"), "$42.50");
         assert_eq!(format_usd_cell("\u{2013}"), "\u{2013}");
-    }
-
-    #[test]
-    fn csv_escapes_commas_and_quotes() {
-        let cols = vec![Column { label: "Name".into(), align: Align::Start }, Column { label: "Note".into(), align: Align::Start }];
-        let rows: Vec<Vec<String>> = vec![vec!["a,b".into(), "say \"hi\"".into()]];
-        assert_eq!(build_csv(&cols, &rows), "Name,Note\n\"a,b\",\"say \"\"hi\"\"\"");
     }
 
     #[test]

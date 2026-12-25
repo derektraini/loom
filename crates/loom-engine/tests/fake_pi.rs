@@ -548,15 +548,6 @@ fn an_abort_sent_right_after_the_prompt_stops_the_run() {
     s.close();
 }
 
-/// `node` on `PATH`: the `via_extension` steps run the real `loom-worker.mjs` under it.
-fn have_node() -> bool {
-    let ok = std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
-    if !ok {
-        eprintln!("skipped: node is not on PATH, so the worker extension cannot run");
-    }
-    ok
-}
-
 #[cfg(test)]
 /// An executable shell script at `path`.
 fn script(path: &std::path::Path, body: &str) -> String {
@@ -604,9 +595,6 @@ fn blocked(f: &Fx) -> Vec<serde_json::Value> {
 
 #[test]
 fn without_a_pre_tool_script_the_worker_extension_goes_straight_to_the_gate() {
-    if !have_node() {
-        return;
-    }
     let f = fx("pre-tool-none", ext_rules());
     let (evs, gated) = run_ext_turn(&f, "sess-pre-none", &[], Some(loom_engine::Decision::Allow));
     assert!(gated, "Loom's gate asked: {evs:?}");
@@ -616,9 +604,6 @@ fn without_a_pre_tool_script_the_worker_extension_goes_straight_to_the_gate() {
 
 #[test]
 fn a_pre_tool_script_that_exits_zero_lets_the_call_go_on_to_the_gate() {
-    if !have_node() {
-        return;
-    }
     let f = fx("pre-tool-allow", ext_rules());
     let seen = f.dir.join("seen.json");
     let wd = f.dir.join("pwd.txt");
@@ -638,9 +623,6 @@ fn a_pre_tool_script_that_exits_zero_lets_the_call_go_on_to_the_gate() {
 
 #[test]
 fn a_pre_tool_script_that_exits_non_zero_blocks_the_call_with_its_stdout() {
-    if !have_node() {
-        return;
-    }
     let f = fx("pre-tool-deny", ext_rules());
     let path = script(&f.dir.join("deny.sh"), "cat > /dev/null\necho '  No shell commands on Fridays.  '\nexit 3");
     let (evs, gated) = run_ext_turn(&f, "sess-pre-deny", &[("LOOM_PRE_TOOL", &path)], None);
@@ -662,9 +644,6 @@ fn a_pre_tool_script_that_exits_non_zero_blocks_the_call_with_its_stdout() {
 
 #[test]
 fn a_pre_tool_script_that_times_out_or_cannot_run_fails_closed() {
-    if !have_node() {
-        return;
-    }
     // Timeout: the script and what it started are stopped, and the call is blocked.
     let f = fx("pre-tool-timeout", ext_rules());
     let path = script(&f.dir.join("slow.sh"), "sleep 30\nexit 0");
@@ -690,9 +669,6 @@ fn a_pre_tool_script_that_times_out_or_cannot_run_fails_closed() {
 #[test]
 fn a_pre_tool_script_that_is_not_executable_or_dies_by_signal_fails_closed() {
     use std::os::unix::fs::PermissionsExt;
-    if !have_node() {
-        return;
-    }
     // Spawn error: the file exists but is not executable (EACCES), so it cannot run.
     let f = fx("pre-tool-noexec", ext_rules());
     let path = script(&f.dir.join("noexec.sh"), "exit 0");
@@ -721,9 +697,6 @@ fn a_pre_tool_script_that_is_not_executable_or_dies_by_signal_fails_closed() {
 #[test]
 fn allowing_one_exact_tool_call_does_not_allow_the_same_tool_with_a_changed_argument() {
     use loom_engine::Decision;
-    if !have_node() {
-        return;
-    }
     // Two `bash` calls through the real worker extension: command A, then command B (same tool,
     // changed argument), then A again. Each one reaches Loom's gate on its own.
     let f = fx("exact-action", serde_json::json!([

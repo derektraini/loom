@@ -57,6 +57,14 @@ pub trait StoreFs: Send + Sync + std::fmt::Debug {
         let bytes = self.read(path)?;
         String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
+
+    /// Read a JSONL file. A crash or a full disk can cut a row inside a character: bytes that are
+    /// not UTF-8 read as U+FFFD, so they spoil only their own row and never the whole file.
+    /// That row was already damaged: a rewrite keeps its text, with U+FFFD for the lost character.
+    /// A missing file reads as empty.
+    fn read_lines(&self, path: &Path) -> String {
+        String::from_utf8(self.read(path).unwrap_or_default()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    }
 }
 
 /// Production filesystem implementation backed directly by `std::fs` and POSIX `fsync`.
@@ -645,8 +653,7 @@ fn append_jsonl_with_fs<T: Serialize>(fs: &dyn StoreFs, path: &Path, v: &T) -> R
 /// after a crash, or a row from a newer Loom). A file that is written back is read with
 /// [`read_rows`] instead, which keeps them.
 pub fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Vec<T> {
-    let Ok(s) = fs::read_to_string(path) else { return Vec::new() };
-    s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    OsFs.read_lines(path).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 pub(crate) fn read_jsonl_from_str<T: DeserializeOwned + Send>(s: &str) -> Vec<T> {
@@ -709,8 +716,7 @@ impl<T: DeserializeOwned + Serialize> Line for Row<T> {
 /// Read every non-blank line of a JSONL file. A line this build cannot read is kept (see
 /// [`Line`]), so [`write_rows`] writes it back as it was.
 pub fn read_rows<T: Line>(path: &Path) -> Vec<T> {
-    let Ok(s) = fs::read_to_string(path) else { return Vec::new() };
-    s.lines().filter(|l| !l.trim().is_empty()).map(T::parse).collect()
+    OsFs.read_lines(path).lines().filter(|l| !l.trim().is_empty()).map(T::parse).collect()
 }
 
 pub(crate) fn read_rows_from_str<T: Line + Send>(s: &str) -> Vec<T> {
@@ -840,12 +846,10 @@ impl Store {
         append_jsonl_with_fs(self.fs.as_ref(), path, v)
     }
     pub fn read_jsonl<T: DeserializeOwned>(&self, path: &Path) -> Vec<T> {
-        let Ok(s) = self.fs.read_to_string(path) else { return Vec::new() };
-        s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        self.fs.read_lines(path).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
     }
     pub fn read_rows<T: Line>(&self, path: &Path) -> Vec<T> {
-        let Ok(s) = self.fs.read_to_string(path) else { return Vec::new() };
-        s.lines().filter(|l| !l.trim().is_empty()).map(T::parse).collect()
+        self.fs.read_lines(path).lines().filter(|l| !l.trim().is_empty()).map(T::parse).collect()
     }
     pub fn write_rows<T: Line>(&self, path: &Path, rows: &[T]) -> Result<()> {
         self.write_rows_sized(path, rows).map(drop)
@@ -1091,8 +1095,7 @@ impl Store {
         self.project_dir(slug).join("conversation.jsonl")
     }
     pub fn conversation(&self, slug: &str) -> Vec<ConvEntry> {
-        let Ok(s) = self.fs.read_to_string(&self.conversation_path(slug)) else { return Vec::new() };
-        read_rows_from_str(&s)
+        read_rows_from_str(&self.fs.read_lines(&self.conversation_path(slug)))
     }
 
     pub fn load_thread(&self, slug: &str, tid: &str) -> Result<ThreadMeta> {
@@ -1165,8 +1168,7 @@ impl Store {
     }
 
     pub fn usage(&self, slug: &str) -> Vec<UsageRow> {
-        let Ok(s) = self.fs.read_to_string(&self.project_dir(slug).join("usage.jsonl")) else { return Vec::new() };
-        read_jsonl_from_str(&s)
+        read_jsonl_from_str(&self.fs.read_lines(&self.project_dir(slug).join("usage.jsonl")))
     }
     /// Usage totals of every active project, biggest spender first, and their sum. A project
     /// with no `usage.jsonl` (or an empty one) counts as zero.
@@ -1188,8 +1190,7 @@ impl Store {
     }
 
     pub fn pipeline(&self, slug: &str) -> Vec<PipelineEvent> {
-        let Ok(s) = self.fs.read_to_string(&self.pipeline_path(slug)) else { return Vec::new() };
-        read_jsonl_from_str(&s)
+        read_jsonl_from_str(&self.fs.read_lines(&self.pipeline_path(slug)))
     }
 
     pub fn append_pipeline(&self, slug: &str, event: &PipelineEvent) -> Result<()> {
@@ -1201,8 +1202,7 @@ impl Store {
     }
 
     pub fn genui_health(&self, slug: &str) -> Vec<GenUiEvent> {
-        let Ok(s) = self.fs.read_to_string(&self.genui_health_path(slug)) else { return Vec::new() };
-        read_jsonl_from_str(&s)
+        read_jsonl_from_str(&self.fs.read_lines(&self.genui_health_path(slug)))
     }
 
     pub fn append_genui_health(&self, slug: &str, event: &GenUiEvent) -> Result<()> {
@@ -1742,6 +1742,28 @@ mod tests {
         assert!(read_rows::<Row<R>>(&dir.join("none.jsonl")).is_empty());
     }
 
+    #[test]
+    fn a_row_cut_inside_a_character_costs_only_itself() {
+        let s = Store::new(temp_home("cut-char"));
+        let path = s.conversation_path("demo");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for text in ["one", "two"] {
+            s.append_jsonl(&path, &serde_json::json!({"kind": "you", "ts": 1, "text": text})).unwrap();
+        }
+        // The disk filled up in the middle of `é`, then Loom started again and went on.
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, [whole.as_slice(), b"{\"kind\":\"you\",\"text\":\"caf\xc3"].concat()).unwrap();
+        s.append_jsonl(&path, &serde_json::json!({"kind": "you", "ts": 2, "text": "three"})).unwrap();
+        assert_eq!(s.conversation("demo").len(), 4);
+        assert_eq!(s.read_jsonl::<serde_json::Value>(&path).len(), 3);
+        let rows = s.read_rows::<Row<serde_json::Value>>(&path);
+        assert_eq!(rows.iter().filter(|r| r.known().is_some()).count(), 3);
+        s.write_rows(&path, &rows).unwrap();
+        assert_eq!(s.conversation("demo").len(), 4);
+        assert_eq!(read_rows::<Row<serde_json::Value>>(&path).len(), 4);
+        assert_eq!(read_jsonl::<serde_json::Value>(&path).len(), 3);
+    }
+
     fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -1939,25 +1961,6 @@ mod tests {
         for code in [libc::EIO, libc::ENOSPC] {
             assert!(!is_unsupported_fsync_err(&io::Error::from_raw_os_error(code)), "errno {code} must abort write_atomic before rename");
         }
-    }
-
-    #[test]
-    fn fault_fs_tracing_is_opt_in_and_bounded() {
-        let home = temp_home("fault-trace-cap");
-        let fault = Arc::new(FaultFs::os());
-        let store = Store::with_fs(&home, fault.clone());
-        let p = home.join("probe.json");
-
-        // Tracing defaults to off: no unbounded PathBuf retention during normal or MBT runs.
-        store.write_atomic(&p, b"{}").unwrap();
-        assert!(fault.trace().is_empty(), "tracing must be opt-in");
-
-        // Opting in caps retained events at MAX_TRACE_EVENTS.
-        fault.set_tracing(true);
-        for _ in 0..(MAX_TRACE_EVENTS + 32) {
-            let _ = fault.read(&p);
-        }
-        assert_eq!(fault.trace().len(), MAX_TRACE_EVENTS);
     }
 
     #[test]

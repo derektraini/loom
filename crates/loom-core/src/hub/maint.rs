@@ -1028,11 +1028,11 @@ impl Hub {
     /// `skip_teardown` (Delete Anyway), which never runs the failed teardown a second time.
     pub(crate) fn delete(&mut self, slug: &str, worktrees: DeleteWorktrees) {
         let remove = worktrees != DeleteWorktrees::Keep;
-        let dirty_before = if worktrees == DeleteWorktrees::RemoveWithoutTeardown { self.teardown_dirty.remove(slug) } else { None };
+        let teardown_left = if worktrees == DeleteWorktrees::RemoveWithoutTeardown { self.teardown_left.remove(slug) } else { None };
         if worktrees == DeleteWorktrees::Remove && self.preflight_teardown(slug) {
             return;
         }
-        self.delete_now(slug, remove, dirty_before);
+        self.delete_now(slug, remove, teardown_left);
     }
 
     /// Start the teardowns of a delete that removes worktrees. `false`: no repository has one, so
@@ -1054,9 +1054,9 @@ impl Hub {
         let spawned = std::thread::Builder::new().name(format!("loom-teardown-{slug}")).spawn(move || {
             let candidates = delete_candidates(&threads, &project.repos);
             let results = run_teardowns(&candidates, &slug_owned, &env, true);
-            let dirty = candidates.iter().filter(|c| c.3).map(|c| c.0.id.clone()).collect();
+            let left = candidates.iter().filter(|c| !c.3).filter_map(|c| Some((c.0.id.clone(), worktree_status(&c.1)?))).collect();
             let failures = candidates.iter().zip(results).filter_map(|(c, (_, warn))| warn.map(|w| (c.0.title.clone(), w))).collect();
-            let _ = tx.send(HubMsg::TeardownChecked { slug: slug_owned, failures, dirty });
+            let _ = tx.send(HubMsg::TeardownChecked { slug: slug_owned, failures, left });
         });
         if let Err(e) = spawned {
             self.toast(format!("Could not start the teardown ({e}). Retry."));
@@ -1065,19 +1065,19 @@ impl Hub {
     }
 
     /// The teardowns of a delete finished: go on, or hold the delete for the user's choice.
-    pub(crate) fn on_teardown_checked(&mut self, slug: &str, failures: Vec<(String, String)>, dirty: HashSet<String>) {
+    pub(crate) fn on_teardown_checked(&mut self, slug: &str, failures: Vec<(String, String)>, left: HashMap<String, String>) {
         if failures.is_empty() {
-            self.delete_now(slug, true, Some(dirty));
+            self.delete_now(slug, true, Some(left));
         } else {
-            self.teardown_dirty.insert(slug.to_owned(), dirty);
+            self.teardown_left.insert(slug.to_owned(), left);
             self.emit(UiEvent::DeleteBlocked { slug: slug.to_owned(), failures });
         }
     }
 
-    /// The delete itself. `dirty_before`: this delete's teardowns already ran, and these thread
-    /// ids held uncommitted changes before they did (what they left behind is theirs, not the
-    /// user's); `None` checks the worktrees now.
-    fn delete_now(&mut self, slug: &str, remove_worktrees: bool, dirty_before: Option<HashSet<String>>) {
+    /// The delete itself. `teardown_left`: this delete's teardowns already ran, and these thread
+    /// worktrees, clean before that, had this [`worktree_status`] right after. That much is the
+    /// teardown's to remove. Anything else that is there now is the user's, and keeps the worktree.
+    fn delete_now(&mut self, slug: &str, remove_worktrees: bool, teardown_left: Option<HashMap<String, String>>) {
         let running: HashSet<String> = self.projects.get(slug).map(|p| p.live.iter().filter(|(_, l)| l.in_turn || l.preparing).map(|(t, _)| t.clone()).collect()).unwrap_or_default();
         self.halt_project(slug);
         self.flush_checkpoints_for_project(slug);
@@ -1102,7 +1102,7 @@ impl Hub {
             repos,
             running,
             remove_worktrees,
-            dirty_before,
+            teardown_left,
             self_pid: std::process::id() as i32,
         };
         self.emit(UiEvent::ProjectGone { slug: slug.to_owned() });
@@ -2307,6 +2307,12 @@ pub(crate) enum DeleteWorktrees {
 /// whether it holds uncommitted changes.
 type Candidate<'a> = (&'a ThreadMeta, PathBuf, Option<Repo>, bool);
 
+/// Every uncommitted change in a worktree, each untracked file on its own line. Empty: clean.
+/// `None`: git could not tell.
+fn worktree_status(wt: &std::path::Path) -> Option<String> {
+    crate::git::git(wt, &["status", "--porcelain", "--untracked-files=all"]).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_owned())
+}
+
 fn delete_candidates<'a>(threads: &'a [ThreadMeta], repos: &[Repo]) -> Vec<Candidate<'a>> {
     threads
         .iter()
@@ -2317,7 +2323,7 @@ fn delete_candidates<'a>(threads: &'a [ThreadMeta], repos: &[Repo]) -> Vec<Candi
                 return None;
             }
             let repo = t.repo().and_then(|r| repos.iter().find(|x| x.name == r)).cloned();
-            let dirty = crate::git::git(&wt, &["status", "--porcelain"]).map(|o| !o.stdout.trim().is_empty()).unwrap_or(true);
+            let dirty = worktree_status(&wt).is_none_or(|s| !s.is_empty());
             Some((t, wt, repo, dirty))
         })
         .collect()
@@ -2374,7 +2380,7 @@ struct DeleteWorkerJob {
     repos: Vec<Repo>,
     running: HashSet<String>,
     remove_worktrees: bool,
-    dirty_before: Option<HashSet<String>>,
+    teardown_left: Option<HashMap<String, String>>,
     self_pid: i32,
 }
 
@@ -2394,12 +2400,12 @@ fn remove_clean_worktree(r: &Repo, t: &ThreadMeta, wt: &std::path::Path, ran_tea
 fn run_delete_project_worker(job: DeleteWorkerJob) {
     let mut toasts = Vec::new();
     let mut candidates = delete_candidates(&job.threads, &job.repos);
-    if let Some(before) = &job.dirty_before {
-        for c in candidates.iter_mut().filter(|c| !job.running.contains(&c.0.id)) {
-            c.3 = before.contains(&c.0.id);
+    if let Some(left) = &job.teardown_left {
+        for c in candidates.iter_mut().filter(|c| c.3 && !job.running.contains(&c.0.id)) {
+            c.3 = !left.get(&c.0.id).is_some_and(|after| worktree_status(&c.1).as_ref() == Some(after));
         }
     }
-    let ran_teardown = job.dirty_before.is_some();
+    let ran_teardown = job.teardown_left.is_some();
     let procs = job.remove_worktrees.then(crate::procs::ProcessTable::capture);
     let mut manifest = Vec::new();
     for (t, wt, repo, dirty) in candidates {

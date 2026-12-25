@@ -5,9 +5,25 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Projects with hundreds of threads stay smooth:** drawing a frame no longer slows with the square of the number of threads in the project, resolved ones included.
+- **Typing in the file viewer's chat works:** The message box next to an open file kept only the first letter when a thread was open behind it. It now keeps the focus while you type.
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
+- **Less idle work with many threads:** ten times a second, Loom checked every thread of every project for a free slot, even with no scheduled job due. It now checks only when a job is due.
+- **Lighter git work:** on a Mac that uses Apple's git, Loom starts the real git directly instead of going through the `/usr/bin/git` stub. Each of Loom's own git commands uses about a third of the CPU it did.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
 - **Long threads write far less to disk:** Loom no longer writes a thread's whole transcript again each time a tool finishes. It adds the result to the file and writes the file whole when the turn ends. Each result is still saved to disk before Loom goes on, so a power loss costs no more than before.
+- **Undo stays after a quick plan edit:** If you edited the Plan right after you pressed Undo, the new edit lost its own Undo button. It keeps it now.
+- **Threads finish their checks:** A thread is now told to stay in its turn until its build, tests or gate end, and to keep their exit codes visible. When a thread stops with a check still running or work not committed, the coordinator sends it back to finish.
+- **Shorter notes about question cards:** The coordinator names the thread and its recommended option, and leaves the reasons and the other options to the card.
+- **Tooling notes stay smooth:** the open Tooling notes list no longer reads the project's repositories from disk for each note on every frame.
+- **Commands inside another shell are checked:** `bash -c '…'`, `eval`, `env -S`, `$(…)`, backticks, `find -exec` and wrappers such as `timeout` and `xcrun` no longer hide a push, a merge or a delete outside the worktree from the permission guard.
+- **A `$` or backtick in a file name no longer skips the check:** Write, Edit and Read of `/etc/a$b` ask as `/etc/ab` does.
+- **Delete Anyway keeps new files:** a worktree where a file appeared after its teardown ran stays on disk.
+- **One damaged row no longer empties a conversation:** a row cut inside a character (a full disk, a crash) keeps the text that is left of it, and every other row still loads.
+- **Project Settings keeps changes made elsewhere:** leaving the page saves only what you edited, never an older goal or setup command.
+- **`loomctl update --stage-to` refuses a folder that is not Loom.app.** It used to delete what was there.
+- **A report that quotes a code block arrives whole.**
+- **Generated `Select`, `Radio` and `Segmented` controls take `{label, value}` options,** as the instructions to agents say.
 
 ## 0.14.0 (2026-12-24)
 

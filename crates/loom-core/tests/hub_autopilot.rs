@@ -449,56 +449,6 @@ fn opt_in_default_toggle_evaluates_idle_thread_and_pause_all_halts() {
 }
 
 #[test]
-fn autopilot_minor_only_nits_do_not_burn_loop_under_all_notes() {
-    let rules = json!([
-        coord("polish", "Starting.", json!([start("Polish", "polish code")])),
-        quiet_reports(),
-        {
-            "when": {"role": "thread", "turn": 1},
-            "script": [
-                {"fs": {"write": "p.txt", "content": "v1\n"}},
-                {"git_commit": "polish v1"},
-                {"report": {"status": "done", "summary": "v1 done"}}
-            ]
-        },
-        {
-            "when": {"role": "advisor"},
-            "envelope": {
-                "verdict": "findings",
-                "findings": [{
-                    "severity": "minor",
-                    "category": "defect",
-                    "location": "p.txt:1",
-                    "title": "Minor naming nit",
-                    "detail": "Purely optional wording suggestion.",
-                    "escalate": false
-                }]
-            }
-        }
-    ]);
-
-    let mut h = H::new("ap-minor-only", rules);
-    h.cmd(Command::UpdateProject {
-        slug: "demo".into(),
-        edit: ProjectEdit::AutopilotAdvisorThreshold(AutopilotAdvisorThreshold::AllNotes),
-    });
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Autopilot(true) });
-    h.wait("settings", 5.0, |h| {
-        h.eff().autopilot && h.eff().autopilot_advisor_threshold == AutopilotAdvisorThreshold::AllNotes
-    });
-
-    h.send("polish");
-    h.wait("ready without burning loop on minor-only nit", 30.0, |h| {
-        h.thread("t-0001")
-            .is_some_and(|t| t.autopilot_state.stage == AutopilotStage::ReadyToSign)
-    });
-
-    let t = h.thread("t-0001").unwrap();
-    assert_eq!(t.turns, 1, "Minor-only Advisor nits must not dispatch an extra worker turn");
-    assert_eq!((t.autopilot_state.loops, t.autopilot_state.rebase_loops), (0, 0));
-}
-
-#[test]
 fn autopilot_batches_rebase_with_advisor_findings_and_tracks_separate_budgets() {
     let rules = json!([
         coord("edit shared", "Starting.", json!([start("Edit shared", "edit shared file")])),

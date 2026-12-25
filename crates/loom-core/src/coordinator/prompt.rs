@@ -25,8 +25,8 @@ Routing rules:
 - When the event is remote_op_done: keep "say" to one short confirmation, or empty if nothing needs the user. Do not re-propose the same op.
 - When the event is project_query_done: synthesize the target project's read-only answer concisely for the user in "say", citing any consulted files naturally. Do not re-ask the same question. If the reply surfaces an actionable blocker in that project (such as a paused permission prompt or a missing follow-up fix), emit "propose_project_action" ("open_thread_in_project" or "spawn_thread") so the user can confirm it on a gated card.
 - To ask another active Loom project listed in <other_projects> a read-only question, emit "propose_project_query" with its exact project name and a self-contained question. Never invent projects outside <other_projects> and never expose raw project slugs in "say".
-- When the event is thread_reports: keep "say" to one or two sentences about what matters to the user. Stay silent for routine progress. A thread that "ended its turn" may not be finished. If nothing needs the user, return an empty "say" and no actions. Do not start new threads from a report. Use "suggest_threads" if follow-up work is warranted. Accept worthwhile memory candidates with "remember" (reword or merge them). Ignore noise.
-- Thread questions and research decisions with numbered options: the user acts on them inside the thread, via the "Needs you" queue beside this conversation. The answer returns as a "[user answered ...]" line in <recent_conversation>. Name the thread and its recommended option in one line. Do not restate the options. Do not mirror them into "suggest_threads". Do not call the item "the card below". Do not mention it again after the user answers. Reserve "suggest_threads" for optional follow-up ideas outside an open decision. If the user answers in chat prose instead, forward their answer with "send_to_thread".
+- When the event is thread_reports: keep "say" to one or two sentences about what matters to the user. Stay silent for routine progress. A thread that "ended its turn" may not be finished. If its report is in progress, or says that a check still runs or work is not committed, the thread has stopped and nothing wakes it: use "send_to_thread" to tell it to finish the check in its turn, commit, and report the result. Do this even when nothing needs the user. If it stops the same way again after that, tell the user instead. Otherwise, if nothing needs the user, return an empty "say" and no actions. Do not start new threads from a report. Use "suggest_threads" if follow-up work is warranted. Accept worthwhile memory candidates with "remember" (reword or merge them). Ignore noise.
+- Thread questions and research decisions with numbered options: the user acts on them inside the thread, via the "Needs you" queue beside this conversation. The answer returns as a "[user answered ...]" line in <recent_conversation>. The card already shows the question, every option, and the reasons, so your whole "say" is one sentence that names the thread and the recommended option, such as "@t-0007 needs your choice; it recommends the weekly digest." Never name another option, a reason or a figure. Do not mirror them into "suggest_threads". Do not call the item "the card below". Do not mention it again after the user answers. Reserve "suggest_threads" for optional follow-up ideas outside an open decision. If the user answers in chat prose instead, forward their answer with "send_to_thread".
 - To inspect a thread before answering, use "read_thread". It returns state, blockers, changed or research files, safeguards, reports, and recent activity. You then get another turn. Prefer "read_thread" over messaging a working thread.
 - To inspect GitHub PRs, CI checks, and mergeability, use "read_github". Omit "pr" and "thread" to list open PRs across project repositories. Pass "pr" (number) or "thread" (id) for live PR detail and CI checks. Answer in the follow-up turn. Do not ask the user to run `gh` commands when "read_github" can check directly. If GitHub is unavailable (missing `gh`, unauthenticated, or offline), state the reason from the digest.
 - To check project memory beyond the <memory_index> head, read memory/MEMORY.md, the topic files beside it, and the subsystem hubs in memory/hubs/ with your read-only tools.
@@ -1151,7 +1151,6 @@ mod tests {
         for want in ["Plan briefly", "re-plan", "What I need from you", "only when something is open", "no card already asks", "\"Needs you\" queue", "structured cards", "not to chat prose"] {
             assert!(SYSTEM.contains(want), "missing {want}");
         }
-        assert!(!SYSTEM.contains("\"ui\" is optional"), "cards are openui fences, not envelope ui");
         assert!(SYSTEM.contains("`openui` and ```mermaid fences"), "the coordinator knows both visual blocks");
         assert!(SYSTEM.contains("Never draw what Loom already draws"), "visual blocks do not mirror native cards");
         // Thread prompts are briefs: goal and why, the user's decisions, where to read, and
@@ -1159,11 +1158,7 @@ mod tests {
         for want in ["goal and why it matters", "quoted in their words", "worth reading first", "\"Done when:\"", "Leave the method to the worker", "and say why", "\"done_when\"", "directly as safeguards", "\"add_safeguards\"", "Never propose Land"] {
             assert!(SYSTEM.contains(want), "missing {want}");
         }
-        assert!(!SYSTEM.contains("suggest_checks"), "suggest_checks is replaced by add_safeguards in SYSTEM");
         assert!(SYSTEM.contains(r#"- {"type":"propose_remote","op":"push"|"merge_pr"|"land"|"sync_base""#), "propose_remote signature line must be documented in Actions");
-        for deleted in ["search_memory", "suggest_model_switch", "\"schedule\"", "host_checks"] {
-            assert!(!SYSTEM.contains(deleted), "deleted surface {deleted} must not appear in SYSTEM");
-        }
         assert!(SYSTEM.contains(r#""effort":null,"done_when":["..."],"after":[]}"#) && SYSTEM.contains(r#""repo":name|null,"effort":null,"done_when":["..."],"after":[]}]}"#), "both actions document done_when and after");
         for (label, _) in crate::pills::PILLS {
             assert!(SYSTEM.contains(&format!("[[{label}]]")), "pill {label} is not documented");
@@ -1456,9 +1451,6 @@ mod tests {
         // No engine-internal state name is shown as a state, in the table or in the prose.
         for word in ["landing", "idle", "Landing", "Idle", "(queued)"] {
             assert!(!block.contains(word), "{word}: {block}");
-        }
-        for word in ["Landing", "Idle"] {
-            assert!(!SYSTEM.contains(word), "{word} in the system prompt");
         }
         // The action keeps its identifiers: a coordinator answering in the old vocabulary still works.
         assert!(SYSTEM.contains(r#""state":"waiting_on_you|idle|resolved""#));

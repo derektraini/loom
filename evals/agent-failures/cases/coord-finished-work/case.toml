@@ -1,0 +1,3 @@
+role = "coordinator"
+title = "Control: a finished thread is left alone"
+seen = "not a failure; it catches a fix for coord-stranded-work that goes too far"

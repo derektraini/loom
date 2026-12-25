@@ -2060,27 +2060,6 @@ mod tests {
     }
 
     #[test]
-    fn advisor_first_batches_open_safeguards_into_advisor_fix_turn() {
-        let state = ThreadAutopilot::default();
-        let open = vec![check(1, Status::Open, None)];
-        assert_eq!(decide(&base_inputs(&open, None, &state)), Decision::RunAdvisor);
-
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Major, false, "src/lib.rs:10", "Race condition")],
-            ..AdvisorRecord::default()
-        };
-        let Decision::AddressAdvisor { prompt, .. } = decide(&base_inputs(&open, Some(&adv), &state)) else {
-            panic!("expected AddressAdvisor");
-        };
-        assert!(prompt.contains("Race condition"), "{prompt}");
-        assert!(prompt.contains("[1]"), "{prompt}");
-    }
-
-    #[test]
     fn fix_verification_batches_open_safeguards_into_one_turn() {
         let state = ThreadAutopilot::default();
         let open = vec![check(1, Status::Open, None)];
@@ -2113,6 +2092,7 @@ mod tests {
         let Decision::AddressAdvisor { prompt: adv_prompt, .. } = decide(&base_inputs(&checks, Some(&adv), &state)) else {
             panic!("expected AddressAdvisor");
         };
+        assert!(adv_prompt.contains("Race condition"), "{adv_prompt}");
         assert!(adv_prompt.contains("[1] (Open)"), "{adv_prompt}");
         assert!(adv_prompt.contains("[2] (Verified)"), "{adv_prompt}");
         assert!(adv_prompt.contains("become Stale on your new commit"), "{adv_prompt}");

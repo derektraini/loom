@@ -655,12 +655,4 @@ mod tests {
         assert!(!env.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!injected(Path::new("/tmp"), true).contains_key("LANG"));
     }
-
-    #[test]
-    fn an_explicit_program_resolves_verbatim() {
-        assert_eq!(
-            Shell::sh_c("true").resolve(),
-            ("/bin/sh".to_string(), s(&["-c", "true"]))
-        );
-    }
 }

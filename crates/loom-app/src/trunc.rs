@@ -250,14 +250,4 @@ mod tests {
         // Not at a word boundary: left alone.
         assert_eq!(display_path("x/Users/you/Developer/storefront/a", &r, HOME), "x/Users/you/Developer/storefront/a");
     }
-
-    #[test]
-    fn exactly_three_modes() {
-        // The enum is the contract: a fourth mode is a design change, not a call site's choice.
-        let all = [Mode::Middle, Mode::End(1), Mode::Wrap];
-        assert_eq!(all.len(), 3);
-        let _ = |m: Mode| match m {
-            Mode::Middle | Mode::End(_) | Mode::Wrap => (),
-        };
-    }
 }

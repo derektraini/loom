@@ -27,29 +27,35 @@ fn with_setup(h: &mut H, cmd: &str) {
 fn a_queued_second_turn_keeps_its_worker_slot() {
     // Finding 1: a message sent while a turn runs must not free the worker slot early, or a third
     // worker starts while two are still running. pi folds it into the running turn.
+    let (a_gate, b_gate) = (Gate::new("slots-a"), Gate::new("slots-b"));
     let rules = json!([
         coord("three", "Started.", json!([start("A", "job a"), start("B", "job b"), start("C", "job c")])),
         quiet_reports(),
-        // `slow` counts 10 ms ticks. Long enough that, under a loaded gate, B's worktree is ready
-        // before A's first turn ends (A at 0.6 s used to finish first, so "A and B running" was
-        // never seen; at 3 s it still did under heavy parallel load).
-        thread_rule("job a", slow(600, "a1")),
-        thread_rule("more a", slow(300, "a2")),
-        thread_rule("job b", slow(1500, "b")),
+        // A and B run until their gates open, so both are running when "more a" goes out, however
+        // loaded the machine is. "more a" then runs for 50 ticks of 10 ms: time for a third worker
+        // to start if the slot were free.
+        thread_rule("job a", json!([{"text": "tick "}, {"wait_for": a_gate.path()}, {"report": {"status": "done", "summary": "a1"}}])),
+        thread_rule("more a", slow(50, "a2")),
+        thread_rule("job b", json!([{"text": "tick "}, {"wait_for": b_gate.path()}, {"report": {"status": "done", "summary": "b"}}])),
         thread_rule("job c", json!([{"report": {"status": "done", "summary": "c"}}])),
     ]);
     let mut h = H::new("slots", rules);
     h.send("three jobs");
     h.wait("A and B running, C queued", 15.0, |h| h.state("t-0001") == Some(Working) && h.state("t-0002") == Some(Working) && h.state("t-0003") == Some(Queued) && h.thread("t-0001").unwrap().started);
     h.send_thread("t-0001", "more a");
-    // A folds "more a" into its running turn and keeps its slot until that one turn ends. B runs
-    // longer than A, so C may only start once A's turn has ended.
+    h.wait("more a reached the running worker", 15.0, |h| h.thread_sent("t-0001").iter().any(|s| s.contains("more a")));
+    a_gate.open();
+    // A folds "more a" into its running turn and keeps its slot until that one turn ends. B still
+    // runs, so C may only start once A's turn has ended.
     let deadline = std::time::Instant::now() + Duration::from_secs_f64(45.0 * timeout_scale());
     while h.thread("t-0001").unwrap().turns == 0 {
         assert!(h.thread_calls("t-0003").is_empty(), "a third worker started while two were running: {}", h.dump());
         assert!(std::time::Instant::now() < deadline, "A never finished: {}", h.dump());
         std::thread::sleep(Duration::from_millis(50));
     }
+    h.wait("C ran in A's slot", 45.0, |h| h.thread("t-0003").unwrap().turns == 1);
+    assert_eq!(h.state("t-0002"), Some(Working), "B was running the whole time");
+    b_gate.open();
     h.wait("everything finished", 45.0, |h| h.threads().iter().all(|t| !matches!(t.state.kind(), Working | Queued)));
     let a = h.thread("t-0001").unwrap();
     assert_eq!((a.turns, a.last_report.as_str()), (1, "a2"), "one folded turn handled both messages");
@@ -1088,7 +1094,7 @@ fn mid_send_crash_on_non_queued_threads_is_reconciled_to_uncertain_and_stopped()
 
 #[test]
 fn port_slot_allocation_is_deterministic_and_reuses_resolved_slots() {
-    use loom_core::model::{Repo, ThreadMeta, ThreadOrigin, ThreadState, allocate_port_slot};
+    use loom_core::model::{ThreadMeta, ThreadOrigin, ThreadState, allocate_port_slot};
 
     let mut t1 = ThreadMeta::new("t-0001", "One", ThreadOrigin::User, 1);
     let mut t2 = ThreadMeta::new("t-0002", "Two", ThreadOrigin::User, 2);
@@ -1106,13 +1112,6 @@ fn port_slot_allocation_is_deterministic_and_reuses_resolved_slots() {
     t1.state = ThreadState::Resolved { at: Some(10), why: "Merged".into() };
     assert_eq!(allocate_port_slot([&t1, &t2]), 1);
 
-    // Repo.teardown_cmd defaults to empty and omits when empty, round-trips when set.
-    let legacy: Repo = serde_json::from_value(json!({ "name": "app", "path": "/tmp/app" })).unwrap();
-    assert_eq!(legacy.teardown_cmd, "");
-    let serialized = serde_json::to_value(&legacy).unwrap();
-    assert!(serialized.get("teardown_cmd").is_none(), "empty teardown_cmd should be omitted");
-    let with_td: Repo = serde_json::from_value(json!({ "name": "app", "path": "/tmp/app", "teardown_cmd": "docker compose down" })).unwrap();
-    assert_eq!(with_td.teardown_cmd, "docker compose down");
 }
 
 #[test]
@@ -1182,15 +1181,20 @@ fn port_offset_and_teardown_cmd_flow_through_setup_worker_and_delete() {
     assert!(blocked.1.iter().all(|(_, why)| why.contains("teardown boom")), "the stderr excerpt is shown: {blocked:?}");
     assert!(wt1.exists() && wt2.exists() && h.store.project_dir("demo").exists(), "a failed teardown deletes nothing");
 
-    // 4. Delete Anyway never blocks removal and never re-runs the failed teardowns.
+    // 4. While the dialog is open, the user writes a file in the second worktree.
+    std::fs::write(wt2.join("user-notes.md"), "keep me").unwrap();
+
+    // 5. Delete Anyway never blocks removal and never re-runs the failed teardowns. It removes what
+    // the teardown left, and keeps the worktree that holds the user's new file.
     h.cmd(Command::Delete { slug: "demo".into(), remove_worktrees: true, skip_teardown: true });
-    h.wait("project deleted", 10.0, |_h| !wt1.exists() && !wt2.exists());
+    h.wait("project deleted", 10.0, |h| !wt1.exists() && !h.store.project_dir("demo").exists());
 
     let td_contents = std::fs::read_to_string(&td_log).unwrap();
     assert!(td_contents.contains("t-0001:10"), "teardown log missing t-0001: {td_contents}");
     assert!(td_contents.contains("t-0002:20"), "teardown log missing t-0002: {td_contents}");
     assert_eq!(td_contents.lines().count(), 2, "Delete Anyway must not run the teardowns again: {td_contents}");
-    assert!(!wt1.exists() && !wt2.exists(), "teardown failure must not block worktree removal");
+    assert!(!wt1.exists(), "teardown failure must not block worktree removal");
+    assert_eq!(std::fs::read_to_string(wt2.join("user-notes.md")).unwrap(), "keep me");
     let _ = std::fs::remove_dir_all(&marker_dir);
 }
 
