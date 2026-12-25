@@ -715,11 +715,10 @@ fn search_files<F: Fn() -> bool + Sync>(
         if is_stale() {
             return None;
         }
-        let path = match &sources[i] {
-            SearchSource::Coordinator => store.conversation_path(slug),
-            SearchSource::Thread { tid, .. } => store.transcript_path(slug, tid),
+        let raw = match &sources[i] {
+            SearchSource::Coordinator => store.fs().read_lines(&store.conversation_path(slug)),
+            SearchSource::Thread { tid, .. } => store.transcript_text(slug, tid).unwrap_or_default(),
         };
-        let raw = store.fs().read_lines(&path);
         if raw.len() > split_bytes {
             return Some((Some(raw), Vec::new()));
         }
