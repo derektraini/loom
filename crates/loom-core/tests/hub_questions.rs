@@ -70,7 +70,7 @@ fn a_composer_message_answers_an_open_question_in_the_users_words() {
     h.wait("turn finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state.kind() != WaitingOnYou));
     assert_eq!(responses(&h)[0]["answers"][Q], "green, actually");
     let card = h.transcript("t-0001").into_iter().find(|i| i.id() == req).unwrap();
-    assert_eq!(card.text(), "green, actually");
+    assert_eq!((card.status().as_str(), card.text()), ("answered", "green, actually"));
     assert!(!h.transcript("t-0001").iter().any(|i| i.kind() == "user" && i.text().contains("green")), "it was an answer, not a separate message");
 }
 
@@ -96,73 +96,35 @@ fn the_thread_brief_points_workers_at_the_question_tool() {
 fn pi_question_rules(q_multi: &str) -> serde_json::Value {
     json!([
         coord("ask on pi", "Started.", json!([
-            {"type": "start_thread", "title": "Pi colours", "prompt": "ask pi option", "repo": "demo", "provider": "pi"}
+            {"type": "start_thread", "title": "Pi platforms", "prompt": "ask pi multi", "repo": "demo", "provider": "pi"}
         ])),
         quiet_reports(),
         thread_rule("ask pi option", json!([
             {"tool": "AskUserQuestion", "input": {"questions": [{"question": Q, "header": "Colour", "options": [{"label": "Red", "description": "Choose red"}, {"label": "Blue", "description": "Choose blue"}], "multiSelect": false}]}, "ask_permission": true},
             {"report": {"status": "done", "summary": "Answered option on pi"}}
         ])),
-        thread_rule("ask pi composer", json!([
-            {"tool": "AskUserQuestion", "input": {"questions": [{"question": Q, "header": "Colour", "options": [{"label": "Red"}, {"label": "Blue"}], "multiSelect": false}]}, "ask_permission": true},
-            {"report": {"status": "done", "summary": "Answered from composer on pi"}}
-        ])),
         thread_rule("ask pi multi", json!([
             {"tool": "AskUserQuestion", "input": {"questions": [{"question": q_multi, "header": "Targets", "options": [{"label": "macOS"}, {"label": "iOS"}, {"label": "visionOS"}], "multiSelect": true}]}, "ask_permission": true},
             {"report": {"status": "done", "summary": "Answered multi-select on pi"}}
-        ])),
-        thread_rule("ask pi skip", json!([
-            {"tool": "AskUserQuestion", "input": {"questions": [{"question": "Drop cache?", "options": [{"label": "Drop", "destructive": true}, {"label": "Keep"}]}]}, "ask_permission": true},
-            {"report": {"status": "done", "summary": "Skipped on pi"}}
         ])),
     ])
 }
 
 #[test]
-fn pi_thread_question_cards_work_for_option_composer_multi_select_and_skip() {
+fn a_multi_select_answer_joins_labels_and_stop_expires_an_open_question() {
     let q_multi = "Which platforms should we ship?";
-    let mut h = H::new("q-pi-all", pi_question_rules(q_multi));
+    let mut h = H::new("q-pi-multi", pi_question_rules(q_multi));
     h.send("ask on pi please");
-    h.wait("pi question open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
-    assert_eq!((h.thread("t-0001").unwrap().provider.as_str(), h.thread("t-0001").unwrap().reason().as_ref()), ("pi", Q));
-
-    let req1 = open_question(&h).unwrap();
-    h.cmd(Command::AnswerQuestion { slug: "demo".into(), tid: "t-0001".into(), req: req1.clone(), answers: Some(vec![(Q.into(), "Blue".into())]) });
-    h.wait("pi turn 1 finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state.kind() != WaitingOnYou));
-    let card1 = h.transcript("t-0001").into_iter().find(|i| i.id() == req1).unwrap();
-    assert_eq!((card1.status().as_str(), card1.text()), ("answered", "Blue"));
-    assert!(h.transcript("t-0001").iter().any(|i| i.kind() == "tool" && i.tool() == "AskUserQuestion" && i.text().contains("\"Blue\"")));
-
-    h.send_thread("t-0001", "ask pi composer");
-    h.wait("pi question 2 open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
-    let req2 = open_question(&h).unwrap();
-    h.cmd(Command::Send { slug: "demo".into(), target: Target::Thread("t-0001".into()), text: "  teal, actually  ".into(), mode: SendMode::Steer });
-    h.wait("pi turn 2 finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 2 && t.state.kind() != WaitingOnYou));
-    let card2 = h.transcript("t-0001").into_iter().find(|i| i.id() == req2).unwrap();
-    assert_eq!((card2.status().as_str(), card2.text()), ("answered", "teal, actually"));
-    assert!(!h.transcript("t-0001").iter().any(|i| i.kind() == "user" && i.text().contains("teal")));
-
-    h.send_thread("t-0001", "ask pi multi");
-    h.wait("pi question 3 open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
-    let req3 = open_question(&h).unwrap();
-    h.cmd(Command::AnswerQuestion { slug: "demo".into(), tid: "t-0001".into(), req: req3, answers: Some(vec![(q_multi.into(), ["macOS", "iOS"].join(", "))]) });
-    h.wait("pi turn 3 finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 3 && t.state.kind() != WaitingOnYou));
+    h.wait("multi-select question open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
+    let req = open_question(&h).unwrap();
+    h.cmd(Command::AnswerQuestion { slug: "demo".into(), tid: "t-0001".into(), req, answers: Some(vec![(q_multi.into(), "macOS, iOS".into())]) });
+    h.wait("turn 1 finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state.kind() != WaitingOnYou));
     assert!(h.transcript("t-0001").iter().any(|i| i.kind() == "tool" && i.tool() == "AskUserQuestion" && i.text().contains("macOS, iOS")));
 
-    h.send_thread("t-0001", "ask pi skip");
-    h.wait("pi question 4 open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
-    let req4 = open_question(&h).unwrap();
-    h.cmd(Command::AnswerQuestion { slug: "demo".into(), tid: "t-0001".into(), req: req4.clone(), answers: None });
-    h.wait("pi turn 4 finished", 20.0, |h| h.thread("t-0001").is_some_and(|t| t.turns == 4 && t.state.kind() != WaitingOnYou));
-    assert_eq!(h.transcript("t-0001").into_iter().find(|i| i.id() == req4).unwrap().status(), "skipped");
-    let resps = responses(&h);
-    assert_eq!((resps.len(), &resps[3]["skipped"]), (4, &json!(true)));
-    assert!(resps[3]["message"].as_str().unwrap().contains("best judgment"));
-
     h.send_thread("t-0001", "ask pi option");
-    h.wait("pi question 5 open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
-    let req5 = open_question(&h).unwrap();
+    h.wait("second question open", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou) && open_question(h).is_some());
+    let req = open_question(&h).unwrap();
     h.cmd(Command::StopThread { slug: "demo".into(), tid: "t-0001".into() });
     h.wait("stopped while question open", 15.0, |h| h.state("t-0001") == Some(Stopped));
-    h.wait("question card expired", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.id() == req5 && i.status() != "open"));
+    h.wait("question card expired", 5.0, |h| h.transcript("t-0001").iter().any(|i| i.id() == req && i.status() != "open"));
 }

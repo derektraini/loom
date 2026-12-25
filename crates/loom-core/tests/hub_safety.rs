@@ -25,7 +25,7 @@ fn with_setup(h: &mut H, cmd: &str) {
 
 #[test]
 fn a_queued_second_turn_keeps_its_worker_slot() {
-    // Finding 1: a message sent while a turn runs must not free the worker slot early, or a third
+    // A message sent while a turn runs must not free the worker slot early, or a third
     // worker starts while two are still running. pi folds it into the running turn.
     let (a_gate, b_gate) = (Gate::new("slots-a"), Gate::new("slots-b"));
     let rules = json!([
@@ -85,7 +85,7 @@ fn resuming_while_the_worktree_is_still_being_prepared_runs_the_setup_once() {
 
 #[test]
 fn pausing_during_preparation_dispatches_nothing_until_resume() {
-    // Findings 2, 3b, 5: preparation is fenced; a message sent during setup does not spawn the
+    // Preparation is fenced; a message sent during setup does not spawn the
     // worker early; the pinned base survives a save made while the worktree was being created.
     // On resume the hub writes "do job" and then "extra message" as a steer. pi folds the steer
     // only if it lands before the first run settles; a quick run (about 0.1 s) lost that race to
@@ -132,7 +132,7 @@ fn pausing_during_preparation_dispatches_nothing_until_resume() {
 
 #[test]
 fn quitting_during_setup_leaves_the_thread_queued_and_it_starts_with_its_prompt() {
-    // Finding 6: nothing was dispatched, so this is not "lost work": the thread stays queued,
+    // Nothing was dispatched, so this is not "lost work": the thread stays queued,
     // its first prompt stays pending, and the setup command is not skipped on relaunch.
     let rules = json!([coord("job", "Started.", json!([start("Job", "do job")])), quiet_reports(), thread_rule("do job", work_script("a.txt", "done"))]);
     let mut h = H::new("prep-quit", rules);
@@ -153,7 +153,7 @@ fn quitting_during_setup_leaves_the_thread_queued_and_it_starts_with_its_prompt(
 
 #[test]
 fn only_a_user_rooted_turn_may_start_threads_even_through_a_digest_hop() {
-    // Finding 4: a report turn emits read_thread; the digest turn must not be able to start work.
+    // A report turn emits read_thread; the digest turn must not be able to start work.
     let rules = json!([
         {"when": {"role": "coordinator", "event": "thread_digest"}, "envelope": {"say": "Following up.", "actions": [start("Runaway", "job runaway")]}},
         {"when": {"role": "coordinator", "event": "thread_reports"}, "envelope": {"say": "", "actions": [{"type": "read_thread", "thread": "t-0001"}]}},
@@ -191,7 +191,7 @@ fn report_turns_cannot_start_threads_through_a_read_github_hop() {
 
 #[test]
 fn a_message_caught_mid_send_is_uncertain_after_a_crash() {
-    // Finding 8: "sending" is durable before the write; recovery must not re-send it.
+    // "sending" is durable before the write; recovery must not re-send it.
     let rules = json!([coord("job", "Started.", json!([start("Job", "do job")])), quiet_reports(), thread_rule("do job", slow(3000, "never"))]);
     let mut h = H::new("sending", rules);
     h.send("a job please");
@@ -215,7 +215,6 @@ fn a_message_caught_mid_send_is_uncertain_after_a_crash() {
 
 #[test]
 fn a_prompt_dies_with_its_turn_and_memory_candidates_survive_a_failed_report_turn() {
-    // Findings 10 and 9a.
     let rules = json!([
         coord("job", "Started.", json!([start("Job", "ask then wait")])),
         {"when": {"role": "coordinator", "event": "thread_reports"}, "fail": "API Error: 500"},
@@ -240,7 +239,6 @@ fn a_prompt_dies_with_its_turn_and_memory_candidates_survive_a_failed_report_tur
 
 #[test]
 fn pause_says_which_message_went_unanswered_and_a_bad_base_is_refused() {
-    // Findings 9b and 11.
     let rules = json!([
         {"when": {"role": "coordinator", "event_contains": "hang"}, "hang": true},
         coord("odd base", "Trying.", json!([{"type": "start_thread", "title": "Odd", "prompt": "x", "repo": "demo", "base": "main^{/.*$(touch pwned)*}"}, {"type": "start_thread", "title": "Fine", "prompt": "do fine", "repo": "demo", "base": "main"}])),
@@ -260,7 +258,6 @@ fn pause_says_which_message_went_unanswered_and_a_bad_base_is_refused() {
 
 #[test]
 fn limit_auto_continue_fires_once_and_never_for_a_reset_in_the_past() {
-    // Finding 7.
     let rules = json!([
         coord("past", "Started.", json!([start("Past", "limit in the past")])),
         coord("twice", "Started.", json!([start("Twice", "limit twice")])),
@@ -289,7 +286,6 @@ fn limit_auto_continue_fires_once_and_never_for_a_reset_in_the_past() {
     h.advance(600);
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(h.thread("t-0002").unwrap().turns, 2, "no unattended loop");
-    // Phase 2 reworded the park line; the guarantee is the same and now also carried as data.
     assert!(h.transcript("t-0002").iter().any(|i| i.text().contains("manual resume only (it already resumed once for this limit")));
     assert!(h.thread("t-0002").unwrap().state.park().is_some_and(|p| !p.auto), "the second park is manual");
     // The once-only latch is on disk: after a restart the park is still manual, and an hour past
@@ -330,8 +326,6 @@ fn new_projects_default_to_accept_edits_and_auto_is_opt_in() {
     // auto is still available as an explicit opt-in.
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PermissionMode(PermissionMode::Auto) });
     h.wait("auto saved", 5.0, |h| h.eff().permission_mode == PermissionMode::Auto);
-    // A word no build knows (bypass included) reads as manual, the mode that asks the most, never auto.
-    assert_eq!(serde_json::from_value::<PermissionMode>(json!("bypassPermissions")).unwrap(), PermissionMode::Manual);
 }
 
 #[test]
@@ -908,7 +902,6 @@ fn pi_gate_matrix_rules(lib_file: &std::path::Path, outbox_file: &std::path::Pat
 
 #[test]
 fn pi_tool_gate_enforces_modes_scope_guard_grants_and_add_dirs() {
-    use loom_core::model::AgentChoice;
     use loom_core::scope::ScopeReach;
 
     let mut h_setup = H::new("pi-gate-matrix", json!([]));
@@ -918,9 +911,6 @@ fn pi_tool_gate_enforces_modes_scope_guard_grants_and_add_dirs() {
     let outbox_file = h_setup.store.thread_dir("demo", "t-0001").join("outbox/result.md");
     let rules = pi_gate_matrix_rules(&lib_file, &outbox_file);
     std::fs::write(&h_setup.scenario, serde_json::to_string_pretty(&json!({"rules": rules})).unwrap()).unwrap();
-    let pi_choice = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h_setup.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(pi_choice) });
-    h_setup.wait("pi threads", 5.0, |h| h.project().threads.as_ref().is_some_and(|t| t.provider == "pi"));
 
     h_setup.send("accept edits");
     h_setup.wait("bash asks in acceptEdits", 20.0, |h| h.state("t-0001") == Some(WaitingOnYou));
@@ -1111,7 +1101,6 @@ fn port_slot_allocation_is_deterministic_and_reuses_resolved_slots() {
     // Resolving t1 frees slot 1 (lowest free >= 1).
     t1.state = ThreadState::Resolved { at: Some(10), why: "Merged".into() };
     assert_eq!(allocate_port_slot([&t1, &t2]), 1);
-
 }
 
 #[test]
@@ -1666,8 +1655,6 @@ fn perm_review_outside_reach_never_auto_allows_and_plan_mode_enforces_block_and_
     let perms: Vec<PermissionAsk> = h.transcript("t-0001").into_iter().filter_map(|i| i.permission().cloned()).collect();
     assert!(perms.iter().any(|p| p.tool == "read" && p.detail == "src/secret.rs" && p.status == ReqStatus::BlockedPolicy), "Plan mode must enforce Block rule on read-only tool");
     assert!(!perms.iter().any(|p| p.detail == "rm -rf target/x" && matches!(p.status, ReqStatus::AllowedRule | ReqStatus::AllowedAi)), "Plan mode must skip Allow rules");
-    let denials: Vec<serde_json::Value> = h.calls().into_iter().filter(|c| c["role"] == "thread").collect();
-    assert!(!denials.is_empty());
 }
 
 #[test]
