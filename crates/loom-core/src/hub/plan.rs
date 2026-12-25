@@ -237,9 +237,7 @@ impl Hub {
     pub(crate) fn on_plan_goal_refreshed(&mut self, slug: &str, result: Result<TurnEnd, String>) {
         let proposed = match result {
             Ok(end) if matches!(end.reason, EndReason::Completed) => {
-                let raw = end.structured.or_else(|| crate::coordinator::envelope::json_from_text(&end.final_text));
-                let goal = raw.as_ref().and_then(|v| v.get("goal")).and_then(serde_json::Value::as_str).map(str::trim);
-                let parsed = goal.filter(|s| !s.is_empty()).map(str::to_owned);
+                let parsed = proposed_goal(&end);
                 if parsed.is_none() {
                     self.toast("Goal refresh returned an unexpected response.");
                 }
@@ -704,4 +702,24 @@ fn format_threads_for_scan<'a>(threads: impl Iterator<Item = &'a ThreadMeta>) ->
     active.sort_by_key(|t| std::cmp::Reverse(t.updated));
     done.sort_by_key(|t| std::cmp::Reverse(t.updated));
     active.into_iter().chain(done).take(PLAN_SCAN_MAX_THREADS).map(format_thread_line).collect()
+}
+
+/// The goal in a finished reply: from its structured value, else from JSON in its text.
+fn proposed_goal(end: &TurnEnd) -> Option<String> {
+    let goal = |v: &serde_json::Value| v.get("goal")?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    end.structured.as_ref().and_then(goal).or_else(|| goal(&crate::coordinator::envelope::json_from_text(&end.final_text)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_goal_in_the_text_is_used_when_the_structured_reply_has_none() {
+        let end = |structured: serde_json::Value, text: &str| TurnEnd { reason: EndReason::Completed, final_text: text.into(), structured: Some(structured), usage: Default::default(), exit_code: Some(0) };
+        assert_eq!(proposed_goal(&end(serde_json::json!({}), r#"{"goal": "From text"}"#)).as_deref(), Some("From text"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({"goal": " "}), r#"{"goal": "From text"}"#)).as_deref(), Some("From text"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({"goal": "Structured"}), r#"{"goal": "From text"}"#)).as_deref(), Some("Structured"));
+        assert_eq!(proposed_goal(&end(serde_json::json!({}), "no goal")), None);
+    }
 }

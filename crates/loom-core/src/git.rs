@@ -28,7 +28,11 @@ pub struct Out {
 
 /// A git command in `dir`, without hooks, prompts or optional locks.
 pub(crate) fn git_cmd(dir: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
-    let mut cmd = Command::new(loom_engine::resolve::git_program());
+    git_cmd_with(loom_engine::resolve::git_program(), dir, args)
+}
+
+fn git_cmd_with(program: PathBuf, dir: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
+    let mut cmd = Command::new(program);
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"])
@@ -56,12 +60,17 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<Out> {
     git_with_path(dir, None, args)
 }
 
-/// Like [`git`], with `path` as `PATH` for git and its credential helpers when provided.
+/// Like [`git`]. With a `path`, runs the `git` found there, as [`fetch_ref`] does, and gives it to
+/// git's credential helpers as `PATH`.
 pub(crate) fn git_with_path(dir: &Path, path: Option<&str>, args: &[&str]) -> Result<Out> {
-    let mut cmd = git_cmd(dir, args);
-    if let Some(p) = path {
-        cmd.env("PATH", p);
-    }
+    let mut cmd = match path {
+        Some(p) => {
+            let mut cmd = git_cmd_with("git".into(), dir, args);
+            cmd.env("PATH", p);
+            cmd
+        }
+        None => git_cmd(dir, args),
+    };
     // Spawns are serialized app-wide: see `loom_engine::proc::spawn_locked`.
     let out = loom_engine::proc::output_locked(&mut cmd)
         .with_context(|| format!("run git {}", args.join(" ")))?;
@@ -2394,6 +2403,18 @@ pub(crate) mod tests {
         fs::write(dir.join("README.md"), "hello\n").unwrap();
         run(&["add", "-A"]);
         run(&["commit", "-q", "-m", "init"]);
+    }
+
+    #[test]
+    fn a_given_path_also_picks_the_git_that_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_home("git-with-path");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("git"), "#!/bin/sh\necho picked\n").unwrap();
+        fs::set_permissions(dir.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let out = git_with_path(&dir, Some(&dir.to_string_lossy()), &["status"]).unwrap();
+        assert_eq!(out.stdout.trim(), "picked");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn commit(dir: &Path, file: &str, content: &str, msg: &str) {
