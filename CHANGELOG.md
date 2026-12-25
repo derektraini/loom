@@ -5,6 +5,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 ## Unreleased (on `main`)
 
+- **Projects with hundreds of threads stay smooth:** drawing a frame no longer slows with the square of the number of threads in the project, resolved ones included.
 - **Typing in the file viewer's chat works:** The message box next to an open file kept only the first letter when a thread was open behind it. It now keeps the focus while you type.
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **Less idle work with many threads:** ten times a second, Loom checked every thread of every project for a free slot, even with no scheduled job due. It now checks only when a job is due.
