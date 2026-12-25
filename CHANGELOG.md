@@ -7,6 +7,7 @@ What changed for someone who uses Loom, newest first. Releases, with their relea
 
 - **`pi` from Homebrew:** Loom runs on the `pi` package (`brew install pi-coding-agent`, then `/login`). The default models are `google/gemini-4-argon` for the coordinator and `anthropic/claude-opus-5-5` for threads and the Advisor.
 - **No Homebrew cask:** Loom installs with the one-line installer or the release DMG, and `loomctl update` upgrades it. The `loom-studio` cask and its tap steps are gone. `pi` still installs from Homebrew.
+- **Long threads write far less to disk:** Loom no longer writes a thread's whole transcript again each time a tool finishes. It adds the result to the file and writes the file whole when the turn ends. If your Mac loses power during a turn, the last tool results of that turn can be missing. What you sent is still saved at once.
 
 ## 0.14.0 (2026-12-24)
 

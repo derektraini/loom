@@ -11,7 +11,7 @@
 | `hub/` | The single-threaded hub actor. Its files are listed in the next table. |
 | `html_review.rs` | Shared ephemeral dual-origin loopback HTTP server (`bar_port` + `content_port`) and resolver for reviewing thread-owned HTML artifacts (used by `loom-app`). |
 | `model.rs` | Plain serde data types for projects, threads, conversation entries, transcripts, and settings. |
-| `store.rs` | Plain JSON and JSONL persistence under `LOOM_HOME` with no database. Includes `StoreFs`, `OsFs`, and `FaultFs` for deterministic `EIO` and partial-write crash tests. |
+| `store.rs` | Plain JSON and JSONL persistence under `LOOM_HOME` with no database. Includes `StoreFs`, `OsFs`, and `FaultFs` for deterministic `EIO` and partial-write crash tests. While a turn runs, `transcript.jsonl` gets a finished tool call as an appended row marked `"supersedes":true`; `fold_transcript`, which every reader uses, puts it in the place of the row with its `n`, and the end of the turn writes the file whole. |
 | `clock.rs` | Injectable wall + monotonic `Clock` trait (`MonoInstant`, `SystemClock`, `ManualClock`) so Hub timers (stall watchdog, stop grace, retry backoff, away catch-up) advance deterministically without wall-clock sleeps. |
 | `logstream.rs` | Pure log-line model for the log card. Parses JSON lines, logfmt, `·`-separated, and plain output into levels and fields inside a bounded stream. |
 | `thread_fsm.rs` | The pure `step(state, event) -> (state, reason)` table for thread display states. |

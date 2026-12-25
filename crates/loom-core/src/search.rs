@@ -585,7 +585,7 @@ pub fn search_project(
         if is_stale() {
             return None;
         }
-        if let Ok(raw) = store.fs().read_to_string(&store.transcript_path(slug, tid))
+        if let Some(raw) = store.transcript_text(slug, tid)
             && !raw.is_empty()
         {
             files.push((SearchSource::Thread { tid: tid.clone(), title: title.clone() }, raw));
