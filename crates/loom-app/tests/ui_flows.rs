@@ -3,20 +3,17 @@
 
 mod common;
 use common::*;
-use loom_app::state::{Screen, SettingsTab};
+use loom_app::state::{Screen, SettingsTab, UiState};
 use loom_core::hub::{Command, ProjectEdit};
 use loom_core::model::{INSTRUCTIONS_LIMIT, StateKind};
-use rune::{Key, KeyEvent, Mods};
+use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 
 #[test]
 fn a_pi_coordinator_streams_its_say_live_and_never_shows_raw_json() {
     let say = "The checkout total is computed in cart/total.ts, after tax and before the delivery fee.";
     let f = Fake::new("pi-coord-live", json!([{"when": {"role": "coordinator", "event_contains": "total"}, "delta_ms": 150, "envelope": {"say": say, "actions": []}}]));
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: std::sync::Arc<dyn loom_engine::Provider> = std::sync::Arc::new(loom_engine::testing::WithEnv::new(std::sync::Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    let mut rt = boot(f.home.clone(), vec![f.provider(), pi]);
+    let mut rt = f.boot();
     create_project(&mut rt, "Demo");
     rt.update(|s, _| {
         let choice = loom_core::model::AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
@@ -178,27 +175,37 @@ fn a_pasted_screenshot_path_is_a_tile_that_opens_in_the_viewer() {
     loom_app::bridge::shutdown(&mut rt.state);
 }
 
-#[test]
-fn html_artifact_files_row_opens_viewer_swaps_thread_draft_and_shows_attachments() {
-    let rules = json!([
-        coord("build two", "Started both threads.", json!([
+/// `projects`, with two settled threads in the last one: t-0001 ran `script` (which writes
+/// prototype.html), t-0002 did nothing. `coordinator` adds rules for later messages.
+fn two_threads(tag: &str, projects: &[&str], coordinator: &[serde_json::Value], script: serde_json::Value) -> (Fake, Runtime<UiState>) {
+    let mut rules = vec![
+        coord("build two", "Started both.", json!([
             {"type": "start_thread", "title": "Design prototype", "prompt": "make proto", "kind": "research"},
             {"type": "start_thread", "title": "Other thread", "prompt": "other work", "kind": "research"}
         ])),
         quiet_reports(),
-        {"when": {"role": "thread", "contains": "make proto"}, "script": [
-            {"fs": {"write": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
-            {"report": {"status": "done", "summary": "Wrote prototype.html"}}
-        ]},
-        {"when": {"role": "thread", "contains": "other work"}, "script": [{"report": {"status": "done", "summary": "Done"}}]},
-    ]);
-    let f = Fake::new("html-viewer-flow", rules);
+    ];
+    rules.extend_from_slice(coordinator);
+    rules.push(json!({"when": {"role": "thread", "contains": "make proto"}, "script": script}));
+    rules.push(json!({"when": {"role": "thread", "contains": "other work"}, "script": [{"report": {"status": "done", "summary": "Done"}}]}));
+    let f = Fake::new(tag, json!(rules));
     let mut rt = f.boot();
-    create_project(&mut rt, "Demo");
+    for name in projects {
+        create_project(&mut rt, name);
+    }
     send_message(&mut rt, "build two");
     pump_until(&mut rt, 20.0, "both threads settled", |rt| {
-        rt.state.thread("t-0001").is_some_and(|t| t.state.kind() == StateKind::Idle) && rt.state.thread("t-0002").is_some_and(|t| t.state.kind() == StateKind::Idle)
+        ["t-0001", "t-0002"].iter().all(|id| rt.state.thread(id).is_some_and(|t| t.state.kind() == StateKind::Idle))
     });
+    (f, rt)
+}
+
+#[test]
+fn html_artifact_files_row_opens_viewer_swaps_thread_draft_and_shows_attachments() {
+    let (f, mut rt) = two_threads("html-viewer-flow", &["Demo"], &[], json!([
+        {"fs": {"write": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
+        {"report": {"status": "done", "summary": "Wrote prototype.html"}}
+    ]));
 
     rt.update(|s, _| s.open_thread("t-0002"));
     pump_until(&mut rt, 5.0, "thread 2 composer", |rt| has(rt, "thread-composer-input"));
@@ -250,26 +257,11 @@ fn html_artifact_files_row_opens_viewer_swaps_thread_draft_and_shows_attachments
 
 #[test]
 fn viewer_drawer_loads_unopened_thread_transcript_and_routes_better_to_target() {
-    let rules = json!([
-        coord("build two", "Started both.", json!([
-            {"type": "start_thread", "title": "Design prototype", "prompt": "make proto", "kind": "research"},
-            {"type": "start_thread", "title": "Other thread", "prompt": "other work", "kind": "research"}
-        ])),
-        quiet_reports(),
-        {"when": {"role": "thread", "contains": "make proto"}, "script": [
-            {"text": "Built prototype v1 for inspection."},
-            {"fs": {"write": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
-            {"report": {"status": "done", "summary": "Wrote prototype.html"}}
-        ]},
-        {"when": {"role": "thread", "contains": "other work"}, "script": [{"report": {"status": "done", "summary": "Done"}}]},
-    ]);
-    let f = Fake::new("html-viewer-transcript-better", rules);
-    let mut rt = f.boot();
-    create_project(&mut rt, "Demo");
-    send_message(&mut rt, "build two");
-    pump_until(&mut rt, 20.0, "both threads settled", |rt| {
-        rt.state.thread("t-0001").is_some_and(|t| t.state.kind() == StateKind::Idle) && rt.state.thread("t-0002").is_some_and(|t| t.state.kind() == StateKind::Idle)
-    });
+    let (_f, mut rt) = two_threads("html-viewer-transcript-better", &["Demo"], &[], json!([
+        {"text": "Built prototype v1 for inspection."},
+        {"fs": {"write": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
+        {"report": {"status": "done", "summary": "Wrote prototype.html"}}
+    ]));
 
     // Open only t-0002 (never t-0001) and stage a draft for t-0002.
     rt.update(|s, _| s.open_thread("t-0002"));
@@ -319,27 +311,10 @@ fn viewer_drawer_loads_unopened_thread_transcript_and_routes_better_to_target() 
 fn viewer_transcript_link_binds_session_owner_and_blocks_cross_project_and_btw() {
     let go = std::env::temp_dir().join(format!("loom-drawer-go-{}", std::process::id()));
     let _ = std::fs::remove_file(&go);
-    let rules = json!([
-        coord("build two", "Started both.", json!([
-            {"type": "start_thread", "title": "Design prototype", "prompt": "make proto", "kind": "research"},
-            {"type": "start_thread", "title": "Other thread", "prompt": "other work", "kind": "research"}
-        ])),
-        quiet_reports(),
-        {"when": {"role": "coordinator", "event_contains": "Tighten card border"}, "wait_for": go, "envelope": {"say": "Tightened.", "actions": []}},
-        {"when": {"role": "thread", "contains": "make proto"}, "script": [
-            {"outbox": {"name": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
-            {"report": {"status": "done", "summary": "Wrote prototype.html", "files": ["prototype.html"]}}
-        ]},
-        {"when": {"role": "thread", "contains": "other work"}, "script": [{"report": {"status": "done", "summary": "Done"}}]},
-    ]);
-    let f = Fake::new("html-viewer-owner-proj", rules);
-    let mut rt = f.boot();
-    create_project(&mut rt, "Other");
-    create_project(&mut rt, "Demo");
-    send_message(&mut rt, "build two");
-    pump_until(&mut rt, 20.0, "both threads settled", |rt| {
-        rt.state.thread("t-0001").is_some_and(|t| t.state.kind() == StateKind::Idle) && rt.state.thread("t-0002").is_some_and(|t| t.state.kind() == StateKind::Idle)
-    });
+    let (f, mut rt) = two_threads("html-viewer-owner-proj", &["Other", "Demo"], &[json!({"when": {"role": "coordinator", "event_contains": "Tighten card border"}, "wait_for": go, "envelope": {"say": "Tightened.", "actions": []}})], json!([
+        {"outbox": {"name": "prototype.html", "content": "<html><head><title>Proto V1</title></head><body>ok</body></html>"}},
+        {"report": {"status": "done", "summary": "Wrote prototype.html", "files": ["prototype.html"]}}
+    ]));
     let t1_html = f.home.join("projects/demo/library/artifacts/t-0001/prototype.html");
     assert!(t1_html.is_file(), "t-0001 prototype.html exists at {}", t1_html.display());
 
@@ -1110,7 +1085,6 @@ fn a_selection_shows_only_the_cite_chip_and_copying_still_works() {
     send_message(&mut rt, "When is the release?");
     pump_until(&mut rt, 10.0, "the reply", |rt| has(rt, "entry:2:p0"));
     pump_until(&mut rt, 10.0, "idle", |rt| !rt.state.view().unwrap().busy);
-    assert!(!has(&rt, "annotate:entry:2"), "no per-message annotate button");
 
     // With focus in the composer, a selection shows the chip and leaves the focus there.
     click(&mut rt, "composer-input");

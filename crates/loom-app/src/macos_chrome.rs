@@ -58,15 +58,10 @@ pub fn container_frame(win_size: (f32, f32), btn_size: f32, layout: TrafficLight
     }
 }
 
-/// Pure sync state transition for [`sync`]: returns whether AppKit placement should run now,
-/// and clears any recorded layout while `full_screen` so exiting fullscreen always re-places
-/// and installs `-layout` hooks.
-pub(crate) fn should_place(recorded: &mut Option<TrafficLightLayout>, desired: TrafficLightLayout, full_screen: bool) -> bool {
-    if full_screen {
-        *recorded = None;
-        return false;
-    }
-    *recorded != Some(desired)
+/// Whether [`sync`] should run AppKit placement now. It never does in full screen, and [`sync`]
+/// forgets the layout there, so exiting full screen always re-places and installs `-layout` hooks.
+pub(crate) fn should_place(recorded: Option<TrafficLightLayout>, desired: TrafficLightLayout, full_screen: bool) -> bool {
+    !full_screen && recorded != Some(desired)
 }
 
 /// Synchronize live macOS window traffic lights with `layout`. No-op on non-macOS and in
@@ -142,8 +137,7 @@ mod mac {
             }
             let ptr = Retained::as_ptr(&win) as usize;
             let full_screen = win.styleMask().contains(NSWindowStyleMask::FullScreen);
-            let mut recorded = LAYOUTS.with(|m| m.borrow().get(&ptr).copied());
-            let run = should_place(&mut recorded, layout, full_screen);
+            let run = should_place(LAYOUTS.with(|m| m.borrow().get(&ptr).copied()), layout, full_screen);
             if full_screen {
                 LAYOUTS.with(|m| m.borrow_mut().remove(&ptr));
                 continue;
@@ -330,18 +324,11 @@ mod tests {
     #[test]
     fn fullscreen_launch_and_exit_always_replaces_vertical_lights() {
         let slim = TrafficLightLayout::Vertical { rail_width: 56 };
-        let mut recorded = None;
-        // Launching in fullscreen must not record the layout or place.
-        assert!(!should_place(&mut recorded, slim, true));
-        assert_eq!(recorded, None);
-        // Exiting fullscreen immediately triggers placement.
-        assert!(should_place(&mut recorded, slim, false));
-        recorded = Some(slim);
+        // Never placed in full screen, whether launched there or entered later.
+        assert!(!should_place(None, slim, true) && !should_place(Some(slim), slim, true));
+        // Exiting full screen places at once: nothing is recorded by then.
+        assert!(should_place(None, slim, false));
         // Steady state does not re-place redundantly.
-        assert!(!should_place(&mut recorded, slim, false));
-        // Entering fullscreen clears recorded state so exiting later re-places Slim.
-        assert!(!should_place(&mut recorded, slim, true));
-        assert_eq!(recorded, None);
-        assert!(should_place(&mut recorded, slim, false));
+        assert!(!should_place(Some(slim), slim, false));
     }
 }

@@ -1487,13 +1487,6 @@ fn remote_op_card_in_place_land_preview_draft_pr_and_move_main_gate_in_ui() {
 
 #[test]
 fn overview_tooling_notes_popover_zero_cls_and_two_step_escape() {
-    let rect_of = |rt: &Runtime<UiState>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .rect
-    };
     let mk = |i: u32| loom_core::model::FrictionEntry {
         ts: 1_800_000_000 + i as i64,
         thread: "t-0001".into(),
@@ -1674,13 +1667,6 @@ fn overview_tooling_notes_dismiss_undo_persistence_and_ask_coordinator_prefill()
 
 #[test]
 fn coordinator_tag_relocated_above_composer_without_model_truncation_or_cls() {
-    let rect_of = |rt: &Runtime<UiState>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .rect
-    };
     let mut rt = scene_at("autopilot-popover", (1280.0, 800.0));
     // Close the popover so we inspect the resting Coordinator composer.
     rt.update(|s, _| {
@@ -1903,15 +1889,9 @@ fn review_advisor_walkthrough_stepping_and_fix_this_dispatch() {
     assert!(rt.state.review.as_ref().unwrap().sent_findings.contains(&0));
     assert_eq!((text_under(&rt, "review-advisor-fix:0").as_str(), text_under(&rt, "review-advisor-inline-fix:0").as_str()), ("Sent", "Sent"));
 
-    let f = Fake::new(
-        "ui-advisor-fix",
-        json!([
-            coord("build", "Started.", json!([{"type": "start_thread", "title": "Build it", "prompt": "turn one", "repo": "demo", "kind": "code"}])),
-            quiet_reports(),
-            {"when": {"role": "thread", "contains": "turn one"}, "script": [{"fs": {"write": "a.txt", "content": "one\ntwo\nthree\n"}}, {"git_commit": "one"}, {"report": {"status": "done", "summary": "Did turn one"}}]},
-            {"when": {"role": "thread", "contains": "Fix only this Advisor finding"}, "script": [{"fs": {"write": "a.txt", "content": "one\nfixed\nthree\n"}}, {"git_commit": "fix finding"}, {"report": {"status": "done", "summary": "Fixed finding"}}]},
-        ]),
-    );
+    let mut rules = build_rules();
+    rules.as_array_mut().unwrap().push(json!({"when": {"role": "thread", "contains": "Fix only this Advisor finding"}, "script": [{"fs": {"write": "a.txt", "content": "one\nfixed\nthree\n"}}, {"git_commit": "fix finding"}, {"report": {"status": "done", "summary": "Fixed finding"}}]}));
+    let f = Fake::new("ui-advisor-fix", rules);
     let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "Please build it");
@@ -2662,8 +2642,7 @@ fn f19_f26_model_deck_option_roles_friendly_context_model_and_autopilot_zero_act
     });
     ap_rt.frame(1.0 / 60.0);
     assert_eq!(text_under(&ap_rt, "autopilot-popover-pause-all").trim(), "Pause all");
-    let tree = ap_rt.accessibility_json().to_string();
-    assert!(tree.contains("autopilot-popover-pause-all"));
+    assert!(!ap_rt.elements().iter().any(|e| e.key.as_deref() == Some("autopilot-popover-pause-all") && e.focusable), "Pause all is disabled");
 }
 
 #[test]
@@ -2728,7 +2707,7 @@ fn audit_f08_f13_f14_f15_popovers_segments_and_constellation() {
     }
     let scope_rt = scene_at("cross-project-all", (1280.0, 800.0));
     let (head_r, seg_r) = (rect_of(&scope_rt, "needs-scope-head"), rect_of(&scope_rt, "needs-scope"));
-    assert!(seg_r[2] < head_r[2] - 32.0, "F14: needs-scope stretched (seg={seg_r:?}, head={head_r:?})");
+    assert!(seg_r[2] < head_r[2] - 40.0, "F14: needs-scope stretched (seg={seg_r:?}, head={head_r:?})");
     let crt = scene("constellation");
     let sheet_text = text_under(&crt, "constellation-sheet");
     assert!(!sheet_text.contains("t-0367") && !sheet_text.contains("t-0313"), "F13: raw thread IDs leaked: {sheet_text}");

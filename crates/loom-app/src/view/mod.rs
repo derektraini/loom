@@ -83,7 +83,6 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     overview::sheet(s, &k, &mut layer);
     constellation::sheet(s, cx, &k, &mut layer);
     whats_new::sheet(s, &k, &mut layer);
-    // ----
     slash::popup(s, &k, &mut layer);
     mention::popup(s, &k, &mut layer);
     sidebar::rail_hover_card(s, cx, &k, &mut layer);
@@ -162,13 +161,6 @@ fn toolbar_title(s: &UiState, k: &Kit) -> El {
     trunc::end(text(title.clone()).key("title").font(theme::serif_style(k, 20.0, 24.0, -0.35)).color(k.c.text_base), title)
 }
 
-/// The main screen's toolbar title: the project's name, while a thread is open the path
-/// `<project> › <thread title>`, and in Review `<project> › <thread title> › Review`
-/// (DESIGN.md, Navigation > Path), all in Geist Serif 20 pt. The project segment, in Muted Ink,
-/// is the way back to the coordinator: its words keep their place on a flip, it carries the
-/// unread dot, and it gives way first (its name at most 180 pt). In Review, the thread segment
-/// is muted and clickable back to the thread, and "Review" sits in Ink at the trailing end.
-/// Full-window pages (Settings) keep the plain title ([`toolbar_title`]).
 fn toolbar_review_crumbs(k: &Kit, serif: rune::TextStyle, tid: &str, thread_title: &str, title_w: f32) -> (El, El) {
     let tid_owned = tid.to_owned();
     let title_el = trunc::thread_title(
@@ -207,6 +199,13 @@ fn toolbar_review_crumbs(k: &Kit, serif: rune::TextStyle, tid: &str, thread_titl
     (thread_crumb, review_crumb)
 }
 
+/// The main screen's toolbar title: the project's name, while a thread is open the path
+/// `<project> › <thread title>`, and in Review `<project> › <thread title> › Review`
+/// (DESIGN.md, Navigation > Path), all in Geist Serif 20 pt. The project segment, in Muted Ink,
+/// is the way back to the coordinator: its words keep their place on a flip, it carries the
+/// unread dot, and it gives way first (its name at most 180 pt). In Review, the thread segment
+/// is muted and clickable back to the thread, and "Review" sits in Ink at the trailing end.
+/// Full-window pages (Settings) keep the plain title ([`toolbar_title`]).
 fn toolbar_path(s: &UiState, k: &Kit, centre_w: f32) -> El {
     let in_review = s.screen == Screen::Review && s.review.is_some();
     let tid = if in_review { s.review.as_ref().map(|r| r.tid.as_str()) } else { s.open_thread.as_deref() };
@@ -270,11 +269,6 @@ pub const SETTINGS_COLUMN: f32 = 680.0;
 /// traffic lights); Back, the surface's title in Geist Serif 20 pt, and its actions align cleanly
 /// with the centered 680 pt tab bar and content column below. Escape goes back (`on_key`).
 pub fn surface(cx: &mut Cx<UiState>, s: &UiState, k: &Kit, back: El, title: String, actions: Vec<El>, body: El) -> El {
-    surface_with_mist(cx, s, k, back, title, actions, body, None)
-}
-
-#[expect(clippy::too_many_arguments, reason = "each argument is an independent input; a parameter type comes with the type cuts")]
-pub fn surface_with_mist(cx: &mut Cx<UiState>, s: &UiState, k: &Kit, back: El, title: String, actions: Vec<El>, body: El, _mist: Option<rune::Color>) -> El {
     let heading = trunc::end(text(title.clone()).key("page-title").font(theme::serif_style(k, 20.0, 24.0, -0.35)).color(k.c.text_base), title);
     let header_inner = row()
         .key("page-header")
@@ -766,18 +760,11 @@ fn confirm_tot_swap(s: &UiState, k: &Kit, kind: crate::totbuild::TotAction, laye
 }
 
 fn confirm_dev(s: &UiState, k: &Kit, busy: Option<usize>, layer: &mut Vec<El>) {
-    match busy {
+    let (title, copy, accept, variant, body_key, accept_key) = match busy {
         Some(busy) => {
             let ready = s.dev.as_ref().is_some_and(|d| d.phase == crate::devbuild::Phase::Ready);
             let (title, copy, accept) = crate::devbuild::confirm_copy(busy, ready);
-            let body = col().w_full().gap(12.0).child(text(copy).key("confirm-dev-body").font(k.ty.caption()).color(k.c.text_muted).wrap());
-            let actions = row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(crate::devbuild::cancel).build(k).press_scale(theme::motion::PRESS_SCALE).key("confirm-cancel"))
-                .child(Button::new(accept).variant(ButtonVariant::Danger).control_size(ControlSize::Regular).on_press(crate::devbuild::accept).build(k).press_scale(theme::motion::PRESS_SCALE).key("confirm-dev-relaunch"));
-            Dialog::new("confirm", title).open(true).width(460.0).fit().on_close(crate::devbuild::cancel).child(body.child(actions)).build(k, layer);
+            (title, copy, accept, ButtonVariant::Danger, "confirm-dev-body", "confirm-dev-relaunch")
         }
         None => {
             let (title, copy) = s
@@ -786,16 +773,17 @@ fn confirm_dev(s: &UiState, k: &Kit, busy: Option<usize>, layer: &mut Vec<El>) {
                 .and_then(|d| d.synced.as_ref())
                 .map(crate::devbuild::sync_blocked_copy)
                 .unwrap_or_else(|| ("Could not pull latest commits".to_owned(), "Loom Dev could not fast-forward this checkout.".to_owned()));
-            let body = col().w_full().gap(12.0).child(text(copy).key("confirm-dev-sync-body").font(k.ty.caption()).color(k.c.text_muted).wrap());
-            let actions = row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(crate::devbuild::cancel).build(k).press_scale(theme::motion::PRESS_SCALE).key("confirm-cancel"))
-                .child(Button::new("Build local").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).on_press(crate::devbuild::accept).build(k).press_scale(theme::motion::PRESS_SCALE).key("confirm-dev-build-local"));
-            Dialog::new("confirm", title).open(true).width(460.0).fit().on_close(crate::devbuild::cancel).child(body.child(actions)).build(k, layer);
+            (title, copy, "Build local", ButtonVariant::Contrast, "confirm-dev-sync-body", "confirm-dev-build-local")
         }
-    }
+    };
+    let body = col().w_full().gap(12.0).child(text(copy).key(body_key).font(k.ty.caption()).color(k.c.text_muted).wrap());
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .justify_end()
+        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(crate::devbuild::cancel).build(k).press_scale(theme::motion::PRESS_SCALE).key("confirm-cancel"))
+        .child(Button::new(accept).variant(variant).control_size(ControlSize::Regular).on_press(crate::devbuild::accept).build(k).press_scale(theme::motion::PRESS_SCALE).key(accept_key));
+    Dialog::new("confirm", title).open(true).width(460.0).fit().on_close(crate::devbuild::cancel).child(body.child(actions)).build(k, layer);
 }
 
 fn confirm_terminal_dialogs(k: &Kit, c: &Confirm, layer: &mut Vec<El>) {

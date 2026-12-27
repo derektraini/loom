@@ -625,7 +625,7 @@ fn assert_all_mode_contrast_and_palette() {
     let pal = boot_scene_sized("cross-project-palette", (1280.0, 800.0));
     assert!(has(&pal, "palette-urgent-head"), "Cmd+K must mount Needs you across projects header");
     assert!(has(&pal, "palette-commands-head"), "Cmd+K must mount Commands header below pinned group");
-    let matched = palette::matches(&pal.state);
+    let matched = palette::match_results(&pal.state).items;
     let pinned_n = matched.iter().take_while(|it| it.urgent.is_some()).count();
     assert!((1..=5).contains(&pinned_n), "expected 1..=5 pinned urgent items, got {pinned_n}");
 
@@ -779,7 +779,7 @@ fn sg4_decision_answer_key_is_slug_scoped_across_projects_sharing_tid_and_n() {
 /// `all_urgent` 0 vs 3 (inline badge inside All's fixed half never shifts control geometry).
 #[test]
 fn sg_needs_scope_zero_shift_across_scopes_layouts_and_urgent_counts() {
-    use loom_app::view::queue::{QueueScope, all_urgent_count};
+    use loom_app::view::queue::QueueScope;
 
     let assert_same = |label: &str, a: [f32; 4], b: [f32; 4]| {
         let (dx, dy, dw) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs(), (a[2] - b[2]).abs());
@@ -820,7 +820,7 @@ fn sg_needs_scope_zero_shift_across_scopes_layouts_and_urgent_counts() {
             }
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(all_urgent_count(&rt.state), 3, "{name}: expected 3 urgent items");
+        assert_eq!(loom_app::urgency::select(&rt.state).urgent_count(), 3, "{name}: expected 3 urgent items");
         assert!(has(&rt, "needs-scope-urgent-badge"), "{name}: inline urgent badge shown when urgent=3");
         let urgent3_r = rect_of(&rt, "needs-scope").expect("needs-scope at urgent=3");
         assert_same(&format!("{name} urgent=3"), this_r, urgent3_r);
@@ -831,7 +831,7 @@ fn sg_needs_scope_zero_shift_across_scopes_layouts_and_urgent_counts() {
             }
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(all_urgent_count(&rt.state), 0, "{name}: expected 0 urgent items");
+        assert_eq!(loom_app::urgency::select(&rt.state).urgent_count(), 0, "{name}: expected 0 urgent items");
         assert!(!has(&rt, "needs-scope-urgent-badge"), "{name}: inline urgent badge hidden when urgent=0");
         let urgent0_r = rect_of(&rt, "needs-scope").expect("needs-scope at urgent=0");
         assert_same(&format!("{name} urgent=3<->0"), urgent3_r, urgent0_r);

@@ -153,13 +153,16 @@ fn handoff_to_coordinator(s: &mut UiState, tx: &mut Tx, prompt: String) {
     s.toast("Pre-filled Coordinator composer (not sent)");
 }
 
-fn next_plan_op_id(s: &mut UiState) -> u64 {
+/// Applies one plan edit at once, sends it, and offers Undo as `label`. An edit that changes
+/// nothing does none of it.
+fn mutate_plan(s: &mut UiState, slug: &str, label: &str, op: PlanOp, edit: impl FnOnce(&str) -> Option<String>) {
+    let prev = s.views.get(slug).map(|v| v.plan.clone()).unwrap_or_default();
+    let Some(updated) = edit(&prev) else { return };
     s.plan_op_seq = s.plan_op_seq.saturating_add(1);
-    s.plan_op_seq
-}
-
-fn record_plan_undo(s: &mut UiState, msg: impl Into<String>, slug: &str, prev: String, op_id: u64) {
-    s.plan_undo = Some(crate::state::PlanUndo { label: msg.into(), slug: slug.to_owned(), prev, op_id, confirmed_revision: None });
+    let op_id = s.plan_op_seq;
+    apply_optimistic_plan(s, slug, updated);
+    s.send(Command::Plan { slug: slug.to_owned(), op_id, op });
+    s.plan_undo = Some(crate::state::PlanUndo { label: label.to_owned(), slug: slug.to_owned(), prev, op_id, confirmed_revision: None });
 }
 
 fn save_goal_edit(s: &mut UiState, slug: &str) {
@@ -167,13 +170,7 @@ fn save_goal_edit(s: &mut UiState, slug: &str) {
     if next_goal.is_empty() {
         return;
     }
-    let prev = s.views.get(slug).map(|v| v.plan.clone()).unwrap_or_default();
-    if let Some(updated) = loom_core::plan::set_goal(&prev, &next_goal) {
-        let op_id = next_plan_op_id(s);
-        apply_optimistic_plan(s, slug, updated);
-        s.send(Command::Plan { slug: slug.to_owned(), op_id, op: PlanOp::EditGoal(next_goal) });
-        record_plan_undo(s, "Goal updated", slug, prev, op_id);
-    }
+    mutate_plan(s, slug, "Goal updated", PlanOp::EditGoal(next_goal.clone()), |prev| loom_core::plan::set_goal(prev, &next_goal));
     s.plan_goal_mode = crate::state::PlanGoalMode::Viewing;
 }
 
@@ -207,7 +204,7 @@ fn plan_empty_state(k: &Kit) -> El {
         .center()
         .padding(24.0)
         .gap(8.0)
-        .child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint))
+        .child(crate::scope::empty_scope(96.0, 60.0, k.c.text_faint))
         .child(text("The coordinator keeps its plan here.").font(k.ty.ui).color(k.c.text_muted))
         .child(ask.build(k).press_scale(theme::motion::PRESS_SCALE).key("plan-ask"))
 }
@@ -272,7 +269,7 @@ fn collect_plan_rows(s: &UiState, v: &ProjectView, slug: &str, plan_marks: (&[Op
 }
 
 pub fn tab(s: &UiState, k: &Kit, v: &ProjectView) -> El {
-    let pad = super::overview::SHEET_PAD;
+    let pad = theme::SHEET_PAD;
     let slug = s.current.clone().unwrap_or_default();
     if v.plan.trim().is_empty() {
         return plan_empty_state(k);
@@ -729,13 +726,7 @@ fn goal_proposal_banner(k: &Kit, slug: &str, proposal: &str) -> El {
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Small)
         .on_press(move |s: &mut UiState| {
-            let prev = s.views.get(&sl_accept).map(|v| v.plan.clone()).unwrap_or_default();
-            if let Some(updated) = loom_core::plan::set_goal(&prev, &prop_accept) {
-                let op_id = next_plan_op_id(s);
-                apply_optimistic_plan(s, &sl_accept, updated);
-                s.send(Command::Plan { slug: sl_accept.clone(), op_id, op: PlanOp::EditGoal(prop_accept.clone()) });
-                record_plan_undo(s, "Goal refreshed", &sl_accept, prev, op_id);
-            }
+            mutate_plan(s, &sl_accept, "Goal refreshed", PlanOp::EditGoal(prop_accept.clone()), |prev| loom_core::plan::set_goal(prev, &prop_accept));
             if let Some(v) = s.views.get_mut(&sl_accept) {
                 v.plan_goal_proposal = None;
             }
@@ -794,14 +785,7 @@ fn checkbox_button(k: &Kit, key: String, done: bool, step_text: &str, slug: &str
         .focusable(true)
         .child(box_el);
     k.interactive(btn).on_press(move |s: &mut UiState| {
-        let prev = s.views.get(&sl).map(|v| v.plan.clone()).unwrap_or_default();
-        if let Some(updated) = loom_core::plan::toggle_step(&prev, &sid) {
-            let op_id = next_plan_op_id(s);
-            apply_optimistic_plan(s, &sl, updated);
-            s.send(Command::Plan { slug: sl.clone(), op_id, op: PlanOp::ToggleStep(sid.clone()) });
-            let msg = if done { "Moved back to To do" } else { "Marked done" };
-            record_plan_undo(s, msg, &sl, prev, op_id);
-        }
+        mutate_plan(s, &sl, if done { "Moved back to To do" } else { "Marked done" }, PlanOp::ToggleStep(sid.clone()), |prev| loom_core::plan::toggle_step(prev, &sid));
     })
 }
 
@@ -931,13 +915,7 @@ fn loose_row_actions(k: &Kit, slug: &str, st: &Step, title: &str, idx: usize) ->
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(move |s: &mut UiState| {
-            let prev = s.views.get(&sl_prom).map(|v| v.plan.clone()).unwrap_or_default();
-            if let Some(updated) = loom_core::plan::promote_loose_thread(&prev, &sid_prom) {
-                let op_id = next_plan_op_id(s);
-                apply_optimistic_plan(s, &sl_prom, updated);
-                s.send(Command::Plan { slug: sl_prom.clone(), op_id, op: PlanOp::PromoteLooseThread(sid_prom.clone()) });
-                record_plan_undo(s, "Promoted to To do", &sl_prom, prev, op_id);
-            }
+            mutate_plan(s, &sl_prom, "Promoted to To do", PlanOp::PromoteLooseThread(sid_prom.clone()), |prev| loom_core::plan::promote_loose_thread(prev, &sid_prom));
         })
         .build(k)
         .press_scale(theme::motion::PRESS_SCALE)
@@ -963,13 +941,7 @@ fn loose_row_actions(k: &Kit, slug: &str, st: &Step, title: &str, idx: usize) ->
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .on_press(move |s: &mut UiState| {
-            let prev = s.views.get(&sl_dis).map(|v| v.plan.clone()).unwrap_or_default();
-            if let Some(updated) = loom_core::plan::resolve_loose_thread(&prev, &sid_dis, None) {
-                let op_id = next_plan_op_id(s);
-                apply_optimistic_plan(s, &sl_dis, updated);
-                s.send(Command::Plan { slug: sl_dis.clone(), op_id, op: PlanOp::ResolveLooseThread { step_id: sid_dis.clone(), reason: None } });
-                record_plan_undo(s, "Closed as Won't do (saved to Decisions)", &sl_dis, prev, op_id);
-            }
+            mutate_plan(s, &sl_dis, "Closed as Won't do (saved to Decisions)", PlanOp::ResolveLooseThread { step_id: sid_dis.clone(), reason: None }, |prev| loom_core::plan::resolve_loose_thread(prev, &sid_dis, None));
         })
         .build(k)
         .press_scale(theme::motion::PRESS_SCALE)

@@ -97,26 +97,8 @@ pub fn follow_window(top: usize, sel: usize, len: usize, visible: usize) -> usiz
     }
 }
 
-/// Where an inline trigger character may open a match.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TriggerBoundary {
-    /// Offset 0, after whitespace, or after an opening bracket or quote (as `@mention` does).
-    Word,
-}
-
-/// How an inline trigger (`/` or `@`) matches before the caret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TriggerRule {
-    pub trigger: char,
-    pub boundary: TriggerBoundary,
-    pub max_len: usize,
-}
-
-impl TriggerRule {
-    pub const fn new(trigger: char, boundary: TriggerBoundary) -> Self {
-        Self { trigger, boundary, max_len: 50 }
-    }
-}
+/// The longest `@` query that still counts as one.
+const MAX_QUERY: usize = 50;
 
 /// A matched trigger and its query up to the caret (byte offsets into the source text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,21 +116,9 @@ pub fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_' | '.')
 }
 
-/// Match a trigger character, including its common full-width IME equivalent (`＠`, `／`, `＃`).
-fn matches_trigger(c: char, trigger: char) -> bool {
-    if c == trigger {
-        return true;
-    }
-    match trigger {
-        '@' => c == '＠',
-        '/' => c == '／',
-        '#' => c == '＃',
-        _ => false,
-    }
-}
-
-/// Find a trigger and query ending at byte `caret`, respecting `rule.boundary` and `rule.max_len`.
-pub fn match_trigger<'a>(text: &'a str, caret: usize, rule: &TriggerRule) -> Option<TriggerMatch<'a>> {
+/// Find an `@` (or its full-width IME form `＠`) and the query ending at byte `caret`. The `@` must
+/// be at offset 0, after whitespace, or after an opening bracket or quote.
+pub fn match_trigger(text: &str, caret: usize) -> Option<TriggerMatch<'_>> {
     let mut end = caret.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -156,18 +126,15 @@ pub fn match_trigger<'a>(text: &'a str, caret: usize, rule: &TriggerRule) -> Opt
     let before = &text[..end];
     let word_start = before.char_indices().rev().take_while(|&(_, c)| is_word_char(c)).last().map_or(end, |(i, _)| i);
     let (start, trig) = before[..word_start].char_indices().next_back()?;
-    if !matches_trigger(trig, rule.trigger) {
+    if !matches!(trig, '@' | '＠') {
         return None;
     }
     let lead = before[..start].chars().next_back();
-    let boundary_ok = match rule.boundary {
-        TriggerBoundary::Word => lead.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'')),
-    };
-    if !boundary_ok {
+    if !lead.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'')) {
         return None;
     }
     let query = &before[word_start..];
-    if query.chars().count() > rule.max_len {
+    if query.chars().count() > MAX_QUERY {
         return None;
     }
     Some(TriggerMatch { start, end, query })
@@ -346,11 +313,10 @@ mod tests {
 
     #[test]
     fn match_trigger_enforces_boundaries_and_fullwidth() {
-        let mention = TriggerRule::new('@', TriggerBoundary::Word);
-        assert_eq!(match_trigger("ask @t-02", 9, &mention), Some(TriggerMatch { start: 4, end: 9, query: "t-02" }));
-        assert_eq!(match_trigger("(@t-02", 6, &mention), Some(TriggerMatch { start: 1, end: 6, query: "t-02" }));
-        assert_eq!(match_trigger("me@host", 7, &mention), None);
-        assert_eq!(match_trigger("hi ＠t-1", "hi ＠t-1".len(), &mention), Some(TriggerMatch { start: 3, end: "hi ＠t-1".len(), query: "t-1" }));
+        assert_eq!(match_trigger("ask @t-02", 9), Some(TriggerMatch { start: 4, end: 9, query: "t-02" }));
+        assert_eq!(match_trigger("(@t-02", 6), Some(TriggerMatch { start: 1, end: 6, query: "t-02" }));
+        assert_eq!(match_trigger("me@host", 7), None);
+        assert_eq!(match_trigger("hi ＠t-1", "hi ＠t-1".len()), Some(TriggerMatch { start: 3, end: "hi ＠t-1".len(), query: "t-1" }));
     }
 
     #[test]

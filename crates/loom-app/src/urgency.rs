@@ -212,7 +212,7 @@ fn waiting_noun(t: &ThreadMeta) -> &'static str {
 }
 
 /// Entries the hub flagged with the project list that the loaded conversation does not hold yet.
-fn unloaded<'a>(v: &'a ProjectView, flagged: &'a [u64]) -> impl Iterator<Item = u64> + 'a {
+pub(crate) fn unloaded<'a>(v: &'a ProjectView, flagged: &'a [u64]) -> impl Iterator<Item = u64> + 'a {
     flagged.iter().copied().filter(|n| !v.conv.iter().any(|e| e.n == *n))
 }
 
@@ -283,7 +283,9 @@ pub fn needs_you_safeguards_live(s: &UiState, slug: &str, t: &ThreadMeta) -> usi
         .count()
 }
 
-fn held_off(v: &ProjectView, t: &ThreadMeta) -> bool {
+/// A ready thread that waits for another thread to land: nothing waits on you, so no card. A
+/// hold only you can clear (its prerequisite closed without landing, a loop) keeps the card.
+pub(crate) fn held_off(v: &ProjectView, t: &ThreadMeta) -> bool {
     let holds = readiness::holds(t, &v.threads);
     !holds.is_empty() && holds.iter().all(|h| !h.needs_you())
 }
@@ -496,10 +498,8 @@ mod tests {
         let triage = select(&s);
         assert_eq!(triage.urgent_count(), 8, "urgent={:?}", triage.urgent);
         assert_eq!(triage.ready.len(), 2, "ready={:?}", triage.ready);
-        assert_eq!(crate::view::queue::all_urgent_count(&s), triage.urgent_count(), "All · N must match selector");
         assert_eq!(crate::bridge::dock_badge_count(&s) as usize, triage.urgent_count(), "Dock badge must match selector");
         assert_eq!(crate::strip::model(&s).waiting.expect("waiting").count, triage.urgent_count(), "strip waiting count must match selector");
-        assert_eq!(crate::view::palette::needs_you_jump_targets(&s), triage.jump_targets(&s), "jump_needs_you targets must derive from selector");
         for excluded in ["t-done", "t-stop", "t-retry", "t-auto", "t-work", "t-queue"] {
             assert!(!triage.urgent.iter().any(|u| u.tid.as_deref() == Some(excluded)), "{excluded} must be excluded from urgent");
             assert!(!triage.ready.iter().any(|r| r.tid == excluded), "{excluded} must be excluded from ready");

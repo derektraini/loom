@@ -887,7 +887,8 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn encode_rel_url(rel: &str) -> String {
+/// Percent-encode everything but unreserved characters and `/`.
+pub fn encode_rel_url(rel: &str) -> String {
     let mut out = String::with_capacity(rel.len());
     for b in rel.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') { out.push(b as char); } else { out.push_str(&format!("%{b:02X}")); }
@@ -942,11 +943,6 @@ pub fn extract_html_title(html: &str) -> Option<String> {
     let end = lower[after_open..].find("</title>")? + after_open;
     let title = html[after_open..end].split_whitespace().collect::<Vec<_>>().join(" ");
     (!title.is_empty()).then_some(title)
-}
-
-/// Format a byte count for compact UI metadata (`254 B`, `14.2 KB`, `1.4 MB`).
-pub fn format_bytes(n: u64) -> String {
-    if n < 1024 { format!("{n} B") } else if n < 1024 * 1024 { format!("{:.1} KB", n as f64 / 1024.0) } else { format!("{:.1} MB", n as f64 / (1024.0 * 1024.0)) }
 }
 
 #[cfg(test)]

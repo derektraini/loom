@@ -5,6 +5,7 @@
 
 use loom_core::activity::{ObjectKind, Sentence, Tag, ToolKind, sentence, short_path};
 use loom_core::model::{ToolCall, ToolStatus, TranscriptItem};
+use loom_core::words::plural;
 
 /// One clause of a run's sentence: a verb, what it worked on, and what came of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,7 +46,7 @@ pub struct RunSummary {
 impl RunSummary {
     /// `N call(s)`.
     pub fn count(&self) -> String {
-        plural(self.calls, "call", "calls")
+        plural(self.calls, "call")
     }
 
     /// The run's status in words. A check when every call worked; else what is still open or
@@ -56,7 +57,7 @@ impl RunSummary {
         }
         let mut bad = Vec::new();
         if self.failed > 0 {
-            bad.push(if self.calls == 1 { "failed".to_owned() } else { format!("{} failed", plural(self.failed, "call", "calls")) });
+            bad.push(if self.calls == 1 { "failed".to_owned() } else { format!("{} failed", plural(self.failed, "call")) });
         }
         if self.interrupted > 0 {
             bad.push(if self.calls == 1 { "interrupted".to_owned() } else { format!("{} interrupted", self.interrupted) });
@@ -200,20 +201,20 @@ fn part(g: &Group, single: bool) -> Part {
     }
     let list = |words: &[String]| words.join(", ");
     let (verb, object, kind) = match g.kind {
-        ToolKind::Run if g.things.is_empty() => ("Ran", plural(n, "command", "commands"), ObjectKind::Text),
+        ToolKind::Run if g.things.is_empty() => ("Ran", plural(n, "command"), ObjectKind::Text),
         ToolKind::Run if g.things.len() == 1 && n > 1 => ("Ran", format!("{} \u{00d7}{n}", g.things[0]), ObjectKind::Command),
         ToolKind::Run => ("Ran", list(&g.things), ObjectKind::Command),
         ToolKind::Other => ("Used", counted_tools(g), ObjectKind::Tool),
-        ToolKind::Read => ("Read", plural(k, "file", "files"), ObjectKind::Text),
-        ToolKind::Write => ("Wrote", plural(k, "file", "files"), ObjectKind::Text),
-        ToolKind::Edit => ("Edited", plural(k, "file", "files"), ObjectKind::Text),
-        ToolKind::Search => ("Searched", plural(k, "pattern", "patterns"), ObjectKind::Text),
-        ToolKind::List => ("Listed", plural(k, "folder", "folders"), ObjectKind::Text),
-        ToolKind::Fetch => ("Fetched", plural(k, "page", "pages"), ObjectKind::Text),
+        ToolKind::Read => ("Read", plural(k, "file"), ObjectKind::Text),
+        ToolKind::Write => ("Wrote", plural(k, "file"), ObjectKind::Text),
+        ToolKind::Edit => ("Edited", plural(k, "file"), ObjectKind::Text),
+        ToolKind::Search => ("Searched", plural(k, "pattern"), ObjectKind::Text),
+        ToolKind::List => ("Listed", plural(k, "folder"), ObjectKind::Text),
+        ToolKind::Fetch => ("Fetched", plural(k, "page"), ObjectKind::Text),
         ToolKind::WebSearch => ("Searched the web", if n == 1 { "once".to_owned() } else { format!("{n} times") }, ObjectKind::Text),
-        ToolKind::Agent => ("Delegated", plural(n, "task", "tasks"), ObjectKind::Text),
+        ToolKind::Agent => ("Delegated", plural(n, "task"), ObjectKind::Text),
         ToolKind::Todo => ("Updated the task list", if n > 1 { format!("{n} times") } else { String::new() }, if n > 1 { ObjectKind::Text } else { ObjectKind::None }),
-        ToolKind::Ask => ("Asked", plural(n, "question", "questions"), ObjectKind::Text),
+        ToolKind::Ask => ("Asked", plural(n, "question"), ObjectKind::Text),
     };
     Part { verb: verb.to_owned(), full: object.clone(), object, chip: false, kind, note: String::new(), tag: content_tag(g) }
 }
@@ -250,10 +251,6 @@ fn content_tag(g: &Group) -> Option<Tag> {
         | ToolKind::Ask
         | ToolKind::Other => None,
     }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn one(detail: &str) -> Vec<String> {

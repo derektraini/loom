@@ -1,10 +1,6 @@
 //! Shared readiness, safeguard-tick, land-order, and inline-fix helpers used by the right rail's
 //! `Ready to land` section (`view/queue.rs`), thread strip (`view/thread.rs`), safeguards UI
 //! (`view/checks.rs`), Review (`view/review.rs`), and command palette (`view/palette.rs`).
-//!
-//! The centre-pane Coordinator board was retired in favor of Option A (t-0129): messages sit
-//! directly above the composer (Jakob's Law), while the right rail hosts unfolded `In progress`
-//! rows and the dedicated `Ready to land` section with progressive-disclosure details.
 
 use crate::state::{Screen, UiState};
 use crate::theme;
@@ -125,12 +121,6 @@ pub fn facts_in(s: &UiState, slug: &str, t: &ThreadMeta) -> Vec<Fact> {
     readiness::facts(readiness::Inputs::of(t, &checks, open_comments).with_links(&holds, &unblocks))
 }
 
-/// A thread's readiness facts, from what the app holds, with its holds first and what it unblocks.
-pub fn facts(s: &UiState, t: &ThreadMeta) -> Vec<Fact> {
-    let Some(slug) = s.current.as_deref() else { return Vec::new() };
-    facts_in(s, slug, t)
-}
-
 /// Remove a thread's link on `on` in project `slug` without switching projects.
 pub fn remove_link_in(s: &mut UiState, slug: &str, tid: &str, on: &str) {
     let Some(link) = s.thread_in(slug, tid).and_then(|t| t.after.iter().find(|l| l.on == on).cloned()) else { return };
@@ -149,14 +139,6 @@ pub fn remove_link_in(s: &mut UiState, slug: &str, tid: &str, on: &str) {
 pub fn remove_link(s: &mut UiState, tid: &str, on: &str) {
     let Some(slug) = s.current.clone() else { return };
     remove_link_in(s, &slug, tid, on);
-}
-
-/// Stop waiting on the first peer a waiting thread names: moves to Ready to land at once (even
-/// while the pointer is in the queue, since this is your own press), the hub saves it, and the
-/// toast's Undo puts the exact wait back.
-pub fn stop_waiting(s: &mut UiState, tid: &str) {
-    let Some(on) = s.thread(tid).and_then(|t| holds(s, t).into_iter().find_map(|h| if let Hold::Waiting { on, .. } = h { Some(on) } else { None })) else { return };
-    stop_waiting_on(s, tid, &on);
 }
 
 /// Stop waiting on one peer in project `slug` without switching projects.

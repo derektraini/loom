@@ -19,10 +19,7 @@ fn a_pi_question_card_is_answered_with_one_press() {
         ]},
     ]);
     let f = Fake::new("q-card-pi", rules);
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: std::sync::Arc<dyn loom_engine::Provider> = std::sync::Arc::new(loom_engine::testing::WithEnv::new(std::sync::Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    let mut rt = boot(f.home.clone(), vec![f.provider(), pi]);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "Pick a colour on pi");
 
@@ -60,10 +57,7 @@ fn a_pi_tool_gate_waits_on_you_and_allow_runs_it() {
         ]},
     ]);
     let f = Fake::new("gate-pi", rules);
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: std::sync::Arc<dyn loom_engine::Provider> = std::sync::Arc::new(loom_engine::testing::WithEnv::new(std::sync::Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    let mut rt = boot(f.home.clone(), vec![f.provider(), pi]);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "Please touch a file on pi");
 
@@ -94,10 +88,7 @@ fn denying_a_thread_permission_with_a_note_sends_feedback_and_shows_it() {
         ]},
     ]);
     let f = Fake::new("gate-pi-deny-note", rules);
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: std::sync::Arc<dyn loom_engine::Provider> = std::sync::Arc::new(loom_engine::testing::WithEnv::new(std::sync::Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    let mut rt = boot(f.home.clone(), vec![f.provider(), pi]);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "Please touch a file on pi");
 

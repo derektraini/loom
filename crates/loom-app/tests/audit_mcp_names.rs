@@ -36,7 +36,7 @@ fn screen(rt: &Runtime<UiState>) -> String {
 }
 
 #[cfg(test)]
-fn mcp_permission(s: &mut UiState) {
+fn mcp_permission(s: &mut UiState, tool: &str) {
     let v = s.view_mut().expect("current project view");
     for items in v.transcripts.values_mut() {
         for i in items.iter_mut().filter_map(|i| {
@@ -46,7 +46,7 @@ fn mcp_permission(s: &mut UiState) {
                 None
             }
         }) {
-            i.tool = "mcp__xcode__BuildProject".into();
+            i.tool = tool.into();
             i.detail = "Build the Loom scheme for macOS".into();
         }
     }
@@ -59,14 +59,14 @@ fn readable(what: &str, shown: &str, server: &str, tool: &str) {
 
 #[test]
 fn the_queue_permission_card_names_an_mcp_tool_readably() {
-    let rt = boot("permission", |s| { mcp_permission(s); s.open_thread = None; });
+    let rt = boot("permission", |s| { mcp_permission(s, "mcp__xcode__BuildProject"); s.open_thread = None; });
     let card = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.starts_with("needs-ask:")).expect("an ask card");
     readable("the queue's permission card", &text_under(&rt, &card), "xcode", "BuildProject");
 }
 
 #[test]
 fn the_thread_permission_card_names_an_mcp_tool_readably() {
-    let rt = boot("permission", mcp_permission);
+    let rt = boot("permission", |s| mcp_permission(s, "mcp__xcode__BuildProject"));
     let n = rt.state.view().unwrap().transcripts["t-0002"].iter().find(|i| i.permission().is_some_and(|p| p.status == loom_core::model::ReqStatus::Open)).unwrap().n;
     readable("the thread's permission card", &text_under(&rt, &format!("item:{n}")), "xcode", "BuildProject");
 }
@@ -133,21 +133,7 @@ fn an_mcp_tool_row_shows_its_input_as_words_not_json() {
 fn a_plugin_mcp_server_reads_as_its_name() {
     // Claude Code names a plugin's MCP server `plugin_<plugin>_<server>` (Derek's real threads use
     // mcp__plugin_atlas_atlas__take_screenshot): the card names the server, not the prefix.
-    let rt = boot("permission", |s| {
-        s.open_thread = None;
-        let v = s.view_mut().unwrap();
-        for items in v.transcripts.values_mut() {
-            for i in items.iter_mut().filter_map(|i| {
-                if let loom_core::model::Item::Permission(p) = &mut i.body && p.status == loom_core::model::ReqStatus::Open {
-                    Some(p)
-                } else {
-                    None
-                }
-            }) {
-                i.tool = "mcp__plugin_atlas_atlas__take_screenshot".into();
-            }
-        }
-    });
+    let rt = boot("permission", |s| { mcp_permission(s, "mcp__plugin_atlas_atlas__take_screenshot"); s.open_thread = None; });
     let card = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.starts_with("needs-ask:")).expect("an ask card");
     let shown = text_under(&rt, &card);
     readable("the queue's permission card", &shown, "atlas", "take_screenshot");

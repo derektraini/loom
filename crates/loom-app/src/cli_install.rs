@@ -69,11 +69,8 @@ pub fn run_in_terminal(s: &mut UiState, cmd: &str) {
         let path = std::env::temp_dir().join("loom-setup.command");
         let script = format!("#!/bin/sh\n{command}\n");
         if std::fs::write(&path, script).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
-            }
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
             let _ = loom_engine::proc::output_locked(std::process::Command::new("/usr/bin/open").arg("-a").arg("Terminal").arg(&path));
         }
     });
@@ -190,34 +187,18 @@ pub fn install_for_ui(s: &mut UiState) {
     };
     let local = local_bin_dir();
     let status = probe_in(Some(&source), Path::new(HOMEBREW_BIN), local.as_deref());
-    match status {
-        LoomctlStatus::Installed { .. } => {
-            s.loomctl_status = Some(status);
-            s.toast("loomctl is already installed in PATH");
-        }
+    let (status, toast) = match status {
+        LoomctlStatus::Installed { .. } => (status, "loomctl is already installed in PATH".to_owned()),
         LoomctlStatus::NotInstalled { dest, .. } => match install_in(&source, &dest) {
-            Ok(installed) => {
-                s.loomctl_status = Some(installed);
-                s.toast(format!("Installed loomctl at {}", dest.display()));
-            }
-            Err(why) => {
-                s.loomctl_status = Some(probe_in(Some(&source), Path::new(HOMEBREW_BIN), local.as_deref()));
-                s.toast(why);
-            }
+            Ok(installed) => (installed, format!("Installed loomctl at {}", dest.display())),
+            Err(why) => (probe_in(Some(&source), Path::new(HOMEBREW_BIN), local.as_deref()), why),
         },
-        LoomctlStatus::Conflict { .. } => {
-            s.loomctl_status = Some(status);
-            s.toast("Another loomctl is already installed. Loom will not overwrite it.");
-        }
-        LoomctlStatus::SourceMissing => {
-            s.loomctl_status = Some(LoomctlStatus::SourceMissing);
-            s.toast("Bundled loomctl was not found");
-        }
-        LoomctlStatus::NoWritableDir => {
-            s.loomctl_status = Some(LoomctlStatus::NoWritableDir);
-            s.toast("Could not find a writable PATH folder");
-        }
-    }
+        LoomctlStatus::Conflict { .. } => (status, "Another loomctl is already installed. Loom will not overwrite it.".to_owned()),
+        LoomctlStatus::SourceMissing => (status, "Bundled loomctl was not found".to_owned()),
+        LoomctlStatus::NoWritableDir => (status, "Could not find a writable PATH folder".to_owned()),
+    };
+    s.loomctl_status = Some(status);
+    s.toast(toast);
 }
 
 /// Remove the `loomctl` symlink only if `readlink` confirms it points to this app's `loomctl`.
@@ -288,7 +269,6 @@ fn inspect_entry(dest: &Path, source: &Path) -> Entry {
 }
 
 /// Read-only writability check via POSIX `access(path, W_OK)` so probing never creates temp files.
-#[cfg(unix)]
 fn is_dir_writable(dir: &Path) -> bool {
     use std::ffi::{CString, c_char, c_int};
     use std::os::unix::ffi::OsStrExt;
@@ -304,11 +284,6 @@ fn is_dir_writable(dir: &Path) -> bool {
     };
     // SAFETY: `cpath` is a valid NUL-terminated C string; `access` only reads it.
     unsafe { access(cpath.as_ptr(), W_OK) == 0 }
-}
-
-#[cfg(not(unix))]
-fn is_dir_writable(dir: &Path) -> bool {
-    std::fs::metadata(dir).is_ok_and(|m| m.is_dir() && !m.permissions().readonly())
 }
 
 /// Pure testable probe against explicit `source`, `homebrew_bin`, and optional `local_bin` paths.
@@ -372,11 +347,7 @@ pub fn install_in(source: &Path, dest: &Path) -> Result<LoomctlStatus, String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
-    #[cfg(unix)]
     std::os::unix::fs::symlink(source, dest).map_err(|e| format!("Could not link {}: {e}", dest.display()))?;
-    #[cfg(not(unix))]
-    return Err("Symlink installation is only supported on macOS and Unix.".to_owned());
-
     Ok(LoomctlStatus::Installed { link: dest.to_path_buf(), target: source.to_path_buf() })
 }
 

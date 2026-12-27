@@ -1,5 +1,5 @@
 //! Tier 1 lab: `Motion/Dither & Transitions` — Bayer dither field (`dither::Field`),
-//! single-tone & braided Strand bars (`scope::bar`, `scope::braided_bar`, `scope::focus_edge`,
+//! single-tone & braided Strand bars (`scope::bar`, `scope::braided_bar`, `scope::focus_edge_progress`,
 //! `scope::fresh_home_scope`), launch mark & veil, and `theme::motion::appear` transitions.
 
 use crate::side;
@@ -259,7 +259,7 @@ fn view(s: &MotionLab, cx: &mut Cx<MotionLab>) -> El {
         .padding(12.0)
         .clip_rounded(k.radius.lg)
         .child(row().w_full().pb(4.0).child(text("Static 6 pt Strand focus edge (zero motion)").font(k.ty.small).color(k.c.text_base)))
-        .child(scope::focus_edge(k.c.text_accent, k.dark));
+        .child(scope::focus_edge_progress(k.c.text_accent, k.dark, None));
 
     let stack = col()
         .key("motion-lab")

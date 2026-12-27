@@ -46,10 +46,6 @@ fn clear_draft(rt: &mut Runtime<UiState>) {
     rt.frame(1.0 / 60.0);
 }
 
-fn item_keys(rt: &Runtime<UiState>) -> Vec<String> {
-    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("slash-item:")).collect()
-}
-
 fn sel(rt: &Runtime<UiState>) -> Option<usize> {
     rt.state.slash.open.map(|(_, i)| i)
 }
@@ -106,10 +102,10 @@ fn the_coordinator_picker_opens_moves_picks_dismisses_hides_and_clears_on_submit
     type_text(&mut rt, "/");
     assert!(has(&rt, "slash") && has(&rt, "slash-list"));
     assert_eq!(rt.state.slash.open, Some((Target::Coordinator, 0)));
-    assert_eq!(item_keys(&rt).len(), loom_app::view::slash::ROWS);
-    assert_eq!(item_keys(&rt)[0], "slash-item:btw");
-    assert_eq!(item_keys(&rt)[1], "slash-item:better");
-    assert_eq!(item_keys(&rt)[2], format!("slash-item:{}", names[0]));
+    assert_eq!(keys(&rt, "slash-item:").len(), loom_app::view::slash::ROWS);
+    assert_eq!(keys(&rt, "slash-item:")[0], "slash-item:btw");
+    assert_eq!(keys(&rt, "slash-item:")[1], "slash-item:better");
+    assert_eq!(keys(&rt, "slash-item:")[2], format!("slash-item:{}", names[0]));
     assert!(text_under(&rt, "slash-count").contains(&format!("{n} skills")));
 
     let total = n + 2;
@@ -136,7 +132,7 @@ fn the_coordinator_picker_opens_moves_picks_dismisses_hides_and_clears_on_submit
     clear_draft(&mut rt);
     click(&mut rt, "composer-input");
     type_text(&mut rt, "/rex");
-    assert_eq!(item_keys(&rt), ["slash-item:rex"]);
+    assert_eq!(keys(&rt, "slash-item:"), ["slash-item:rex"]);
     key(&mut rt, Key::Tab);
     assert_eq!(rt.state.draft.text, "/rex ");
     assert!(!has(&rt, "slash"));
@@ -166,14 +162,14 @@ fn the_picker_opens_mid_message_and_replaces_only_its_word() {
 
     click(&mut rt, "composer-input");
     type_text(&mut rt, "Please review this /re");
-    assert!(has(&rt, "slash") && item_keys(&rt)[0] == "slash-item:rex");
+    assert!(has(&rt, "slash") && keys(&rt, "slash-item:")[0] == "slash-item:rex");
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.draft.text, "Please review this /rex ");
     assert_eq!(rt.state.draft.focus, rt.state.draft.text.len());
     assert!(!has(&rt, "slash"));
 
     type_text(&mut rt, "then\n/devtools:pr");
-    assert_eq!(item_keys(&rt), ["slash-item:devtools:prep-pr"]);
+    assert_eq!(keys(&rt, "slash-item:"), ["slash-item:devtools:prep-pr"]);
     key(&mut rt, Key::Tab);
     assert_eq!(rt.state.draft.text, "Please review this /rex then\n/devtools:prep-pr ");
 
@@ -276,7 +272,7 @@ fn the_thread_picker_follows_its_composer_and_its_tab_and_closes_when_the_other_
     click(&mut rt, "thread-composer-input");
     type_text(&mut rt, "/");
     assert!(has(&rt, "slash") && rt.state.slash.open == Some((Target::Thread, 0)));
-    assert_eq!(item_keys(&rt)[0], "slash-item:better");
+    assert_eq!(keys(&rt, "slash-item:")[0], "slash-item:better");
     key(&mut rt, Key::Down); key(&mut rt, Key::Down);
     assert_eq!(sel(&rt), Some(2));
     key(&mut rt, Key::Tab);
@@ -321,26 +317,6 @@ fn settle(rt: &mut Runtime<UiState>) {
     }
 }
 
-fn mention_keys(rt: &Runtime<UiState>) -> Vec<String> {
-    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("mention-item:")).collect()
-}
-
-#[cfg(test)]
-fn el(rt: &Runtime<UiState>, key: &str) -> rune::ElementInfo {
-    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"))
-}
-
-#[cfg(test)]
-/// Press the text link whose id is `id` (a mention is `loom-thread:<tid>`).
-fn press_link(rt: &mut Runtime<UiState>, id: &str) {
-    let (x, y) = rt.find(id).unwrap_or_else(|| panic!("no link {id}"));
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    rt.frame(1.0 / 60.0);
-}
-
 #[cfg(test)]
 fn assert_mention_send_and_thread_picker(rt: &mut Runtime<UiState>) {
     clear_draft(rt); click(rt, "composer-input"); type_text(rt, "me@t");
@@ -374,7 +350,8 @@ fn assert_mention_send_and_thread_picker(rt: &mut Runtime<UiState>) {
     send_message(rt, "see @t-0002 now");
     pump_until(rt, 10.0, "the sent mention", |rt| rt.find("loom-thread:t-0002").is_some());
     assert!(rt.find("loom-thread:t-9999").is_none());
-    press_link(rt, "loom-thread:t-0002");
+    click(rt, "loom-thread:t-0002");
+    rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.open_thread.as_deref(), Some("t-0002"));
 
     pump_until(rt, 5.0, "the thread composer", |rt| has(rt, "thread-composer-input"));
@@ -382,7 +359,7 @@ fn assert_mention_send_and_thread_picker(rt: &mut Runtime<UiState>) {
     type_text(rt, "@build");
     settle(rt);
     assert_eq!(rt.state.mention.open, Some((Target::Thread, 0)));
-    assert_eq!(mention_keys(rt), ["mention-item:t-0001"]);
+    assert_eq!(keys(rt, "mention-item:"), ["mention-item:t-0001"]);
     key(rt, Key::Enter);
     assert_eq!(rt.state.thread_draft.text, "Build it ");
     assert_eq!(mention::wire(&rt.state.thread_draft), "@t-0001 ");
@@ -410,9 +387,9 @@ fn the_mention_picker_filters_moves_picks_dismisses_and_sent_mentions_open_their
     click(&mut rt, "composer-input");
     type_text(&mut rt, "@");
     assert!(has(&rt, "mention") && has(&rt, "mention-list") && rt.state.mention.open == Some((Target::Coordinator, 0)));
-    let mut keys = mention_keys(&rt);
-    keys.sort();
-    assert_eq!(keys, ["mention-item:t-0001", "mention-item:t-0002"]);
+    let mut shown = keys(&rt, "mention-item:");
+    shown.sort();
+    assert_eq!(shown, ["mention-item:t-0001", "mention-item:t-0002"]);
     assert!(has(&rt, "mention-state:t-0001") && text_under(&rt, "mention-title:t-0001") == "Build it");
     assert!(!text_under(&rt, "mention-item:t-0001").contains("t-0001") && !has(&rt, "mention-id:t-0001"));
     assert_eq!(el(&rt, "mention-title:t-0001").help.as_deref(), Some("Build it · t-0001"));
@@ -420,14 +397,14 @@ fn the_mention_picker_filters_moves_picks_dismisses_and_sent_mentions_open_their
 
     type_text(&mut rt, "queue");
     settle(&mut rt);
-    assert_eq!(mention_keys(&rt), ["mention-item:t-0002"]);
+    assert_eq!(keys(&rt, "mention-item:"), ["mention-item:t-0002"]);
     clear_draft(&mut rt);
     click(&mut rt, "composer-input");
     type_text(&mut rt, "Compare @t-000");
     settle(&mut rt);
-    assert_eq!(mention_keys(&rt).len(), 2);
+    assert_eq!(keys(&rt, "mention-item:").len(), 2);
     assert_eq!(text_under(&rt, "mention-id:t-0001"), "t-0001");
-    let second = mention_keys(&rt)[1].trim_start_matches("mention-item:").to_owned();
+    let second = keys(&rt, "mention-item:")[1].trim_start_matches("mention-item:").to_owned();
     let second_title = rt.state.thread(&second).unwrap().title.clone();
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.mention.open, Some((Target::Coordinator, 1)));
@@ -492,7 +469,8 @@ fn coordinator_prose_thread_links_render_live_state_chips_and_tooltips() {
     assert!(link_rect[3] <= 26.0, "thread link stays on one line: {link_rect:?}");
 
     // Clicking the live link opens its thread.
-    press_link(&mut rt, "loom-thread:t-0002");
+    click(&mut rt, "loom-thread:t-0002");
+    rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.open_thread.as_deref(), Some("t-0002"));
     loom_app::bridge::shutdown(&mut rt.state);
 }

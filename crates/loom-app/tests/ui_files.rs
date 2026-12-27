@@ -306,7 +306,7 @@ mod bench {
         let mut shown = None;
         while shown.is_none() && mode != "closed" {
             frame(&mut rt);
-            shown = rt.state.files.by_project.get(&slug).map(|f| (start.elapsed().as_secs_f64(), f.len(), rt.state.files.count(&slug)));
+            shown = rt.state.files.by_project.get(&slug).map(|f| (start.elapsed().as_secs_f64(), f.len(), f.iter().map(|(_, e)| e.len()).sum::<usize>()));
         }
         let warm = Instant::now() + Duration::from_secs(var("CTX_WARM", "0").parse().unwrap());
         while Instant::now() < warm {

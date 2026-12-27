@@ -726,14 +726,14 @@ fn link_chunk(chunk: &str, out: &mut String, f: fn(&str, &mut String)) {
 /// [`with_mentions`] writes a mention, or `[t-0025](…)`) given the thread's title as its words:
 /// people know a thread by its title, and the link keeps the id. The title is escaped, so its
 /// punctuation stays words (no emphasis, code, pill or nested link). A link the author wrote its
-/// own words for keeps them.
+/// own words for keeps them. A link to a thread that is not in the project's roster drops back to its
+/// plain label, so an unknown `@t-0099` stays quiet prose like in user bubbles.
 fn title_thread_links<'a>(src: &'a str, threads: &BTreeMap<String, ThreadRef>) -> std::borrow::Cow<'a, str> {
     let scheme = crate::view::mention::SCHEME;
-    if threads.is_empty() || !src.contains(scheme) {
+    if !src.contains(scheme) {
         return std::borrow::Cow::Borrowed(src);
     }
     let mut out = String::with_capacity(src.len() + 32);
-    let mut any = false;
     let mut at = 0;
     let opener = format!("]({scheme}");
     while let Some(rel) = src[at..].find(&opener) {
@@ -742,23 +742,19 @@ fn title_thread_links<'a>(src: &'a str, threads: &BTreeMap<String, ThreadRef>) -
         let Some(end_rel) = src[id_start..].find(')') else { break };
         let id_end = id_start + end_rel;
         let id = &src[id_start..id_end];
-        let replacement = threads.get(id).and_then(|tr| {
-            let lb = link_text_start(&src[..mid]).filter(|&lb| lb >= at)?;
+        if let Some(lb) = link_text_start(&src[..mid]).filter(|&lb| lb >= at) {
             let label = &src[lb + 1..mid];
-            if label.trim().trim_start_matches('@') == id { Some((lb, escaped(&tr.title))) }
-            else if label.contains("\\(") || label.contains("\\)") { Some((lb, label.replace("\\(", "(").replace("\\)", ")"))) }
-            else { None }
-        });
-        if let Some((lb, next)) = replacement {
-            out.push_str(&src[at..=lb]); out.push_str(&next); out.push_str(&src[mid..=id_end]);
-            any = true;
+            let next = threads.get(id).map(|tr| {
+                if label.trim().trim_start_matches('@') == id { escaped(&tr.title) } else { label.replace("\\(", "(").replace("\\)", ")") }
+            });
+            match next {
+                Some(next) => { out.push_str(&src[at..=lb]); out.push_str(&next); out.push_str(&src[mid..=id_end]); }
+                None => { out.push_str(&src[at..lb]); out.push_str(label); }
+            }
         } else {
             out.push_str(&src[at..=id_end]);
         }
         at = id_end + 1;
-    }
-    if !any {
-        return std::borrow::Cow::Borrowed(src);
     }
     out.push_str(&src[at..]);
     std::borrow::Cow::Owned(out)
@@ -782,40 +778,6 @@ fn escaped(words: &str) -> String {
         out.push(c);
     }
     out
-}
-
-/// Drop `loom-thread:<id>` links whose `<id>` is not in the project's thread roster back to their
-/// plain label text, so an unknown `@t-0099` stays quiet prose like in user bubbles.
-fn unlink_unknown_threads<'a>(src: &'a str, threads: &BTreeMap<String, ThreadRef>) -> std::borrow::Cow<'a, str> {
-    if !src.contains(crate::view::mention::SCHEME) {
-        return std::borrow::Cow::Borrowed(src);
-    }
-    let mut out = String::with_capacity(src.len());
-    let mut at = 0;
-    let scheme = crate::view::mention::SCHEME;
-    while let Some(rel) = src[at..].find(&format!("]({scheme}")) {
-        let mid = at + rel;
-        let id_start = mid + 2 + scheme.len();
-        let Some(end_rel) = src[id_start..].find(')') else { break };
-        let id_end = id_start + end_rel;
-        let id = &src[id_start..id_end];
-        if !threads.contains_key(id)
-            && let Some(lb) = link_text_start(&src[..mid])
-            && lb >= at
-        {
-            out.push_str(&src[at..lb]);
-            out.push_str(&src[lb + 1..mid]);
-            at = id_end + 1;
-        } else {
-            out.push_str(&src[at..=id_end]);
-            at = id_end + 1;
-        }
-    }
-    if at == 0 {
-        return std::borrow::Cow::Borrowed(src);
-    }
-    out.push_str(&src[at..]);
-    std::borrow::Cow::Owned(out)
 }
 
 /// What copying a selection of prose takes: the text without code-wrapping joiners, pills
@@ -860,7 +822,7 @@ fn copy_text(text: &str, brackets: bool) -> String {
 /// behind its label (`<key>:pill:<i>`); it is plain text for the kit, so it takes no focus and
 /// no click, and copying gives `[[Word]]` back.
 pub fn markdown(k: &Kit, src: &str, key: &str, wrap: Wrap, body: Body, links: &Links, target: &crate::view::openui::ActionTarget) -> El {
-    markdown_with(k, src, key, wrap, body, Weight::Normal, links, target)
+    markdown_with_cards(k, src, key, wrap, body, Weight::Normal, links, target, crate::genui::CardSnapshot::default())
 }
 
 /// Where a Markdown body breaks a line that has no space.
@@ -884,14 +846,8 @@ pub enum Weight {
     Quiet,
 }
 
-/// [`markdown`] with `quiet`: warning pills (`Needs you`, `Decision`, …) are drawn neutral, for a
-/// reply that later replies have superseded.
-#[expect(clippy::too_many_arguments, reason = "each argument is an independent input; a parameter type comes with the type cuts")]
-pub fn markdown_with(k: &Kit, src: &str, key: &str, wrap: Wrap, body: Body, weight: Weight, links: &Links, target: &crate::view::openui::ActionTarget) -> El {
-    markdown_with_cards(k, src, key, wrap, body, weight, links, target, crate::genui::CardSnapshot::default())
-}
-
-/// [`markdown_with`] with an explicit [`crate::genui::CardSnapshot`] for OpenUI cards.
+/// [`markdown`] for a reply of the given `weight`, with an explicit [`crate::genui::CardSnapshot`]
+/// for OpenUI cards.
 #[expect(clippy::too_many_arguments, reason = "each argument is an independent input; a parameter type comes with the type cuts")]
 pub fn markdown_with_cards(
     k: &Kit,
@@ -907,8 +863,7 @@ pub fn markdown_with_cards(
     let (wrap_anywhere, streaming, quiet) = (wrap == Wrap::Anywhere, body == Body::Streaming, weight == Weight::Quiet);
     let spaced = with_spaced_paths(src);
     let mentions = with_mentions(&spaced);
-    let filtered = unlink_unknown_threads(&mentions, &links.threads);
-    let joined = title_thread_links(&filtered, &links.threads);
+    let joined = title_thread_links(&mentions, &links.threads);
     let (text, codes) = whole_code(&joined);
     let clear = k.c.page.alpha(0.0);
     // Inline code takes the Value Ink of what it holds (a path, a number, a quoted string).
@@ -975,10 +930,7 @@ pub fn copyable(k: &Kit, card: El, source: &str, key: String, label: &str, arriv
 /// Shorten a path for a front-loaded tooltip (`~/…` under `$HOME`, middle-cut when long).
 fn tooltip_cwd(path: &Path) -> String {
     let p = path.to_string_lossy().into_owned();
-    let short = match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&h) => format!("~{}", &p[h.len()..]),
-        _ => p,
-    };
+    let short = crate::trunc::display_path(&p, &[], &crate::trunc::home(false));
     const MAX: usize = 48;
     let chars: Vec<char> = short.chars().collect();
     if chars.len() <= MAX {
@@ -1086,18 +1038,6 @@ impl ThreadRef {
     }
 }
 
-/// Where a message can point: the folders a relative path is looked for in, in order (the
-/// project's folder, which holds `library/`, then the thread's worktree), the project's threads
-/// for live `loom-thread:` chips, and what a click does.
-///
-/// A Markdown link to a local path (absolute, `~/`, `file://` or relative) opens that file, and a
-/// folder opens in Finder. Inline code is a link only when it names a file or folder that exists
-/// there: a bare name is not looked for beside some other path in the same message.
-/// `src/foo.rs:42` is the file `src/foo.rs`.
-///
-/// It is in the memo key of every message, so it hashes as its roots and a hash of its threads,
-/// taken once when it is made: hashing every thread's title for every message made each view
-/// build cost messages × threads.
 /// Link scheme for inline runnable shell commands in prose (`loom-run:<percent-encoded>`).
 pub const RUN_SCHEME: &str = "loom-run:";
 
@@ -1110,15 +1050,27 @@ pub struct PrRef {
     pub stale_head: bool,
 }
 
+/// Where a message can point: the folders a relative path is looked for in, in order (the
+/// project's folder, which holds `library/`, then the thread's worktree), the project's threads
+/// for live `loom-thread:` chips, and what a click does.
+///
+/// A Markdown link to a local path (absolute, `~/`, `file://` or relative) opens that file, and a
+/// folder opens in Finder. Inline code is a link only when it names a file or folder that exists
+/// there: a bare name is not looked for beside some other path in the same message.
+/// `src/foo.rs:42` is the file `src/foo.rs`.
+///
+/// It is in the memo key of every message, so it hashes as its roots and a hash of its threads,
+/// taken once when it is made: hashing every thread's title for every message made each view
+/// build cost messages × threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Links {
     roots: Arc<[PathBuf]>,
     threads: Arc<BTreeMap<String, ThreadRef>>,
-    /// `threads_hash(&threads)`.
+    /// `map_hash(&threads)`.
     threads_hash: u64,
     /// Project pull requests indexed by PR number from Loom's local `PullRequest` cache.
     prs: Arc<BTreeMap<u64, PrRef>>,
-    /// `prs_hash(&prs)`.
+    /// `map_hash(&prs)`.
     prs_hash: u64,
     /// Working folder for runnable commands in this view's terminal scope.
     pub cwd: Option<PathBuf>,
@@ -1133,25 +1085,14 @@ impl std::hash::Hash for Links {
     }
 }
 
-/// 0 for no threads, so a default `Links` hashes like any other with none.
-fn threads_hash(threads: &BTreeMap<String, ThreadRef>) -> u64 {
+/// 0 for an empty map, so a default `Links` hashes like any other with none.
+fn map_hash<K: std::hash::Hash, V: std::hash::Hash>(m: &BTreeMap<K, V>) -> u64 {
     use std::hash::{Hash, Hasher};
-    if threads.is_empty() {
+    if m.is_empty() {
         return 0;
     }
     let mut h = std::hash::DefaultHasher::new();
-    threads.hash(&mut h);
-    h.finish()
-}
-
-/// 0 for no PRs, so a default `Links` hashes like any other with none.
-fn prs_hash(prs: &BTreeMap<u64, PrRef>) -> u64 {
-    use std::hash::{Hash, Hasher};
-    if prs.is_empty() {
-        return 0;
-    }
-    let mut h = std::hash::DefaultHasher::new();
-    prs.hash(&mut h);
+    m.hash(&mut h);
     h.finish()
 }
 
@@ -1231,11 +1172,11 @@ fn project_prs(s: &UiState, slug: &str, thread_cwd: Option<&str>) -> BTreeMap<u6
 
 impl Links {
     fn new(roots: Arc<[PathBuf]>, threads: BTreeMap<String, ThreadRef>) -> Links {
-        Links { roots, threads_hash: threads_hash(&threads), threads: Arc::new(threads), prs: Arc::default(), prs_hash: 0, cwd: None }
+        Links { roots, threads_hash: map_hash(&threads), threads: Arc::new(threads), prs: Arc::default(), prs_hash: 0, cwd: None }
     }
 
     pub fn with_prs(mut self, prs: BTreeMap<u64, PrRef>) -> Links {
-        self.prs_hash = prs_hash(&prs);
+        self.prs_hash = map_hash(&prs);
         self.prs = Arc::new(prs);
         self
     }
@@ -1431,19 +1372,14 @@ pub static SYSTEM_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 fn run_token() -> &'static str {
     static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOKEN.get_or_init(|| {
-        use std::hash::{BuildHasher, Hash, Hasher};
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        std::process::id().hash(&mut h);
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).hash(&mut h);
-        let stack_addr = &h as *const _ as usize;
-        stack_addr.hash(&mut h);
-        format!("{:016x}", h.finish())
+        use std::hash::BuildHasher;
+        format!("{:016x}", std::collections::hash_map::RandomState::new().hash_one(0u8))
     })
 }
 
 /// Build an authenticated internal `loom-run:` URL for a command emitted by `code_link`.
 pub fn run_url(cmd: &str) -> String {
-    format!("{RUN_SCHEME}{}:{}", run_token(), percent_encode(cmd))
+    format!("{RUN_SCHEME}{}:{}", run_token(), loom_core::html_review::encode_rel_url(cmd))
 }
 
 fn target(url: &str) -> Target {
@@ -1472,19 +1408,6 @@ fn target(url: &str) -> Target {
     }
     let web = ["http:", "https:", "mailto:"].iter().any(|s| lower.starts_with(s)) || lower.contains("://") || lower.starts_with("//") || lower.starts_with('#');
     if web || url.is_empty() { Target::Web } else { Target::Path(url.to_owned()) }
-}
-
-fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
 }
 
 /// The floating action menu for an inline `loom-run:` command span in prose:
@@ -1729,11 +1652,7 @@ pub fn cite_popover(s: &UiState, k: &Kit) -> Option<El> {
 
 /// The citations waiting in a composer, numbered as they will be sent, each removable: the
 /// quote, then the commentary when there is some.
-pub fn note_chips(s: &UiState, k: &Kit, target: &loom_core::model::Target, key: &str) -> Option<El> {
-    note_chips_with_prefix(s, k, target, key, "note-chip")
-}
-
-pub fn note_chips_with_prefix(s: &UiState, k: &Kit, target: &loom_core::model::Target, key: &str, prefix: &str) -> Option<El> {
+pub fn note_chips(s: &UiState, k: &Kit, target: &loom_core::model::Target, key: &str, prefix: &str) -> Option<El> {
     let notes = s.notes(target);
     if notes.is_empty() { return None; }
     let mut list = col().key(key.to_owned()).w_full().gap(4.0).role("list").label("Citations for the next message");
@@ -1865,12 +1784,9 @@ mod tests {
         threads.insert("t-0003".into(), ThreadRef { title: "Use *bold* [[Done]] `code` <b> & $x$ \\ #1".into(), display: DisplayState::Working });
 
         let src = with_mentions("Check @t-0001, [Audit the error copy](loom-thread:t-0002), [t-0002](loom-thread:t-0002) and @t-0099.");
-        let filtered = unlink_unknown_threads(&src, &threads);
-        assert!(filtered.contains("and @t-0099."), "unknown mention stays plain text: {filtered}");
-        assert!(!filtered.contains("loom-thread:t-0099"), "{filtered}");
-
-        // A mention (or a link whose words are the id) reads as the title; words the author wrote stay.
-        let titled = title_thread_links(&filtered, &threads);
+        // A mention (or a link whose words are the id) reads as the title; words the author wrote stay,
+        // and an unknown mention is plain text.
+        let titled = title_thread_links(&src, &threads);
         assert_eq!(titled, "Check [Fix flaky test](loom-thread:t-0001), [Audit the error copy](loom-thread:t-0002), [Audit copy](loom-thread:t-0002) and @t-0099.");
         assert!(matches!(title_thread_links("no links", &threads), std::borrow::Cow::Borrowed(_)));
 

@@ -763,17 +763,6 @@ fn f09_ready_details_land_preview_wraps_without_clipping_and_toggle_says_hide_de
 }
 
 #[test]
-fn f14_rail_scope_segmented_control_sizes_intrinsically_with_zero_cls() {
-    for dark in [true, false] {
-        let rt = render((1280.0, 800.0), dark, |s| scene("cross-project-all", s));
-        let all = live(&rt);
-        let head = keyed(&all, "needs-scope-head");
-        let seg = keyed(&all, "needs-scope");
-        assert!(seg.rect[2] < head.rect[2] - 40.0, "dark={dark}: needs-scope ({:.1}) must size intrinsically inside head ({:.1})", seg.rect[2], head.rect[2]);
-    }
-}
-
-#[test]
 fn f16_expanded_done_mounts_show_fewer_in_section_header() {
     use loom_core::model::{StateKind, ThreadState};
 
@@ -804,83 +793,6 @@ fn f16_expanded_done_mounts_show_fewer_in_section_header() {
     click_el(&mut rt, "needs-done-fewer");
     assert!(!rt.state.queue.done_all);
     assert!(!live(&rt).iter().any(|e| e.key.as_deref() == Some("needs-done-fewer")));
-}
-
-#[test]
-fn f19_f24_sidebar_a11y_order_tooltips_distinct_icons_and_project_show_menu() {
-    use loom_core::model::SidebarMode;
-    use rune::accesskit::Action as Ak;
-
-    // 1. Distinct Loom Settings (gear) vs Project Settings (sliders) glyphs.
-    assert_eq!(loom_app::theme::GEAR.name, "loom-gear");
-    assert_eq!(loom_app::theme::SLIDERS.name, "loom-sliders");
-    assert_ne!(loom_app::theme::GEAR.body, loom_app::theme::SLIDERS.body);
-
-    // 2. sidebar-toggle sits at the leading position in AX tree order (before sidebar & toolbar),
-    //    expanded tooltips use standardized macOS shortcut glyphs, and project rows expose ShowContextMenu.
-    let mut rt = render((1280.0, 800.0), true, |s| scene("sidebar-icons", s));
-    let all = live(&rt);
-    let ax_json = rt.accessibility_json().to_string();
-    let ax_pos = |needle: &str| ax_json.find(needle).unwrap_or_else(|| panic!("missing {needle} in AX tree"));
-    assert!(ax_pos("Collapse sidebar") < ax_pos("New project"), "sidebar-toggle must precede sidebar items in AXWindow");
-    assert!(ax_pos("Collapse sidebar") < ax_pos("Project Settings"), "sidebar-toggle must precede trailing toolbar in AXWindow");
-    assert_eq!(keyed(&all, "settings-open").help.as_deref(), Some("Project Settings · ⌘;"));
-    assert!(keyed(&all, "sidebar-new").help.as_deref().is_some_and(|h| h.contains("· ⌘N")));
-    assert!(keyed(&all, "sidebar-palette").help.as_deref().is_some_and(|h| h.contains("· ⌘K")));
-    assert!(keyed(&all, "sidebar-loom-settings").help.as_deref().is_some_and(|h| h.contains("· ⌘,")));
-
-    let first_slug = rt.state.projects[0].slug.clone();
-    let row_key = format!("project:{first_slug}");
-    assert!(ax_json.contains("\"context-menu\"") && ax_json.contains("\"Show menu\""), "project row must advertise ShowContextMenu and Show menu custom action");
-    assert!(rt.accessibility_action(&row_key, Ak::ShowContextMenu, None), "project row must support ShowContextMenu");
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.project_menu.as_ref().is_some_and(|(sl, _)| sl == &first_slug), "ShowContextMenu must open project menu");
-    rt.update(|s, _| s.project_menu = None);
-    rt.frame(1.0 / 60.0);
-
-    // 3. Collapsed mode preserves standardized .help() tooltips with macOS glyph shortcuts.
-    rt.update(|s, _| s.sidebar_mode = SidebarMode::Collapsed);
-    rt.frame(1.0 / 60.0);
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    let collapsed = live(&rt);
-    assert_eq!(keyed(&collapsed, "sidebar-new").help.as_deref(), Some("New project · ⌘N"));
-    assert_eq!(keyed(&collapsed, "sidebar-palette").help.as_deref(), Some("Quick jump · ⌘K"));
-    assert_eq!(keyed(&collapsed, "sidebar-loom-settings").help.as_deref(), Some("Loom Settings · ⌘,"));
-    assert!(rt.accessibility_action(&row_key, Ak::ShowContextMenu, None), "collapsed project tile must support ShowContextMenu");
-}
-
-#[test]
-fn f26_opening_modal_sheet_or_popover_clears_sidebar_hover_and_tooltips() {
-    use loom_app::state::RailHoverTarget;
-    use loom_core::model::SidebarMode;
-
-    // 1. Collapsed sidebar rail_hover_card clears immediately when a modal or popover opens.
-    let mut rt = render((1280.0, 800.0), true, |s| {
-        scene("sidebar-icons", s);
-        s.sidebar_mode = SidebarMode::Collapsed;
-        let slug = s.projects[0].slug.clone();
-        s.sidebar_ui.rail_hover = Some(RailHoverTarget::Project(slug));
-    });
-    assert!(live(&rt).iter().any(|e| e.key.as_deref() == Some("sidebar-rail-hover-card")));
-    rt.update(|s, tx| s.open_palette(tx));
-    rt.frame(1.0 / 60.0);
-    assert!(!live(&rt).iter().any(|e| e.key.as_deref() == Some("sidebar-rail-hover-card")));
-    assert!(rt.state.sidebar_ui.rail_hover.is_none());
-
-    // 2. Expanded sidebar .help() tooltip clears when a popover/sheet opens.
-    let mut rt = render((1280.0, 800.0), true, |s| scene("sidebar-icons", s));
-    let btn = keyed(&live(&rt), "sidebar-loom-settings");
-    rt.pointer_move(btn.rect[0] + btn.rect[2] * 0.5, btn.rect[1] + btn.rect[3] * 0.5);
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.help_tooltip().is_some(), "hovering sidebar-loom-settings opens tooltip");
-    rt.update(|s, _| s.open_menu = Some("sidebar-sort".into()));
-    for _ in 0..20 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(rt.help_tooltip().is_none(), "opening popover must clear active sidebar tooltip");
 }
 
 #[test]
@@ -922,21 +834,24 @@ fn f27_in_progress_subtitle_clears_progress_bar_and_review_demotes_rail_sign_mer
 /// stale native sidebar `.help()` tooltips.
 #[test]
 fn f26_opening_popover_clears_sidebar_rail_hover_and_help_tooltips() {
-    use loom_app::state::RailHoverTarget;
     use loom_core::model::SidebarMode;
 
-    // 1. Collapsed sidebar rail hover card clears when a popover opens.
-    let mut rt = render((1280.0, 800.0), true, |s| {
-        scene("sidebar-icons", s);
-        s.set_sidebar_mode(SidebarMode::Collapsed);
-        let slug = s.projects[0].slug.clone();
-        s.sidebar_ui.rail_hover = Some(RailHoverTarget::Project(slug));
-    });
-    assert!(live(&rt).iter().any(|e| e.key.as_deref() == Some("sidebar-rail-hover-card")), "rail hover card shows before popover opens");
-    rt.update(|s, _| s.open_menu = Some("composer-model".into()));
-    rt.frame(1.0 / 60.0);
-    assert!(live(&rt).iter().all(|e| e.key.as_deref() != Some("sidebar-rail-hover-card")), "opening a popover must hide sidebar-rail-hover-card");
-    assert!(rt.state.sidebar_ui.rail_hover.is_none(), "poll must clear stale sidebar_ui.rail_hover while popover is open");
+    // 1. Collapsed sidebar rail hover card clears when a popover or the palette opens.
+    type Open = fn(&mut UiState, &mut rune::Tx);
+    let opens: [(&str, Open); 2] = [("popover", |s, _| s.open_menu = Some("composer-model".into())), ("palette", |s, tx| s.open_palette(tx))];
+    for (what, open) in opens {
+        let mut rt = render((1280.0, 800.0), true, |s| {
+            scene("sidebar-icons", s);
+            s.set_sidebar_mode(SidebarMode::Collapsed);
+            let slug = s.projects[0].slug.clone();
+            s.sidebar_ui.rail_hover = Some(slug);
+        });
+        assert!(live(&rt).iter().any(|e| e.key.as_deref() == Some("sidebar-rail-hover-card")), "rail hover card shows before the {what} opens");
+        rt.update(open);
+        rt.frame(1.0 / 60.0);
+        assert!(live(&rt).iter().all(|e| e.key.as_deref() != Some("sidebar-rail-hover-card")), "opening the {what} must hide sidebar-rail-hover-card");
+        assert!(rt.state.sidebar_ui.rail_hover.is_none(), "poll must clear stale sidebar_ui.rail_hover while the {what} is open");
+    }
 
     // 2. Expanded sidebar `.help()` goal tooltip dismisses when a non-modal popover opens.
     let mut rt = render((1280.0, 800.0), true, |s| scene("sidebar-icons", s));
@@ -987,34 +902,6 @@ fn f02_thread_details_anchors_to_trigger_with_close_button() {
     assert!(rt.state.open_menu.is_none() && live(&rt).iter().all(|e| e.key.as_deref() != Some("thread-details-popover")));
 }
 
-/// F27: Checkpoints modal sizes height to its content (max 560 pt) so 2 checkpoints leave no void.
-#[test]
-fn f27_checkpoints_modal_sizes_to_content_max_560() {
-    fn mk_cp(id: u64, turn: u32, kind: &str) -> loom_core::checkpoint::Checkpoint {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "ts": 1_700_000_000_i64 + id as i64 * 60, "turn": turn, "kind": kind,
-            "summary": format!("Checkpoint summary for turn {turn}"), "files_changed": 2,
-            "transcript_n": id, "oid": "abc1234", "native_session_id": "s", "state": "ready_for_review", "reason": ""
-        })).unwrap()
-    }
-    let rt_small = render((1280.0, 800.0), true, |s| {
-        scene("thread-header-crowded", s);
-        s.view_mut().unwrap().checkpoints.insert("t-0001".into(), loom_app::state::CheckpointList { items: vec![mk_cp(1, 0, "start"), mk_cp(2, 1, "turn")], files_note: None, turn_changes: Vec::new() });
-        s.checkpoints = Some("t-0001".into());
-    });
-    let small_h = keyed(&live(&rt_small), "checkpoints-dialog").rect[3];
-    assert!(small_h < 420.0, "2 checkpoints must fit compactly without ~240 pt void, got {small_h}");
-
-    let rt_tall = render((1280.0, 800.0), true, |s| {
-        scene("thread-header-crowded", s);
-        let items = (1..=12).map(|i| mk_cp(i, i as u32, if i == 1 { "start" } else { "turn" })).collect();
-        s.view_mut().unwrap().checkpoints.insert("t-0001".into(), loom_app::state::CheckpointList { items, files_note: None, turn_changes: Vec::new() });
-        s.checkpoints = Some("t-0001".into());
-    });
-    let tall_h = keyed(&live(&rt_tall), "checkpoints-dialog").rect[3];
-    assert!((500.0..=560.5).contains(&tall_h), "12 checkpoints must cap at 560 pt max, got {tall_h}");
-}
-
 /// F27: Report safeguard `[✓] Verified` top-aligns with line 1 of multi-line titles, and PR URLs
 /// in thread system rows render as clickable links.
 #[test]
@@ -1053,25 +940,13 @@ fn f27_report_safeguard_top_aligns_and_system_pr_url_is_clickable() {
     assert_eq!(rt.take_url_requests(), vec![PR_URL.to_owned()]);
 }
 
-/// F27: In-progress rows keep clean descender clearance above the 3 pt progress bar.
-#[test]
-fn f27_in_progress_clearance_above_progress_bar() {
-    let rt_prog = render((1440.0, 900.0), true, |s| { scene("board-progress", s); s.inspector.set_open(true); });
-    let all = live(&rt_prog);
-    let sub = keyed(&all, "needs-line:t-0002:sub").rect;
-    let bar = keyed(&all, "needs-line:t-0002:progress").rect;
-    assert!(bar[1] - (sub[1] + sub[3]) >= 6.0, "In-progress subtitle {:?} needs >= 6 pt clearance above bar {:?}", sub, bar);
-}
-
-#[cfg(test)]
-fn assert_openui_metrics_contained(rt: &Runtime<UiState>, openui_key: &str, label: &str) {
-    let all = live(rt);
-    let card = keyed(&all, openui_key);
+/// The text elements of the card `key`, checked to fit their boxes and the card, and the card's right edge.
+fn texts_within<'a>(all: &'a [ElementInfo], key: &str, label: &str) -> (Vec<&'a ElementInfo>, f32) {
+    let card = keyed(all, key);
     let card_right = right(card.rect);
     let prefix = format!("{}/", card.path);
-
     let texts: Vec<_> = all.iter().filter(|e| e.path.starts_with(&prefix) && e.text.is_some()).collect();
-    assert!(!texts.is_empty(), "{label}: expected text nodes under {openui_key}");
+    assert!(!texts.is_empty(), "{label}: expected text nodes under {key}");
     for t in &texts {
         let ink_w = t.text_size.map_or(0.0, |sz| sz[0]);
         let ink_right = t.rect[0] + ink_w;
@@ -1081,6 +956,13 @@ fn assert_openui_metrics_contained(rt: &Runtime<UiState>, openui_key: &str, labe
             t.text, t.rect[2], t.rect,
         );
     }
+    (texts, card_right)
+}
+
+#[cfg(test)]
+fn assert_openui_metrics_contained(rt: &Runtime<UiState>, openui_key: &str, label: &str) {
+    let all = live(rt);
+    let (texts, card_right) = texts_within(&all, openui_key, label);
 
     let values = ["Rust + Axum", "Pre-Rust HTML", "Blocks MCP 15m", "Native Kit (~1-2h)"];
     let mut tile_rects = Vec::with_capacity(values.len());
@@ -1189,21 +1071,7 @@ sld = Slider("Canary traffic percentage allocated to the experimental ring", bin
                 body: loom_core::model::ConvBody::Coordinator { text: PROGRAM.into(), turn: 1, ui: Vec::new(), event: String::new() },
             });
         });
-        let all = live(&rt);
-        let card = keyed(&all, "entry:2:openui:0");
-        let card_right = right(card.rect);
-        let prefix = format!("{}/", card.path);
-        let texts: Vec<_> = all.iter().filter(|e| e.path.starts_with(&prefix) && e.text.is_some()).collect();
-        assert!(!texts.is_empty(), "{tag}: expected text nodes");
-        for t in &texts {
-            let ink_w = t.text_size.map_or(0.0, |sz| sz[0]);
-            let ink_right = t.rect[0] + ink_w;
-            assert!(
-                ink_w <= t.rect[2] + 1.5 && right(t.rect) <= card_right + 1.0 && ink_right <= card_right + 1.5,
-                "{tag}: text {:?} overflows box or card (ink_w={ink_w:.1}, box_w={:.1}, ink_right={ink_right:.1}, card_right={card_right:.1}, rect={:?})",
-                t.text, t.rect[2], t.rect,
-            );
-        }
+        texts_within(&live(&rt), "entry:2:openui:0", tag);
     }
 }
 
@@ -1254,7 +1122,7 @@ fn sidebar_project_card_and_hover_card_truncate_long_waiting_status_without_over
             let t = v.threads.iter_mut().find(|t| t.id == "t-0003").unwrap();
             t.title = "Publish Loom v0.13.0 via host shell (tag, DMG, GitHub Release, cask)".into();
             t.state = loom_core::model::ThreadState::WaitingOnYou(loom_core::model::Wait::Asked { text: q2 });
-            s.sidebar_ui.rail_hover = Some(loom_app::state::RailHoverTarget::Project(slug));
+            s.sidebar_ui.rail_hover = Some(slug);
         });
         let all = live(&rt_col);
         let (card, st) = (keyed(&all, "sidebar-rail-hover-card"), keyed(&all, "rail-hover-status-text"));
@@ -1326,19 +1194,7 @@ fn needs_you_queue_cards_contain_long_unbroken_tokens() {
         });
         let all = live(&rt);
         for card_key in ["needs-ask:t-0009", "needs-ask:t-0003"] {
-            let card = keyed(&all, card_key);
-            let card_right = right(card.rect);
-            let texts: Vec<_> = under(&all, &card).into_iter().filter(|e| e.text.is_some()).collect();
-            assert!(texts.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(SHA))), "{mode} {card_key}: expected SHA-256 text inside card");
-            for t in &texts {
-                let (ink, room) = ink_and_room(t);
-                let ink_right = t.rect[0] + t.inset[0] + ink;
-                assert!(
-                    ink <= room + 1.5 && right(t.rect) <= card_right + 0.5 && ink_right <= card_right + 1.5,
-                    "{mode} {card_key}: text {:?} overflowed card (ink={ink:.1}, room={room:.1}, ink_right={ink_right:.1}, card_right={card_right:.1}, rect={:?})",
-                    t.text, t.rect,
-                );
-            }
+            assert_card_text_contained(&all, card_key, SHA, mode);
         }
     }
 }

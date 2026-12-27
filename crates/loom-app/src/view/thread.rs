@@ -11,6 +11,7 @@ use crate::trunc;
 use loom_core::autopilot::{AutopilotResume, AutopilotStage, clamp_max_loops, is_effective_enabled};
 use loom_core::hub::{Command, DecisionOp, PermChoice, SendMode, Target};
 use loom_core::checkpoint::CheckpointKind;
+use loom_core::diagnostics::DiagnosticOp;
 use loom_core::model::*;
 use rune::{Align, Cx, El, ScrollSpec, Side, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Menu, MenuItem};
@@ -360,7 +361,7 @@ fn thread_composer(s: &UiState, cx: &Cx<UiState>, k: &Kit, r: theme::Rhythm, p: 
         .children(crate::compose::paste_chips(s, k, crate::compose::Target::Thread))
         .child(thread_composer_input(s, k, p, t, mode))
         .child(actions)
-        .child(rune::col().w_full().px(1.0).pb(1.0).child(crate::scope::thread_bar(s, k, t, crate::scope::COMPOSER_H, k.radius.lg - 1.0).key("thread-composer-scope").label(t.display_state().label())));
+        .child(rune::col().w_full().px(1.0).pb(1.0).child(crate::scope::thread_bar(s, k, t, k.radius.lg - 1.0).key("thread-composer-scope").label(t.display_state().label())));
     if better_mode { composer = composer.border_dash(4.0, 3.0); }
     read_only_composer(s, k, t).unwrap_or(composer)
 }
@@ -439,7 +440,7 @@ pub fn view(s: &UiState, cx: &Cx<UiState>, k: &Kit, tid: &str, centre_w: f32, ce
         .children(perm_review_banner(s, k, v, tid))
         .children(super::write_error(s, k, "thread-stop"))
         .children(improve_slip)
-        .children(crate::prose::note_chips(s, k, &notes_for, "thread-notes"))
+        .children(crate::prose::note_chips(s, k, &notes_for, "thread-notes", "note-chip"))
         .children(thread_composer_header(k, v, t, better_mode))
         .child(k.elevate(composer, &k.elevation.raised));
     let notices_cap = ((centre_h - theme::STRIP) * 0.40).clamp(140.0, 360.0);
@@ -486,7 +487,7 @@ fn urgent_pr_item(t: &ThreadMeta, head: Option<&str>) -> Option<UrgentItem> {
     let failing = !pr.failing_checks.is_empty();
     let conflict = pr.mergeable == Some(loom_core::pr::Mergeable::Conflicting) || matches!(loom_core::readiness::Conflict::of(t), loom_core::readiness::Conflict::GitHub(_));
     if !(failing || conflict || stale) { return None; }
-    let full = if conflict && !failing && !stale { format!("PR #{} · conflicts", pr.number) } else { super::review::pr_pill_label(pr, head, false) };
+    let full = if conflict && !failing && !stale { format!("PR #{} · conflicts", pr.number) } else { super::review::pr_pill_label(pr, head) };
     let danger = failing || conflict;
     Some(UrgentItem {
         summary: full.clone(),
@@ -741,7 +742,7 @@ fn details_pr_row(k: &Kit, t: &ThreadMeta) -> Option<El> {
         .on_press(move |s: &mut UiState, tx: &mut Tx| { s.open_menu = None; if tx.open_url(&url).is_err() { tx.copy(url.clone()); s.toast(format!("Could not open the browser. Copied {url}.")); } })
         .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-details-pr-open");
     Some(row().key("thread-details-pr").w_full().px(8.0).py(6.0).gap(8.0).center_y().radius(k.radius.md).fill(details_row_fill(k))
-        .child(super::review::pr_pill_for(k, pr, t.git.head.as_deref(), false).shrink().min_w(0.0)).child(spacer()).child(open_btn))
+        .child(super::review::pr_pill_for(k, pr, t.git.head.as_deref()).shrink().min_w(0.0)).child(spacer()).child(open_btn))
 }
 
 const DETAILS_SCROLL_GUTTER: f32 = 16.0;
@@ -832,7 +833,7 @@ fn steps_popover(k: &Kit, v: &ProjectView, t: &ThreadMeta, centre_h: f32) -> Opt
 }
 
 fn details_ports_block(s: &UiState, k: &Kit, slug: &str, t: &ThreadMeta) -> Option<El> {
-    let ports = s.ports.for_scope(&crate::ports::thread_scope_key(slug, &t.id));
+    let ports = s.ports.for_scope(loom_term::ScopeKey::thread(slug, &t.id).as_str());
     if ports.is_empty() { return None; }
     let mut head = row().key("ports-popover-head").w_full().gap(6.0).center_y().child(text("Listening ports").font(k.ty.text_xsmall_medium).color(k.c.text_base).nowrap());
     if let Some(off) = t.port_offset() {
@@ -840,7 +841,7 @@ fn details_ports_block(s: &UiState, k: &Kit, slug: &str, t: &ThreadMeta) -> Opti
     }
     let refresh = theme::icon_button(k, &theme::REBUILD, "Refresh listening ports").row().on_press(crate::ports::refresh_now).build().key("ports-popover-refresh");
     let mut list = col().key("ports-popover-list").w_full().gap(4.0).role("list").label("Listening ports");
-    for (i, p) in ports.iter().enumerate() { list = list.child(super::ports::inline_row(s, k, i, p)); }
+    for (i, p) in ports.iter().enumerate() { list = list.child(super::ports::port_row(s, k, i, p)); }
     Some(col().key("thread-details-ports").w_full().gap(4.0).child(head.child(spacer()).child(refresh)).child(list))
 }
 
@@ -1155,33 +1156,23 @@ fn diagnostic_notice(_s: &UiState, k: &Kit, v: &ProjectView, slug: &str, t: &Thr
     let tid = t.id.as_str();
     let diag = v.diagnostics.get(tid)?;
     let amber = theme::state_color(k, DisplayState::WaitingOnYou);
+    let dismiss = |help| diagnostic_button(k, slug, ("Dismiss", ButtonVariant::Ghost), help, "thread-diagnostic-dismiss", DiagnosticOp::Dismiss { tid: tid.to_owned(), failure_sig: diag.failure_sig.clone() });
     if diag.ai_pending && diag.fixes.is_empty() {
-        let (sl, th, sig) = (slug.to_owned(), tid.to_owned(), diag.failure_sig.clone());
-        let dismiss = Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular)
-            .help("Hide this diagnostic")
-            .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl.clone(), op: loom_core::diagnostics::DiagnosticOp::Dismiss { tid: th.clone(), failure_sig: sig.clone() } }))
-            .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-dismiss");
         return Some(
             theme::lifted_card(k).key("thread-diagnostic-pending").w_full().min_w(0.0).px(theme::CARD_PAD).py(10.0)
                 .role("status").label("Diagnosing what was missing")
                 .child(row().w_full().min_w(0.0).gap(10.0).center_y().child(theme::state_tile(k, &theme::ASK, amber))
                     .child(text("Checking what was missing with 1-shot AI…").font(k.ty.caption()).color(k.c.text_muted).grow(1.0).shrink().min_w(0.0))
-                    .child(dismiss)),
+                    .child(dismiss(Some("Hide this diagnostic")))),
         );
     }
     let Some(primary) = diag.fixes.first() else {
         if let Some(err) = &diag.ai_error {
-            let (sl, th, sl_d, th_d, sig_d) = (slug.to_owned(), tid.to_owned(), slug.to_owned(), tid.to_owned(), diag.failure_sig.clone());
-            let controls = row().gap(6.0).center_y()
-                .child(Button::new("Retry AI").variant(theme::SECONDARY_BUTTON).control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl.clone(), op: loom_core::diagnostics::DiagnosticOp::RunAi { tid: th.clone() } }))
-                    .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-ai"))
-                .child(Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl_d.clone(), op: loom_core::diagnostics::DiagnosticOp::Dismiss { tid: th_d.clone(), failure_sig: sig_d.clone() } }))
-                    .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-dismiss"));
+            let retry = diagnostic_button(k, slug, ("Retry AI", theme::SECONDARY_BUTTON), None, "thread-diagnostic-ai", DiagnosticOp::RunAi { tid: tid.to_owned() });
+            let controls = row().gap(6.0).center_y().child(retry).child(dismiss(None));
             return Some(theme::banner(k, k.c.text_muted, format!("AI diagnosis did not return a fix: {err}"), Some(controls)).key("thread-diagnostic-error"));
         }
-        return diagnostic_empty_card(k, slug, tid, &diag.failure_sig, amber);
+        return diagnostic_empty_card(k, slug, tid, amber, dismiss(Some(DISMISS_HELP)));
     };
     let patch_well = col().key("thread-diagnostic-patch").w_full().min_w(0.0).px(10.0).py(7.0).gap(3.0).radius(k.radius.sm).fill(theme::log_well(k))
         .child(text(primary.patch_location.clone()).font(k.ty.small).color(k.c.text_faint).wrap_anywhere().w_full().min_w(0.0))
@@ -1194,24 +1185,31 @@ fn diagnostic_notice(_s: &UiState, k: &Kit, v: &ProjectView, slug: &str, t: &Thr
         .role("region").label(primary.headline.clone())
         .child(diagnostic_header(k, diag, primary, amber))
         .child(patch_well)
-        .child(diagnostic_actions(k, slug, tid, diag, primary, can_resume));
+        .child(diagnostic_actions(k, slug, tid, diag, primary, can_resume, dismiss(Some(DISMISS_HELP))));
     if let Some(secondary) = diag.fixes.get(1) {
         card = card.child(rune::hairline(k.c.border_weak).key("thread-diagnostic-secondary-sep")).child(diagnostic_secondary_row(k, slug, tid, secondary));
     }
     Some(card)
 }
 
-fn diagnostic_empty_card(k: &Kit, slug: &str, tid: &str, failure_sig: &str, amber: rune::Color) -> Option<El> {
-    let (sl, th) = (slug.to_owned(), tid.to_owned());
-    let ask_ai = Button::new("Diagnose with AI").variant(theme::SECONDARY_BUTTON).control_size(ControlSize::Regular)
-        .help("Run a 1-shot AI check over setup.log, tool stderr, and harness notes")
-        .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl.clone(), op: loom_core::diagnostics::DiagnosticOp::RunAi { tid: th.clone() } }))
-        .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-ai");
-    let (sl_d, th_d, sig_d) = (slug.to_owned(), tid.to_owned(), failure_sig.to_owned());
-    let dismiss = Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular)
-        .help("Hide this diagnostic until a new failure happens")
-        .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl_d.clone(), op: loom_core::diagnostics::DiagnosticOp::Dismiss { tid: th_d.clone(), failure_sig: sig_d.clone() } }))
-        .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-dismiss");
+const DISMISS_HELP: &str = "Hide this diagnostic until a new failure happens";
+
+/// A button of the diagnostic card: it sends `op` for the project.
+fn diagnostic_button(k: &Kit, slug: &str, (label, variant): (&str, ButtonVariant), help: Option<&str>, key: &str, op: DiagnosticOp) -> El {
+    let slug = slug.to_owned();
+    let mut b = Button::new(label).variant(variant).control_size(ControlSize::Regular);
+    if let Some(help) = help {
+        b = b.help(help);
+    }
+    b.on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: slug.clone(), op: op.clone() })).build(k).press_scale(theme::motion::PRESS_SCALE).key(key.to_owned())
+}
+
+fn apply_fix(tid: &str, fix: &loom_core::diagnostics::DiagnosticFix, resume: bool) -> DiagnosticOp {
+    DiagnosticOp::Apply { tid: Some(tid.to_owned()), fix: Box::new(fix.clone()), resume, friction_entry: None }
+}
+
+fn diagnostic_empty_card(k: &Kit, slug: &str, tid: &str, amber: rune::Color, dismiss: El) -> Option<El> {
+    let ask_ai = diagnostic_button(k, slug, ("Diagnose with AI", theme::SECONDARY_BUTTON), Some("Run a 1-shot AI check over setup.log, tool stderr, and harness notes"), "thread-diagnostic-ai", DiagnosticOp::RunAi { tid: tid.to_owned() });
     Some(
         theme::lifted_card(k).key("thread-diagnostic-empty").w_full().min_w(0.0).px(theme::CARD_PAD).py(10.0)
             .role("region").label("What was missing diagnostic")
@@ -1239,33 +1237,12 @@ fn diagnostic_header(k: &Kit, diag: &loom_core::diagnostics::ThreadDiagnostic, p
         )
 }
 
-fn diagnostic_actions(k: &Kit, slug: &str, tid: &str, diag: &loom_core::diagnostics::ThreadDiagnostic, primary: &loom_core::diagnostics::DiagnosticFix, can_resume: bool) -> El {
-    let (sl1, th1, fx1) = (slug.to_owned(), tid.to_owned(), primary.clone());
-    let primary_label = if can_resume { primary.apply_resume_label.clone() } else { "Apply only".to_owned() };
-    let primary_help = if can_resume { "Apply this fix idempotently (with Undo toast) and resume the thread" } else { "Apply this fix idempotently (reversible via Undo)" };
-    let apply_primary = Button::new(primary_label).variant(ButtonVariant::Contrast).control_size(ControlSize::Regular)
-        .help(primary_help)
-        .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl1.clone(), op: loom_core::diagnostics::DiagnosticOp::Apply { tid: Some(th1.clone()), fix: Box::new(fx1.clone()), resume: can_resume, friction_entry: None } }))
-        .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-apply");
-    let apply_only = can_resume.then(|| {
-        let (sl2, th2, fx2) = (slug.to_owned(), tid.to_owned(), primary.clone());
-        Button::new("Apply only").variant(theme::SECONDARY_BUTTON).control_size(ControlSize::Regular)
-            .help("Apply this fix without resuming the thread yet (reversible via Undo)")
-            .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl2.clone(), op: loom_core::diagnostics::DiagnosticOp::Apply { tid: Some(th2.clone()), fix: Box::new(fx2.clone()), resume: false, friction_entry: None } }))
-            .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-apply-only")
-    });
-    let (sl3, th3, sig) = (slug.to_owned(), tid.to_owned(), diag.failure_sig.clone());
-    let dismiss = Button::new("Dismiss").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular)
-        .help("Hide this diagnostic until a new failure happens")
-        .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl3.clone(), op: loom_core::diagnostics::DiagnosticOp::Dismiss { tid: th3.clone(), failure_sig: sig.clone() } }))
-        .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-dismiss");
-    let ask_ai = (diag.tier == loom_core::diagnostics::DiagnosticTier::Local && !diag.ai_pending).then(|| {
-        let (sl4, th4) = (slug.to_owned(), tid.to_owned());
-        Button::new("Ask AI").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular)
-            .help("Run a 1-shot AI diagnosis for a deeper check")
-            .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl4.clone(), op: loom_core::diagnostics::DiagnosticOp::RunAi { tid: th4.clone() } }))
-            .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-ai")
-    });
+fn diagnostic_actions(k: &Kit, slug: &str, tid: &str, diag: &loom_core::diagnostics::ThreadDiagnostic, primary: &loom_core::diagnostics::DiagnosticFix, can_resume: bool, dismiss: El) -> El {
+    let (label, help) = if can_resume { (primary.apply_resume_label.as_str(), "Apply this fix idempotently (with Undo toast) and resume the thread") } else { ("Apply only", "Apply this fix idempotently (reversible via Undo)") };
+    let apply_primary = diagnostic_button(k, slug, (label, ButtonVariant::Contrast), Some(help), "thread-diagnostic-apply", apply_fix(tid, primary, can_resume));
+    let apply_only = can_resume.then(|| diagnostic_button(k, slug, ("Apply only", theme::SECONDARY_BUTTON), Some("Apply this fix without resuming the thread yet (reversible via Undo)"), "thread-diagnostic-apply-only", apply_fix(tid, primary, false)));
+    let ask_ai = (diag.tier == loom_core::diagnostics::DiagnosticTier::Local && !diag.ai_pending)
+        .then(|| diagnostic_button(k, slug, ("Ask AI", ButtonVariant::Ghost), Some("Run a 1-shot AI diagnosis for a deeper check"), "thread-diagnostic-ai", DiagnosticOp::RunAi { tid: tid.to_owned() }));
     row().w_full().min_w(0.0).gap(6.0).flex_wrap().center_y().child(apply_primary).children(apply_only).children(ask_ai).child(spacer()).child(dismiss)
 }
 
@@ -1281,11 +1258,7 @@ fn diagnostic_patch_preview(fix: &loom_core::diagnostics::DiagnosticFix) -> Stri
 }
 
 fn diagnostic_secondary_row(k: &Kit, slug: &str, tid: &str, secondary: &loom_core::diagnostics::DiagnosticFix) -> El {
-    let (sl_s, th_s, fx_s) = (slug.to_owned(), tid.to_owned(), secondary.clone());
-    let apply_sec = Button::new("Apply").variant(theme::SECONDARY_BUTTON).control_size(ControlSize::Regular)
-        .help("Apply this secondary fix (reversible via Undo)")
-        .on_press(move |s: &mut UiState| s.send(Command::Diagnostic { slug: sl_s.clone(), op: loom_core::diagnostics::DiagnosticOp::Apply { tid: Some(th_s.clone()), fix: Box::new(fx_s.clone()), resume: false, friction_entry: None } }))
-        .build(k).press_scale(theme::motion::PRESS_SCALE).key("thread-diagnostic-secondary-apply");
+    let apply_sec = diagnostic_button(k, slug, ("Apply", theme::SECONDARY_BUTTON), Some("Apply this secondary fix (reversible via Undo)"), "thread-diagnostic-secondary-apply", apply_fix(tid, secondary, false));
     row().key("thread-diagnostic-secondary").w_full().min_w(0.0).gap(8.0).items_start()
         .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
             .child(text(secondary.headline.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
@@ -1371,7 +1344,7 @@ fn prompt_snapshot_buckets(k: &Kit, snap: &loom_core::coordinator::prompt::Promp
             .gap(8.0)
             .center_y()
             .child(text(b.name.clone()).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_base).grow(1.0).shrink().min_w(0.0))
-            .child(text(theme::bytes(b.bytes as u64)).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_muted).nowrap())
+            .child(text(loom_core::principles::human_bytes(b.bytes as u64)).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_muted).nowrap())
             .child(text(format!("~{} tok", theme::tokens(b.est_tokens as u64))).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_faint).nowrap());
         if b.truncated {
             r = r.child(text("truncated").font(k.ty.text_xsmall_medium).color(k.c.warning.icon).nowrap());
@@ -1386,7 +1359,7 @@ fn prompt_snapshot_buckets(k: &Kit, snap: &loom_core::coordinator::prompt::Promp
             .center_y()
             .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
             .child(text("Total").font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).shrink().min_w(0.0))
-            .child(text(theme::bytes(snap.breakdown.total_bytes as u64)).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_base).nowrap())
+            .child(text(loom_core::principles::human_bytes(snap.breakdown.total_bytes as u64)).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_base).nowrap())
             .child(text(format!("~{} tok", theme::tokens(snap.breakdown.est_tokens as u64))).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_muted).nowrap()),
     )
 }
@@ -1523,7 +1496,7 @@ fn checkpoints(s: &UiState, k: &Kit, tid: &str, list: Option<&crate::state::Chec
     }
     let items = list.map(|l| l.items.as_slice()).unwrap_or(&[]);
     if items.is_empty() {
-        return c.child(col().key("checkpoints-empty").w_full().py(24.0).center().gap(6.0).child(crate::dither::loom_illustration(96.0, 60.0, k.c.text_faint)).child(theme::muted(k, "No checkpoints yet. The first one is taken when the thread starts.")));
+        return c.child(col().key("checkpoints-empty").w_full().py(24.0).center().gap(6.0).child(crate::scope::empty_scope(96.0, 60.0, k.c.text_faint)).child(theme::muted(k, "No checkpoints yet. The first one is taken when the thread starts.")));
     }
     let files_ok = list.is_some_and(|l| l.files_note.is_none());
     for cp in items.iter().rev() {
@@ -1812,10 +1785,6 @@ fn handoff(s: &UiState, k: &Kit, r: theme::Rhythm, tid: &str, it: &TranscriptIte
     col().key(key).w_full().child(inner)
 }
 
-/// A run of consecutive tool calls as one quiet sentence: `● Edited thread.rs +12 −3`,
-/// `● Read 3 files · Ran cargo test 4 of 12 failed   5 calls  1 call failed`. Pressing a longer
-/// run shows each call as its own sentence; pressing it again folds them back. Folded by default.
-/// A run of one call is its own sentence; pressing it shows or hides a command's output.
 enum ToolRunHeadMode {
     Single { output: Option<(String, bool)> },
     Multi { open: bool, open_key: String },
@@ -1848,6 +1817,10 @@ fn tool_run_head(k: &Kit, r: theme::Rhythm, first: u64, sum: &crate::tool_runs::
     k.interactive(row).max_w(r.column)
 }
 
+/// A run of consecutive tool calls as one quiet sentence: `● Edited thread.rs +12 −3`,
+/// `● Read 3 files · Ran cargo test 4 of 12 failed   5 calls  1 call failed`. Pressing a longer
+/// run shows each call as its own sentence; pressing it again folds them back. Folded by default.
+/// A run of one call is its own sentence; pressing it shows or hides a command's output.
 #[expect(clippy::too_many_arguments, reason = "each argument is an independent input; a parameter type comes with the type cuts")]
 fn tool_run(s: &UiState, k: &Kit, r: theme::Rhythm, slug: &str, tid: &str, run: &[&TranscriptItem], roots: &[trunc::Root], home: &str, links: &crate::prose::Links) -> El {
     let calls: Vec<(&TranscriptItem, &ToolCall)> = run.iter().filter_map(|it| Some((*it, it.tool_call()?))).collect();
@@ -2025,7 +1998,6 @@ fn has_output(it: &ToolCall) -> bool {
     loom_core::logstream::is_command_tool(&it.tool) && !it.text.trim().is_empty()
 }
 
-/// One transcript item. `shown` is the tool detail as displayed (paths made relative).
 fn user_item(s: &UiState, k: &Kit, r: theme::Rhythm, it: &TranscriptItem, (key, state_key): (String, String), io_gap: bool, bubble_inner_w: f32) -> El {
     let note = match it.body {
         Item::Local { .. } => Some("Sending…"),
@@ -2075,6 +2047,7 @@ fn tool_call_item(s: &UiState, k: &Kit, tid: &str, n: u64, call: &ToolCall, show
     }).clip_rounded(k.radius.sm))
 }
 
+/// One transcript item. `shown` is the tool detail as displayed (paths made relative).
 #[expect(clippy::too_many_arguments, reason = "each argument is an independent input; a parameter type comes with the type cuts")]
 #[expect(clippy::fn_params_excessive_bools, reason = "live, editable, and io_gap are independent inputs of one item; a parameter type comes with the type cuts")]
 fn item(s: &UiState, k: &Kit, r: theme::Rhythm, slug: &str, tid: &str, it: &TranscriptItem, shown: &str, live: bool, editable: bool, io_gap: bool, bubble_inner_w: f32, links: &crate::prose::Links, target: &super::openui::ActionTarget) -> El {
@@ -2474,19 +2447,6 @@ fn decision_follow_up_row(s: &UiState, k: &Kit, slug: &str, tid: &str, n: u64, i
     )
 }
 
-/// A permission prompt lives in the thread, and only here: Allow once, Allow for this thread,
-/// or Deny. The coordinator conversation mirrors it as a read-only line that opens this thread.
-/// Nothing answers it but the user.
-///
-/// The scope guard decides the rest. Inside the worktree the card also offers "Always allow in
-/// this project". Outside it, the card says why in one sentence and offers only the narrow grant
-/// it computed; the thread-wide allow is withheld, because it would let every later call of the
-/// tool through unchecked. A call Loom always asks about offers no grant at all.
-///
-/// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
-/// raised surface with its shadow and the amber lock tile at its top-left. Answered, it goes quiet:
-/// one Faint receipt line ("Allowed once · <command>") that a press opens to the full record.
-/// `error` is the line saying the last answer did not go through (`write-error:perm:<req>`).
 fn permission_controls(s: &UiState, k: &Kit, slug: &str, tid: &str, it: &PermissionAsk, error: Option<El>) -> El {
     use loom_core::scope::ScopeReach;
     let req = it.id.clone();
@@ -2527,6 +2487,19 @@ fn permission_controls(s: &UiState, k: &Kit, slug: &str, tid: &str, it: &Permiss
     c
 }
 
+/// A permission prompt lives in the thread, and only here: Allow once, Allow for this thread,
+/// or Deny. The coordinator conversation mirrors it as a read-only line that opens this thread.
+/// Nothing answers it but the user.
+///
+/// The scope guard decides the rest. Inside the worktree the card also offers "Always allow in
+/// this project". Outside it, the card says why in one sentence and offers only the narrow grant
+/// it computed; the thread-wide allow is withheld, because it would let every later call of the
+/// tool through unchecked. A call Loom always asks about offers no grant at all.
+///
+/// While open it is the most consequential thing on screen, so it differs in kind, not tint: the
+/// raised surface with its shadow and the amber lock tile at its top-left. Answered, it goes quiet:
+/// one Faint receipt line ("Allowed once · <command>") that a press opens to the full record.
+/// `error` is the line saying the last answer did not go through (`write-error:perm:<req>`).
 #[expect(clippy::too_many_arguments, reason = "permission card receives density rhythm and request context")]
 pub fn permission(s: &UiState, k: &Kit, r: theme::Rhythm, slug: &str, tid: &str, key: String, it: &PermissionAsk, error: Option<El>) -> El {
     let req = it.id.clone();
@@ -2570,9 +2543,6 @@ fn scope_note(k: &Kit, it: &PermissionAsk, live: bool) -> Option<El> {
     Some(note)
 }
 
-/// An answered permission card: one receipt line, the answer in words with its mark, then the
-/// request cut in the middle (the whole of it on hover). A press opens the full record under it,
-/// and a second press folds it again.
 fn perm_review_banner(s: &UiState, k: &Kit, v: &ProjectView, tid: &str) -> Option<El> {
     let (started, label) = v.activity.iter().find(|a| a.tid == tid).and_then(|a| a.perm_review.as_ref())?;
     if s.now() - *started < 1 { return None; }
@@ -2585,6 +2555,9 @@ fn perm_review_banner(s: &UiState, k: &Kit, v: &ProjectView, tid: &str) -> Optio
     Some(row().key("perm-review-inflight").w_full().px(10.0).py(6.0).gap(8.0).center_y().radius(k.radius.sm).fill(k.c.layer_01).border(1.0, k.c.border_weak).role("status").label(words.clone()).child(bayer).child(trunc::end(text(words.clone()).font(k.ty.text_xsmall).color(k.c.text_muted), words).grow(1.0).shrink().min_w(0.0)).child(text("timeout 4s → Ask").font(k.ty.text_xsmall).color(k.c.text_faint).nowrap()))
 }
 
+/// An answered permission card: one receipt line, the answer in words with its mark, then the
+/// request cut in the middle (the whole of it on hover). A press opens the full record under it,
+/// and a second press folds it again.
 fn settled_permission(s: &UiState, k: &Kit, slug: &str, tid: &str, key: String, it: &PermissionAsk, heading: String) -> El {
     let req = it.id.clone();
     let layer = it.review.as_ref().map(|m| m.layer);
@@ -2674,13 +2647,6 @@ pub fn decision_key(slug: &str, tid: &str, n: u64) -> String {
 /// How strongly a message drawn at once, before the hub has it, shows (a step quieter than sent).
 pub const PENDING_OPACITY: f32 = 0.6;
 
-/// A worker's question (`AskUserQuestion`), asked mid-turn. The turn waits on it. One question
-/// with one answer is answered by a single press of an option; several questions or a
-/// multi-select one collect picks and send them with Answer. Typing in the thread composer
-/// answers it in the user's own words; Skip tells the worker to use its judgment.
-///
-/// While open it is drawn like a permission card (raised, with the warning rule) because it is
-/// the same kind of thing: the thread is stopped until the user answers.
 struct QuestionRef<'a> {
     slug: &'a str,
     tid: &'a str,
@@ -2743,6 +2709,13 @@ fn question_live_actions(k: &Kit, slug: &str, tid: &str, req: &str, qs: &[loom_c
         .child(theme::faint(k, "or type your own answer below"))
 }
 
+/// A worker's question (`AskUserQuestion`), asked mid-turn. The turn waits on it. One question
+/// with one answer is answered by a single press of an option; several questions or a
+/// multi-select one collect picks and send them with Answer. Typing in the thread composer
+/// answers it in the user's own words; Skip tells the worker to use its judgment.
+///
+/// While open it is drawn like a permission card (raised, with the warning rule) because it is
+/// the same kind of thing: the thread is stopped until the user answers.
 pub fn question(s: &UiState, k: &Kit, r: theme::Rhythm, slug: &str, tid: &str, key: String, it: &PermissionAsk) -> El {
     let req = it.id.clone();
     let qs = serde_json::from_str::<serde_json::Value>(&it.detail).map(|v| loom_core::questions::parse(&v)).unwrap_or_default();

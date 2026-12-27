@@ -6,17 +6,9 @@ mod common;
 use common::*;
 use loom_core::model::StateKind;
 use serde_json::json;
-use std::sync::Arc;
 
 const NEON: &str = "google/gemini-4-argon";
 const NO_THINK: &str = "google/gemini-no-think";
-
-fn boot_with_pi(f: &Fake) -> rune::Runtime<loom_app::state::UiState> {
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: Arc<dyn loom_engine::Provider> = Arc::new(loom_engine::testing::WithEnv::new(Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    boot(f.home.clone(), vec![f.provider(), pi])
-}
 
 fn pi_threads(rt: &mut rune::Runtime<loom_app::state::UiState>) {
     rt.update(|s, _| {
@@ -40,7 +32,7 @@ fn a_parked_pi_thread_switches_model_and_carries_on_in_the_same_session() {
         {"when": {"role": "thread", "contains": "Switched to"}, "script": [{"report": {"status": "done", "summary": "finished on neon"}}]},
     ]);
     let f = Fake::new("pi-switch-parked", rules);
-    let mut rt = boot_with_pi(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     pi_threads(&mut rt);
     send_message(&mut rt, "Please park it");
@@ -73,7 +65,7 @@ fn hidden_models_leave_the_thread_menu_but_the_threads_own_model_stays() {
         {"when": {"role": "thread", "contains": "do some work"}, "script": [{"report": {"status": "done", "summary": "done"}}]},
     ]);
     let f = Fake::new("pi-hide-models", rules);
-    let mut rt = boot_with_pi(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     pi_threads(&mut rt);
     send_message(&mut rt, "Please start it");
@@ -142,7 +134,7 @@ fn start_slow_midturn_thread() -> (Fake, rune::Runtime<loom_app::state::UiState>
         ]},
     ]);
     let f = Fake::new("pi-midturn-force-stop", rules);
-    let mut rt = boot_with_pi(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     pi_threads(&mut rt);
     send_message(&mut rt, "Please start slow");
@@ -219,7 +211,7 @@ fn changing_coordinator_model_mid_turn_offers_force_stop_and_rerun() {
         {"when": {"role": "coordinator", "event_contains": "queued follow-up"}, "envelope": {"say": "Follow-up reply.", "actions": []}},
     ]);
     let f = Fake::new("coord-midturn-force-stop", rules);
-    let mut rt = boot_with_pi(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     pump_until(&mut rt, 20.0, "pi probe models", |rt| rt.state.probe("pi").is_some_and(|p| p.models.iter().any(|m| m == OPUS)));
 

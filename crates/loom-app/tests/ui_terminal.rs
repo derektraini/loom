@@ -5,6 +5,7 @@
 //! Every shell here is `/bin/sh` (`LOOM_NO_LOGIN_SHELL=1`), never the user's login shell.
 
 mod common;
+use common::a11y::focused;
 use common::*;
 use loom_app::state::UiState;
 use loom_app::terminal;
@@ -27,20 +28,13 @@ fn boot_at(size: (f32, f32)) -> (Runtime<UiState>, PathBuf, PathBuf, PathBuf) {
         std::fs::create_dir_all(d).expect("create terminal fixture dir");
     }
     let (r2, a2, b2) = (repo.clone(), a.clone(), b.clone());
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(move || {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").expect("conversation scene").1)(&mut s);
-            s.projects[0].repos.truncate(1);
-            s.projects[0].repos[0].path = r2.to_string_lossy().into_owned();
-            let v = s.view_mut().expect("current project view");
-            v.threads[0].cwd = a2.to_string_lossy().into_owned();
-            v.threads[1].cwd = b2.to_string_lossy().into_owned();
-            s
-        })
-        .headless_runtime(size, Env::new(false, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("conversation", size, false, move |s| {
+        s.projects[0].repos.truncate(1);
+        s.projects[0].repos[0].path = r2.to_string_lossy().into_owned();
+        let v = s.view_mut().expect("current project view");
+        v.threads[0].cwd = a2.to_string_lossy().into_owned();
+        v.threads[1].cwd = b2.to_string_lossy().into_owned();
+    });
     rt.frame(1.0 / 60.0);
     (rt, repo, a, b)
 }
@@ -60,10 +54,6 @@ fn cmd(rt: &mut Runtime<UiState>, c: char) {
 
 fn ctrl(rt: &mut Runtime<UiState>, c: &str) {
     press(rt, Key::Text(c.into()), Mods { ctrl: true, ..Mods::default() });
-}
-
-fn focused(rt: &Runtime<UiState>) -> Option<String> {
-    common::a11y::focused(rt)
 }
 
 fn screen(rt: &Runtime<UiState>) -> String {
@@ -238,15 +228,7 @@ fn the_pane_keeps_the_composer_on_screen_at_min_window() {
 #[test]
 fn the_recorded_scene_draws_its_rows_and_header() {
     no_login_shell();
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "terminal-open").unwrap().1)(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("terminal-open", loom_app::SIZE, true, |_| {});
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "terminal-screen"));
     let text = screen(&rt);
@@ -367,15 +349,8 @@ fn run_types_and_returns_while_stage_types_only_and_sets_header_hint() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.terminal.open, "pressing Run opens the terminal pane");
     assert_eq!(rt.state.terminal.hint, None);
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => {
-            let mut g = r.typed.lock().unwrap();
-            let out = String::from_utf8_lossy(&g).into_owned();
-            g.clear();
-            out
-        }
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
+    replay_in(&rt, &scope.key).typed.lock().unwrap().clear();
     assert!(typed.contains("echo hello"), "typed safe command: {typed:?}");
     assert!(typed.ends_with('\r'), "safe Run ends with Return: {typed:?}");
 
@@ -384,10 +359,7 @@ fn run_types_and_returns_while_stage_types_only_and_sets_header_hint() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::Staged));
     assert!(text_under(&rt, "terminal-status").contains("Staged · review, then press Return"));
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => String::from_utf8_lossy(&r.typed.lock().unwrap()).into_owned(),
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
     assert!(typed.contains("git push --force-with-lease origin feat"), "typed risky command: {typed:?}");
     assert!(!typed.ends_with('\r'), "Stage must NOT press Return: {typed:?}");
     shutdown(&mut rt);
@@ -404,11 +376,7 @@ fn run_in_a_busy_shell_copies_instead_of_typing() {
     let seq = add_coord_message(&mut rt, "```sh\necho should-not-type\n```");
     click(&mut rt, &format!("entry:{seq}:code-run:0"));
     rt.frame(1.0 / 60.0);
-    let typed_len = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => r.typed.lock().unwrap().len(),
-        _ => panic!("expected Replay session"),
-    };
-    assert_eq!(typed_len, 0, "busy shell must not receive typed bytes");
+    assert_eq!(typed_in(&rt, &scope.key), "", "busy shell must not receive typed bytes");
     assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::BusyCopied("cargo".into())));
     assert!(text_under(&rt, "terminal-status").contains("Busy: cargo · command copied"));
     shutdown(&mut rt);
@@ -425,10 +393,7 @@ fn stage_multiline_without_bracketed_paste_copies_instead_of_typing() {
     let seq = add_coord_message(&mut rt, "```sh\necho one\necho two\necho three\n```");
     click(&mut rt, &format!("entry:{seq}:code-run:0"));
     rt.frame(1.0 / 60.0);
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => r.typed.lock().unwrap().clone(),
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
     assert!(typed.is_empty(), "multi-line stage without bracketed paste must write 0 bytes (never CR): {typed:?}");
     assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::StagedCopied(terminal::StagedCopyReason::Multiline)));
     let status = text_under(&rt, "terminal-status");
@@ -441,10 +406,7 @@ fn stage_multiline_without_bracketed_paste_copies_instead_of_typing() {
     });
     click(&mut rt, &format!("entry:{seq}:code-run:0"));
     rt.frame(1.0 / 60.0);
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => String::from_utf8_lossy(&r.typed.lock().unwrap()).into_owned(),
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
     assert!(typed.contains("\x1b[200~echo one\necho two\necho three\x1b[201~"), "framed bracketed paste: {typed:?}");
     assert!(!typed.ends_with('\r'), "staged multi-line paste must NOT end with Return: {typed:?}");
     assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::Staged));
@@ -500,10 +462,7 @@ fn an_inline_command_opens_the_run_menu_and_a_path_still_wins() {
     click(&mut rt, "prose-run-exec");
     rt.frame(1.0 / 60.0);
     assert!(rt.state.terminal.prose_menu.is_none(), "menu closes after selection");
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => String::from_utf8_lossy(&r.typed.lock().unwrap()).into_owned(),
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
     assert!(typed.contains("echo inline-ok") && typed.ends_with('\r'), "inline Run typed + Return: {typed:?}");
 
     // Risky inline command: right-click opens Stage-only menu (no immediate Run item).
@@ -541,10 +500,7 @@ fn stage_control_chars_without_bracketed_paste_refuses_to_type() {
             terminal::run(s, &spec, true, tx);
         });
         rt.frame(1.0 / 60.0);
-        let typed = match rt.state.terminal.manager.get(&scope.key) {
-            Some(terminal::Source::Replay(r)) => r.typed.lock().unwrap().clone(),
-            _ => panic!("expected Replay session"),
-        };
+        let typed = typed_in(&rt, &scope.key);
         assert!(typed.is_empty(), "staged control char {bad:?} must write 0 bytes to non-bracketed PTY, got {typed:?}");
         assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::StagedCopied(terminal::StagedCopyReason::ControlChars)));
         let status = text_under(&rt, "terminal-status");
@@ -558,15 +514,7 @@ fn stage_control_chars_without_bracketed_paste_refuses_to_type() {
 fn review_run_merge_command_stages_and_disables_when_merged_on_github() {
     no_login_shell();
     // 1. Open Review scene with a merge command: Run merge command stages without Return.
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "review").unwrap().1)(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("review", loom_app::SIZE, true, |_| {});
     rt.frame(1.0 / 60.0);
     let scope = terminal::scope(&rt.state).expect("review scope");
     rt.update(|s, _| {
@@ -580,22 +528,11 @@ fn review_run_merge_command_stages_and_disables_when_merged_on_github() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.terminal.open, "Run merge command opens terminal");
     assert_eq!(rt.state.terminal.hint, Some(terminal::Hint::Staged), "Run merge command always stages");
-    let typed = match rt.state.terminal.manager.get(&scope.key) {
-        Some(terminal::Source::Replay(r)) => String::from_utf8_lossy(&r.typed.lock().unwrap()).into_owned(),
-        _ => panic!("expected Replay session"),
-    };
+    let typed = typed_in(&rt, &scope.key);
     assert!(typed.contains("git merge --no-ff loom/t-1") && !typed.ends_with('\r'), "staged merge cmd without Return: {typed:?}");
 
     // 2. When PR is already merged on GitHub, review-run-merge is disabled with explanation.
-    let mut rt2 = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "review-pr-merged").unwrap().1)(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, Env::new(true, 2.0));
-    rt2.frame(0.0);
+    let mut rt2 = boot_scene("review-pr-merged", loom_app::SIZE, true, |_| {});
     rt2.frame(1.0 / 60.0);
     click(&mut rt2, "review-menu");
     pump_until(&mut rt2, 2.0, "merged review menu", |rt| has(rt, "review-run-merge"));
@@ -986,15 +923,7 @@ fn menu_key_equivalents_are_unique_and_cmd_d_fallbacks_never_split_outside_termi
 /// The recorded `terminal-open` scene, and what has been typed into its (process-less) session.
 fn recorded() -> Runtime<UiState> {
     no_login_shell();
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(|| {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "terminal-open").expect("terminal-open scene").1)(&mut s);
-            s
-        })
-        .headless_runtime(loom_app::SIZE, Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("terminal-open", loom_app::SIZE, true, |_| {});
     rt.frame(1.0 / 60.0);
     rt
 }
@@ -1005,6 +934,20 @@ fn replay(rt: &Runtime<UiState>) -> &terminal::Replay {
         Some(terminal::Source::Replay(r)) => r,
         _ => panic!("a recorded screen is shown"),
     }
+}
+
+/// The recorded session of one scope, and what has been typed into it.
+#[cfg(test)]
+fn replay_in<'a>(rt: &'a Runtime<UiState>, key: &loom_term::ScopeKey) -> &'a terminal::Replay {
+    match rt.state.terminal.manager.get(key) {
+        Some(terminal::Source::Replay(r)) => r,
+        _ => panic!("expected Replay session"),
+    }
+}
+
+#[cfg(test)]
+fn typed_in(rt: &Runtime<UiState>, key: &loom_term::ScopeKey) -> String {
+    String::from_utf8_lossy(&replay_in(rt, key).typed.lock().unwrap()).into_owned()
 }
 
 fn typed(rt: &Runtime<UiState>) -> String {
@@ -1261,22 +1204,15 @@ fn f23_coordinator_terminal_shows_repo_branch_in_tech_and_design_chrome() {
     assert_eq!(terminal::read_git_branch(&repo).as_deref(), Some("feat/audit-delta-b"));
     assert_eq!(terminal::read_git_branch(&wt).as_deref(), Some("loom/wt-branch"));
 
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(move || {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").expect("conversation scene").1)(&mut s);
-            s.harness.fixture = false;
-            s.projects[0].repos.truncate(1);
-            s.projects[0].repos[0].path = repo.to_string_lossy().into_owned();
-            let slug = s.projects[0].slug.clone();
-            let rname = s.projects[0].repos[0].name.clone();
-            terminal::install_replay(&mut s, loom_term::ScopeKey::coord(&slug, &rname), terminal::Replay::new(&repo, 80, 12, b"$ "));
-            s.terminal.open = true;
-            s
-        })
-        .headless_runtime(loom_app::SIZE, Env::new(true, 2.0));
-    rt.frame(0.0);
+    let mut rt = boot_scene("conversation", loom_app::SIZE, true, move |s| {
+        s.harness.fixture = false;
+        s.projects[0].repos.truncate(1);
+        s.projects[0].repos[0].path = repo.to_string_lossy().into_owned();
+        let slug = s.projects[0].slug.clone();
+        let rname = s.projects[0].repos[0].name.clone();
+        terminal::install_replay(s, loom_term::ScopeKey::coord(&slug, &rname), terminal::Replay::new(&repo, 80, 12, b"$ "));
+        s.terminal.open = true;
+    });
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
 
     assert_eq!(text_under(&rt, "terminal-branch"), "feat/audit-delta-b");
@@ -1318,5 +1254,6 @@ fn terminal_overflow_menu_stays_inside_main_pane_and_uses_single_line_rows() {
         let r = rect_of(item_key);
         assert!(r[3] <= 34.0, "{item_key} must stay a single-line row (<= 34 pt), got height={}", r[3]);
     }
+    assert!(find_el(&rt, "terminal-menu-restart").help.is_some_and(|h| !h.is_empty()), "Restart explains itself in its tooltip");
 }
 

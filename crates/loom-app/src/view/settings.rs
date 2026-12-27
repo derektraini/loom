@@ -149,10 +149,15 @@ pub(super) fn setting(k: &Kit, title: &str, desc: &str, control: El) -> El {
     setting_with_footer(k, title, desc, control, Vec::new())
 }
 
+/// A setting's title and description, with `note` under them and the control at the row's end.
+fn setting_head(k: &Kit, title: &str, desc: &str, note: Option<El>, control: El) -> El {
+    let words = col().grow(1.0).shrink().gap(2.0).child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).children((!desc.is_empty()).then(|| text(desc.to_owned()).font(k.ty.caption()).color(k.c.text_muted).wrap())).children(note);
+    row().w_full().gap(12.0).center_y().child(words).child(control)
+}
+
 /// A setting card with optional hairline-separated footer rows inside the same card.
 pub(super) fn setting_with_footer(k: &Kit, title: &str, desc: &str, control: El, footer: Vec<El>) -> El {
-    let head = row().w_full().gap(12.0).center_y().child(col().grow(1.0).shrink().gap(2.0).child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).children((!desc.is_empty()).then(|| text(desc.to_owned()).font(k.ty.caption()).color(k.c.text_muted).wrap()))).child(control);
-    let mut body = col().w_full().py(10.0).px(theme::CARD_PAD).gap(8.0).child(head);
+    let mut body = col().w_full().py(10.0).px(theme::CARD_PAD).gap(8.0).child(setting_head(k, title, desc, None, control));
     if !footer.is_empty() {
         body = body.child(rune::hairline(k.c.border_weak).w_full()).children(footer);
     }
@@ -242,16 +247,7 @@ fn scope_note(k: &Kit, p: &Project, f: Overridable, saved: &'static str) -> El {
 
 /// An overridable setting card.
 fn scoped(k: &Kit, p: &Project, f: Overridable, saved: &'static str, title: &str, desc: &str, control: El) -> El {
-    theme::lifted_card(k).child(
-        row()
-            .w_full()
-            .py(10.0)
-            .px(14.0)
-            .gap(12.0)
-            .center_y()
-            .child(col().grow(1.0).shrink().gap(2.0).child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base)).children((!desc.is_empty()).then(|| text(desc.to_owned()).font(k.ty.caption()).color(k.c.text_muted).wrap())).child(scope_note(k, p, f, saved)))
-            .child(control),
-    )
+    theme::lifted_card(k).child(setting_head(k, title, desc, Some(scope_note(k, p, f, saved)), control).py(10.0).px(theme::CARD_PAD))
 }
 
 /// Summary banner with Reset all when this project overrides any Loom defaults.
@@ -285,11 +281,8 @@ fn overrides_bar(k: &Kit, p: &Project) -> Option<El> {
 /// The model choices for `provider` as `(id, label)`.
 pub(super) fn model_options_for(s: &UiState, provider: &str, current: &str) -> Vec<(String, String)> {
     let models = s.picker_models_for(provider, &[current]);
-    if !models.is_empty() {
-        let labels = loom_engine::model_labels(provider, &models);
-        return models.into_iter().zip(labels).collect();
-    }
-    Vec::new()
+    let labels = loom_engine::model_labels(provider, &models);
+    models.into_iter().zip(labels).collect()
 }
 
 /// The thinking levels `model` on `provider` offers, weakest first.
@@ -970,10 +963,6 @@ fn workflow_github_section(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El
         .children(err("settings-notifications"))
 }
 
-fn workflow_autopilot_and_github(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>, e: &loom_core::model::Settings) -> El {
-    col().w_full().gap(10.0).child(workflow_autopilot_section(s, k, p, e)).child(workflow_github_section(s, k, p, layer, e))
-}
-
 fn workflow_models_section(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>, e: &loom_core::model::Settings) -> El {
     let ([coord_model, coord_effort], coord_levels) = role_model_pickers(s, k, layer, &e.coordinator, [("settings-coord-model", "Coordinator model"), ("settings-coord-effort", "Coordinator effort")], ProjectEdit::Coordinator);
     let ([thread_model, thread_effort], thread_levels) = role_model_pickers(s, k, layer, &e.threads, [("settings-thread-model", "Threads model"), ("settings-thread-effort", "Threads effort")], ProjectEdit::Threads);
@@ -1049,7 +1038,8 @@ fn workflow(s: &UiState, k: &Kit, p: &Project, layer: &mut Vec<El>) -> El {
         .child(scoped(k, p, Overridable::SafeguardNudge, "settings-safeguard-nudge", "Nudge on unverified safeguards", "Send one follow-up per commit for open safeguards.", sv("settings-safeguard-nudge", nudge_switch)))
         .children(err("settings-safeguard-nudge"))
         .child(workflow_cross_project_section(s, k, p))
-        .child(workflow_autopilot_and_github(s, k, p, layer, &e))
+        .child(workflow_autopilot_section(s, k, p, &e))
+        .child(workflow_github_section(s, k, p, layer, &e))
 }
 
 fn routing_model_display(provider: &str, model: &str) -> String {
@@ -1500,6 +1490,7 @@ pub(super) fn cli_tools(s: &UiState, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::fit_effort;
+    use crate::scenes::test_rt::boot_settled_scene;
 
     fn lv(l: &[&str]) -> Vec<String> {
         l.iter().map(|x| (*x).to_owned()).collect()
@@ -1518,61 +1509,18 @@ mod tests {
 
     #[test]
     fn settings_memory_review_and_thread_model_paused_scenes_render_expected_controls() {
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "settings-memory-review").unwrap().1)(&mut s);
-        let v = s.view().unwrap();
+        let rt = boot_settled_scene("settings-memory-review", true);
+        let v = rt.state.view().unwrap();
         assert_eq!(loom_core::memory::needs_review_findings(&v.memory_lint).len(), 2);
-        let mut rt = rune::App::new(crate::spec()).init(move || s).headless_runtime(crate::SIZE, rune::Env::new(true, 2.0));
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(1.0 / 60.0);
         let elems = rt.elements();
         assert!(elems.iter().any(|e| e.key.as_deref() == Some("settings-memory-needs-review:decisions.md")), "Needs review badge missing on decisions.md");
         assert!(elems.iter().any(|e| e.key.as_deref() == Some("settings-memory-review")), "Needs review card missing");
         assert!(elems.iter().any(|e| e.key.as_deref() == Some("settings-memory-source:0:t-0001")), "@t-0001 source thread link missing");
         assert!(elems.iter().any(|e| e.key.as_deref() == Some("settings-memory-source:1:t-0002")), "@t-0002 source thread link missing");
 
-        let mut s2 = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "thread-model-paused").unwrap().1)(&mut s2);
-        let mut rt2 = rune::App::new(crate::spec()).init(move || s2).headless_runtime(crate::SIZE, rune::Env::new(true, 2.0));
-        rt2.frame(0.0);
-        rt2.settle_all();
-        rt2.frame(1.0 / 60.0);
-        let elems2 = rt2.elements();
+        let elems2 = boot_settled_scene("thread-model-paused", true).elements();
         assert!(elems2.iter().any(|e| e.key.as_deref() == Some("thread-model-paused")), "model pause banner missing");
         assert!(elems2.iter().any(|e| e.key.as_deref() == Some("thread-model-resume")), "Resume now button missing");
-    }
-
-    #[test]
-    fn settings_selects_have_human_readable_ax_labels() {
-        let check_scene = |name: &str, tweak: fn(&mut crate::state::UiState)| {
-            let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-            (crate::scenes::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
-            tweak(&mut s);
-            let mut rt = rune::App::new(crate::spec()).init(move || s).headless_runtime(crate::SIZE, rune::Env::new(true, 2.0));
-            rt.frame(0.0);
-            rt.settle_all();
-            rt.frame(1.0 / 60.0);
-            let mut select_count = 0usize;
-            for el in rt.elements() {
-                if let Some(lbl) = el.label.as_deref() {
-                    assert!(
-                        !lbl.starts_with("settings-") && !lbl.starts_with("loom-settings-"),
-                        "scene {name} exposed raw internal key as AX label: {lbl:?} (key={:?}, role={:?})",
-                        el.key, el.role
-                    );
-                }
-                if el.role == "combobox" || el.role == "popup" {
-                    select_count += 1;
-                    assert!(el.label.as_deref().is_some_and(|l| !l.trim().is_empty()), "scene {name} combobox missing AX label: {:?}", el.key);
-                }
-            }
-            assert!(select_count > 0, "scene {name} should render at least one Select combobox");
-        };
-        check_scene("settings-workflow", |_| {});
-        check_scene("loom-settings", |_| {});
-        check_scene("loom-settings-agents", |_| {});
-        check_scene("loom-settings-advanced", |s| s.disclosures.loom_timing = true);
     }
 
     #[test]

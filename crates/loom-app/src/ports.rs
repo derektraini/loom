@@ -14,17 +14,13 @@ use std::sync::mpsc;
 /// Bounded polling cadence while a thread, Review, or terminal pane is visible.
 pub const PORTS_POLL_SECS: f64 = 3.0;
 
-struct StopOutcome {
-    message: String,
-}
-
 /// Embedded on [`UiState`]: cached listening ports per scope key (`thread:<slug>:<tid>` or
 /// `coord:<slug>:<repo>`) and background probe/stop channels.
 pub struct PortMonitor {
     pub ports_by_scope: HashMap<String, Vec<ListeningPort>>,
     probe_rx: Option<mpsc::Receiver<(String, Vec<ListeningPort>)>>,
     probe_at: f64,
-    stop_rx: Option<mpsc::Receiver<StopOutcome>>,
+    stop_rx: Option<mpsc::Receiver<String>>,
     pub stop_inflight: bool,
 }
 
@@ -44,11 +40,6 @@ impl PortMonitor {
     pub fn for_scope(&self, scope_key: &str) -> &[ListeningPort] {
         self.ports_by_scope.get(scope_key).map(Vec::as_slice).unwrap_or(&[])
     }
-}
-
-/// Canonical scope key for one thread, matching `loom_term::ScopeKey::thread`.
-pub fn thread_scope_key(slug: &str, tid: &str) -> String {
-    format!("thread:{slug}:{tid}")
 }
 
 /// Trigger an immediate off-thread refresh on the next `bridge::poll`.
@@ -84,7 +75,7 @@ pub fn stop_process(s: &mut UiState, pid: i32, start: (u64, u64), port: u16, pro
                 Err(StopPidError::SignalFailed(errno)) => format!("Could not stop {process} (pid {pid}): OS error {errno}"),
                 Err(StopPidError::Unsupported) => "Stopping processes is not supported on this platform".to_owned(),
             };
-            let _ = tx.send(StopOutcome { message });
+            let _ = tx.send(message);
             crate::bridge::wake(&waker);
         })
         .is_ok()
@@ -130,7 +121,7 @@ fn drain_stop_outcome(s: &mut UiState) -> bool {
             s.ports.stop_rx = None;
             s.ports.stop_inflight = false;
             s.ports.probe_at = f64::NEG_INFINITY;
-            s.toast(outcome.message);
+            s.toast(outcome);
             true
         }
         Err(mpsc::TryRecvError::Disconnected) => {

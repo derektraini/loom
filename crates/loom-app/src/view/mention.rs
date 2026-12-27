@@ -14,7 +14,7 @@
 //! only in the tooltip.
 
 use crate::compose::{GAP, Target};
-use crate::listbox::{self, ComboboxA11y, ListAction, TriggerBoundary, TriggerRule};
+use crate::listbox::{self, ComboboxA11y, ListAction};
 use crate::state::UiState;
 use crate::{theme, trunc};
 use loom_core::model::{DisplayState, ThreadMeta};
@@ -51,17 +51,11 @@ impl MentionState {
     }
 }
 
-/// A character that can be part of the word after `@`.
-fn word_char(c: char) -> bool {
-    listbox::is_word_char(c)
-}
-
 /// The word being typed after an `@` that ends at byte `caret`: the `@`'s byte and the query
 /// after it (possibly empty). `None` when the caret is not in such a word, or the `@` follows
 /// something other than the start of the text or white space (`me@host`, `/@`).
 pub fn query(text: &str, caret: usize) -> Option<(usize, &str)> {
-    const RULE: TriggerRule = TriggerRule::new('@', TriggerBoundary::Word);
-    let m = listbox::match_trigger(text, caret, &RULE)?;
+    let m = listbox::match_trigger(text, caret)?;
     Some((m.start, m.query))
 }
 
@@ -190,7 +184,11 @@ fn one_line(title: &str) -> String {
 /// each title landed: its byte range in the new text, and the id. A mention `title_of` does not
 /// know (another project's thread, one that is gone) stays as written.
 pub fn titled(text: &str, title_of: impl Fn(&str) -> Option<String>) -> (String, Vec<(Range<usize>, String)>) {
-    let found = mentions(text);
+    titled_at(text, mentions(text), title_of)
+}
+
+/// [`titled`], for the mentions in `found` only.
+fn titled_at(text: &str, found: Vec<(Range<usize>, String)>, title_of: impl Fn(&str) -> Option<String>) -> (String, Vec<(Range<usize>, String)>) {
     if found.is_empty() {
         return (text.to_owned(), Vec::new());
     }
@@ -315,12 +313,6 @@ pub fn visible(s: &UiState) -> Option<(Target, usize, Vec<usize>, usize)> {
     })
 }
 
-/// The first row to draw so the highlighted row `sel` is in view, moving `top` as little as
-/// possible.
-fn follow(top: usize, sel: usize, n: usize) -> usize {
-    listbox::follow_window(top, sel, n, ROWS)
-}
-
 /// Combobox accessibility state for `target`'s composer while the `@` thread list is open on it.
 pub fn combobox(s: &UiState, target: Target) -> Option<ComboboxA11y> {
     let (t, _, list, sel) = visible(s)?;
@@ -375,7 +367,7 @@ pub fn key(s: &mut UiState, target: Target, ev: &KeyEvent, tx: &mut Tx) -> bool 
     tx.instant();
     match action {
         ListAction::Move(next) => {
-            s.mention.top = follow(s.mention.top, next, list.len());
+            s.mention.top = listbox::follow_window(s.mention.top, next, list.len(), ROWS);
             s.mention.open = Some((t, next));
         }
         ListAction::Accept => {
@@ -398,7 +390,7 @@ pub fn pick(s: &mut UiState, target: Target, tid: &str, tx: &mut Tx) {
     let title = s.thread(tid).map(|t| one_line(&t.title)).filter(|t| !t.is_empty()).unwrap_or_else(|| tid.to_owned());
     let edit = s.draft_mut(target);
     if let Some((at, _)) = query(&edit.text, edit.focus) {
-        let end = edit.focus + edit.text[edit.focus..].char_indices().find(|&(_, c)| !word_char(c)).map_or(edit.text.len() - edit.focus, |(i, _)| i);
+        let end = edit.focus + edit.text[edit.focus..].char_indices().find(|&(_, c)| !listbox::is_word_char(c)).map_or(edit.text.len() - edit.focus, |(i, _)| i);
         let spaced = edit.text[end..].starts_with(char::is_whitespace);
         edit.replace_with_pill(at..end, chip_id(tid), &title);
         if spaced {
@@ -481,27 +473,11 @@ impl BubbleLink {
 /// clickable segments in reading order.
 fn bubble_links(body: &str, title_of: impl Fn(&str) -> Option<String>) -> (String, Vec<BubbleLink>) {
     let raw_urls = crate::prose::bare_urls(body);
-    let found: Vec<(Range<usize>, String)> = mentions(body)
+    let found = mentions(body)
         .into_iter()
         .filter(|(m, _)| !raw_urls.iter().any(|u| u.start < m.end && m.start < u.end))
         .collect();
-    let (shown, mention_spots) = if found.is_empty() {
-        (body.to_owned(), Vec::new())
-    } else {
-        let mut out = String::with_capacity(body.len() + 24 * found.len());
-        let mut spots = Vec::with_capacity(found.len());
-        let mut at = 0;
-        for (r, id) in found {
-            let Some(title) = title_of(&id).map(|t| one_line(&t)).filter(|t| !t.is_empty()) else { continue };
-            out.push_str(&body[at..r.start]);
-            let start = out.len();
-            out.push_str(&title);
-            spots.push((start..out.len(), id));
-            at = r.end;
-        }
-        out.push_str(&body[at..]);
-        (out, spots)
-    };
+    let (shown, mention_spots) = titled_at(body, found, title_of);
     let urls: Vec<Range<usize>> = if raw_urls.is_empty() {
         Vec::new()
     } else {
@@ -640,7 +616,7 @@ pub fn popup(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
     let Some((target, _, list, sel)) = visible(s) else { return };
     let Some(view) = s.view() else { return };
     let q = typing(s.draft(target)).map_or("", |(_, q)| q);
-    let start = follow(s.mention.top, sel, list.len());
+    let start = listbox::follow_window(s.mention.top, sel, list.len(), ROWS);
     let mut body = col().key("mention-list").w_full().py(4.0).role("listbox").label("Threads");
     for (i, &idx) in list.iter().enumerate().skip(start).take(ROWS) {
         let t = &view.threads[idx];
@@ -750,18 +726,6 @@ mod tests {
         assert_eq!(rank("setitngs", &typo_set[..1]), [0], "typo fallback finds Settings");
         assert_eq!(tier("setitngs", &typo_set[0]).map(|(n, _)| n), Some(-1));
         assert!(!found_by_id("setitngs", &typo_set[0]), "typo fallback must not trigger found_by_id");
-
-        // Empty query puts active threads ahead of Done threads, and sorts ALL Done threads
-        // (both Idle research and Resolved landed code threads) together by most-recent activity (F26).
-        let mut old_idle = meta("t-0351", "Old research thread", 1_000);
-        old_idle.state = loom_core::model::ThreadState::Idle { why: String::new() };
-        let mut just_merged = meta("t-0376", "Just merged code thread", 9_000);
-        just_merged.state = loom_core::model::ThreadState::Resolved { at: Some(9_500), why: "Merged PR #406".into() };
-        let mut working = meta("t-0378", "Active audit thread", 2_000);
-        working.state = loom_core::model::ThreadState::Working;
-        let done_mix = vec![old_idle, just_merged, working];
-        let order: Vec<&str> = rank("", &done_mix).into_iter().map(|i| done_mix[i].id.as_str()).collect();
-        assert_eq!(order, ["t-0378", "t-0376", "t-0351"]);
     }
 
     #[test]
@@ -864,8 +828,11 @@ mod tests {
         };
         let mut active = meta("t-0010", "Active thread", 100);
         active.state = loom_core::model::ThreadState::Working;
+        // An idle research thread sorts among the resolved ones (F26).
+        let mut idle = done("t-0001", "Oldest done", 10, 1000, None);
+        idle.state = loom_core::model::ThreadState::Idle { why: String::new() };
         let threads = vec![
-            done("t-0001", "Oldest done", 10, 1000, None),
+            idle,
             done("t-0002", "Same updated newer created", 900, 1000, None),
             done("t-0003", "Resolved most recently via resolved_at", 200, 2000, Some(5000)),
             done("t-0004", "Updated recently", 300, 4000, Some(3000)),

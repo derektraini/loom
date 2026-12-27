@@ -383,10 +383,7 @@ pub fn pane(s: &UiState, k: &Kit, layer: &mut Vec<El>, reduced: bool) -> El {
 /// `~/…` for a folder under the home folder.
 fn tilde(path: &std::path::Path) -> String {
     let p = path.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&h) => format!("~{}", &p[h.len()..]),
-        _ => p,
-    }
+    trunc::display_path(&p, &[], &trunc::home(false))
 }
 
 fn header_status_display(s: &UiState, k: &Kit) -> Option<(String, Color, rune::TextStyle)> {

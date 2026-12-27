@@ -3,7 +3,6 @@
 //!   1. **Deterministic work counters** (hard gate, 0% OS/core/thermal noise):
 //!      - `view_builds`: exact number of `loom_app::view::view` rebuilds
 //!      - `allocs` / `max_frame_allocs`: exact per-frame heap allocation count
-//!      - `anim_frames`: exact count of frames that stayed awake/animating
 //!   2. **Per-thread CPU time** (advisory, `CLOCK_THREAD_CPUTIME_ID` + `QOS_CLASS_USER_INTERACTIVE`
 //!      + element-wise min-of-3 replays) against 8.3 ms (120 Hz), failing only past 1.5x (12.5 ms).
 //!
@@ -108,12 +107,11 @@ struct Meter {
     ms: Vec<f64>,
     allocs: Vec<u64>,
     view_builds: u64,
-    anim_frames: u64,
 }
 
 impl Meter {
     fn new(name: &'static str) -> Self {
-        Self { name, ms: Vec::new(), allocs: Vec::new(), view_builds: 0, anim_frames: 0 }
+        Self { name, ms: Vec::new(), allocs: Vec::new(), view_builds: 0 }
     }
 }
 
@@ -141,16 +139,13 @@ fn frames(rt: &mut Runtime<UiState>, m: &mut Meter, n: usize) {
         let a0 = ALLOC_COUNT.load(Ordering::Relaxed);
         let v0 = view_builds();
         let t0 = thread_cpu_ns();
-        let awake = rt.frame(DT);
+        rt.frame(DT);
         let dt_ns = thread_cpu_ns().saturating_sub(t0);
         let a1 = ALLOC_COUNT.load(Ordering::Relaxed);
         let v1 = view_builds();
         m.ms.push(dt_ns as f64 / 1e6);
         m.allocs.push(a1.saturating_sub(a0));
         m.view_builds += v1.saturating_sub(v0);
-        if awake {
-            m.anim_frames += 1;
-        }
     }
 }
 
@@ -431,8 +426,8 @@ fn layout_a_replays_stay_inside_the_frame_budget() {
             work_failures.push(format!("{}: max_frame_allocs={} > cap {}", m.name, max_allocs, max_allocs_cap));
         }
         eprintln!(
-            "replay {:<18} frames {:>4} views {:>3} max_alloc {:>6} anim {:>4} | cpu_ms(min/{runs}) over {:>3} p50 {:.2} p95 {:.2} max {:.2}",
-            m.name, s.len(), m.view_builds, max_allocs, m.anim_frames, over, p(0.5), p(0.95), p(1.0)
+            "replay {:<18} frames {:>4} views {:>3} max_alloc {:>6} | cpu_ms(min/{runs}) over {:>3} p50 {:.2} p95 {:.2} max {:.2}",
+            m.name, s.len(), m.view_builds, max_allocs, over, p(0.5), p(0.95), p(1.0)
         );
         total_over += over;
         total_hard_over += hard_over;
@@ -459,20 +454,11 @@ fn layout_a_replays_stay_inside_the_frame_budget() {
 #[test]
 fn a_moving_bar_repaints_without_building_the_view() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1;
     let mut rt = App::new(counted_spec())
         .chrome(loom_app::chrome())
         .init(move || {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            f(&mut s);
-            s.harness.fixture = false;
-            s.open_thread = None;
-            let v = s.view_mut().unwrap();
-            v.busy = false;
-            for t in &mut v.threads {
-                t.state = StateKind::Idle.into();
-            }
-            v.threads[0].state = ThreadState::Working;
+            let mut s = quiet_conversation();
+            s.view_mut().unwrap().threads[0].state = ThreadState::Working;
             s
         })
         .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
@@ -517,7 +503,8 @@ fn bar_repaints(sampler: &rune::motion_gate::Sampler, bar: [f32; 4]) -> usize {
 }
 
 #[cfg(test)]
-fn improve_running_state() -> UiState {
+/// The conversation scene with nothing running and no thread open.
+fn quiet_conversation() -> UiState {
     let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1;
     let mut s = initial_state(Boot { home: None, providers: None, hub: false });
     f(&mut s);
@@ -528,6 +515,12 @@ fn improve_running_state() -> UiState {
     for t in &mut v.threads {
         t.state = StateKind::Idle.into();
     }
+    s
+}
+
+#[cfg(test)]
+fn improve_running_state() -> UiState {
+    let mut s = quiet_conversation();
     let slug = s.current.clone().unwrap();
     s.apply(loom_core::hub::UiEvent::ImproveState {
         slug,

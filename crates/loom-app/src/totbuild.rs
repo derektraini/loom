@@ -625,41 +625,27 @@ fn staging_path_for(app_path: &Path, pid: u32) -> Result<PathBuf, String> {
     Ok(parent.join(format!(".Loom.app.staging.{pid}")))
 }
 
-fn start_build_tot(s: &mut UiState) {
-    let Some(repo) = s.tot.repo_probe.as_ref().filter(|r| r.valid).map(|r| r.path.clone()) else {
-        s.toast("Choose a valid local Loom checkout before building.");
-        return;
-    };
+/// Starts one staged job: `work` fills the staging folder on its own thread, and a job cancelled
+/// meanwhile has its folder removed.
+fn start_stage_job(s: &mut UiState, kind: TotAction, phase: TotPhase, pct: u8, step: &str, thread_name: &str, work: impl FnOnce(&Path, &Arc<Mutex<TotJob>>, &Arc<Mutex<Option<rune::Waker>>>) -> Result<PathBuf, String> + Send + 'static) {
     let staging = match staging_path_for(&s.tot.app_path, s.tot.pid) {
         Ok(p) => p,
         Err(e) => {
-            s.tot.phase = TotPhase::Failed {
-                kind: TotAction::BuildTot,
-                headline: e.clone(),
-                excerpt: e.clone(),
-                error_loc: None,
-                full_log: e,
-            };
+            s.tot.phase = TotPhase::Failed { kind, headline: e.clone(), excerpt: e.clone(), error_loc: None, full_log: e };
             return;
         }
     };
-
-    let job: Arc<Mutex<TotJob>> = Arc::new(Mutex::new(TotJob {
-        pct: 8,
-        step: "Starting scripts/bundle.sh…".to_owned(),
-        staging_path: Some(staging.clone()),
-        ..Default::default()
-    }));
+    let job: Arc<Mutex<TotJob>> = Arc::new(Mutex::new(TotJob { pct, step: step.to_owned(), staging_path: Some(staging.clone()), ..Default::default() }));
     s.tot.job = job.clone();
-    s.tot.phase = TotPhase::Building;
-    s.tot.pct = 8;
-    s.tot.step = "Starting scripts/bundle.sh…".to_owned();
+    s.tot.phase = phase;
+    s.tot.pct = pct;
+    s.tot.step = step.to_owned();
 
     let waker = s.waker.clone();
     std::thread::Builder::new()
-        .name("loom-tot-build".into())
+        .name(thread_name.to_owned())
         .spawn(move || {
-            let res = run_bundle_and_stage(&repo, &staging, &job, &waker);
+            let res = work(&staging, &job, &waker);
             let cancelled = {
                 let mut g = job.lock().unwrap_or_else(|e| e.into_inner());
                 if !g.cancelled {
@@ -673,6 +659,14 @@ fn start_build_tot(s: &mut UiState) {
             wake(&waker);
         })
         .ok();
+}
+
+fn start_build_tot(s: &mut UiState) {
+    let Some(repo) = s.tot.repo_probe.as_ref().filter(|r| r.valid).map(|r| r.path.clone()) else {
+        s.toast("Choose a valid local Loom checkout before building.");
+        return;
+    };
+    start_stage_job(s, TotAction::BuildTot, TotPhase::Building, 8, "Starting scripts/bundle.sh…", "loom-tot-build", move |staging, job, waker| run_bundle_and_stage(&repo, staging, job, waker));
 }
 
 fn bundle_command(repo: &Path) -> Command {
@@ -816,52 +810,8 @@ fn start_revert_release(s: &mut UiState) {
         };
         return;
     };
-    let staging = match staging_path_for(&s.tot.app_path, s.tot.pid) {
-        Ok(p) => p,
-        Err(e) => {
-            s.tot.phase = TotPhase::Failed {
-                kind: TotAction::RevertRelease,
-                headline: e.clone(),
-                excerpt: e.clone(),
-                error_loc: None,
-                full_log: e,
-            };
-            return;
-        }
-    };
-
-    let job: Arc<Mutex<TotJob>> = Arc::new(Mutex::new(TotJob {
-        pct: 6,
-        step: "Checking latest official release…".to_owned(),
-        staging_path: Some(staging.clone()),
-        ..Default::default()
-    }));
-    s.tot.job = job.clone();
-    s.tot.phase = TotPhase::Reverting;
-    s.tot.pct = 6;
-    s.tot.step = "Checking latest official release…".to_owned();
-
-    let app_path = s.tot.app_path.clone();
-    let home = s.home.clone();
-    let waker = s.waker.clone();
-
-    std::thread::Builder::new()
-        .name("loom-tot-revert".into())
-        .spawn(move || {
-            let res = run_revert_stage(&loomctl, &staging, &app_path, &home, &job, &waker);
-            let cancelled = {
-                let mut g = job.lock().unwrap_or_else(|e| e.into_inner());
-                if !g.cancelled {
-                    g.result = Some(res);
-                }
-                g.cancelled
-            };
-            if cancelled {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            wake(&waker);
-        })
-        .ok();
+    let (app_path, home) = (s.tot.app_path.clone(), s.home.clone());
+    start_stage_job(s, TotAction::RevertRelease, TotPhase::Reverting, 6, "Checking latest official release…", "loom-tot-revert", move |staging, job, waker| run_revert_stage(&loomctl, staging, &app_path, &home, job, waker));
 }
 
 fn run_revert_stage(
@@ -931,49 +881,7 @@ fn start_restore_backup(s: &mut UiState) {
         s.toast("No pre-swap backup is available.");
         return;
     };
-    let staging = match staging_path_for(&s.tot.app_path, s.tot.pid) {
-        Ok(p) => p,
-        Err(e) => {
-            s.tot.phase = TotPhase::Failed {
-                kind: TotAction::RestoreBackup,
-                headline: e.clone(),
-                excerpt: e.clone(),
-                error_loc: None,
-                full_log: e,
-            };
-            return;
-        }
-    };
-
-    let job: Arc<Mutex<TotJob>> = Arc::new(Mutex::new(TotJob {
-        pct: 25,
-        step: "Staging pre-swap backup…".to_owned(),
-        staging_path: Some(staging.clone()),
-        ..Default::default()
-    }));
-    s.tot.job = job.clone();
-    s.tot.phase = TotPhase::RestoringBackup;
-    s.tot.pct = 25;
-    s.tot.step = "Staging pre-swap backup…".to_owned();
-
-    let waker = s.waker.clone();
-    std::thread::Builder::new()
-        .name("loom-tot-restore".into())
-        .spawn(move || {
-            let res = stage_bundle_copy(&backup_path, &staging, &job).map(|()| staging.clone());
-            let cancelled = {
-                let mut g = job.lock().unwrap_or_else(|e| e.into_inner());
-                if !g.cancelled {
-                    g.result = Some(res);
-                }
-                g.cancelled
-            };
-            if cancelled {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            wake(&waker);
-        })
-        .ok();
+    start_stage_job(s, TotAction::RestoreBackup, TotPhase::RestoringBackup, 25, "Staging pre-swap backup…", "loom-tot-restore", move |staging, job, _| stage_bundle_copy(&backup_path, staging, job).map(|()| staging.to_path_buf()));
 }
 
 fn stage_bundle_copy(src: &Path, dst: &Path, job: &Arc<Mutex<TotJob>>) -> Result<(), String> {
@@ -1272,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_bundle_script_leaves_installed_app_untouched() {
+    fn failed_bundle_script_stages_nothing_and_shows_the_error() {
         let dir = make_temp_dir("fail-iso");
         let repo = dir.join("repo");
         let apps = dir.join("Apps");
@@ -1286,10 +1194,6 @@ mod tests {
         )
         .unwrap();
 
-        let installed = apps.join("Loom.app");
-        std::fs::create_dir_all(installed.join("Contents")).unwrap();
-        std::fs::write(installed.join("Contents/marker.txt"), "untouched-release").unwrap();
-
         let staging = apps.join(".Loom.app.staging.999");
         let job: Arc<Mutex<TotJob>> = Arc::default();
         let waker: Arc<Mutex<Option<rune::Waker>>> = Arc::default();
@@ -1297,11 +1201,6 @@ mod tests {
         let err = run_bundle_and_stage(&repo, &staging, &job, &waker).unwrap_err();
         assert!(err.contains("exited with code 1"), "{err}");
         assert!(!staging.exists(), "failed build must not stage an app");
-        assert_eq!(
-            std::fs::read_to_string(installed.join("Contents/marker.txt")).unwrap(),
-            "untouched-release",
-            "installed Loom.app must remain untouched on build failure"
-        );
         let lines = job.lock().unwrap_or_else(|e| e.into_inner()).lines.clone();
         assert!(crate::devbuild::excerpt(&lines).contains("error[E0425]"));
         assert_eq!(

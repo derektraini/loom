@@ -176,22 +176,16 @@ fn findings_section(k: &Kit, p: &str, findings: &[String]) -> El {
 fn diff_section(k: &Kit, p: &str, original: &str, improved: &str) -> El {
     let before = if original.trim().is_empty() { "(empty draft · deepened active task)".to_owned() } else { format!("- {}", original.trim()) };
     let after = format!("+ {}", improved.trim());
-    let del_box = row()
-        .key(format!("{p}-diff-before"))
-        .w_full()
-        .px(8.0)
-        .py(5.0)
-        .radius(k.radius.sm)
-        .fill(k.c.danger.icon.alpha(0.11))
-        .child(text(before).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_muted).wrap().grow(1.0).shrink().min_w(0.0));
-    let add_box = row()
-        .key(format!("{p}-diff-after"))
-        .w_full()
-        .px(8.0)
-        .py(5.0)
-        .radius(k.radius.sm)
-        .fill(k.c.success.icon.alpha(0.11))
-        .child(text(after).font(theme::mono(k.ty.text_xsmall)).color(k.c.text_base).wrap().grow(1.0).shrink().min_w(0.0));
+    let side = |name: &str, tint: rune::Color, ink: rune::Color, words: String| {
+        row()
+            .key(format!("{p}-diff-{name}"))
+            .w_full()
+            .px(8.0)
+            .py(5.0)
+            .radius(k.radius.sm)
+            .fill(tint.alpha(0.11))
+            .child(text(words).font(theme::mono(k.ty.text_xsmall)).color(ink).wrap().grow(1.0).shrink().min_w(0.0))
+    };
     col()
         .key(format!("{p}-diff"))
         .w_full()
@@ -200,8 +194,8 @@ fn diff_section(k: &Kit, p: &str, original: &str, improved: &str) -> El {
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(theme::SCROLL_FADE)
         .gap(4.0)
-        .child(del_box)
-        .child(add_box)
+        .child(side("before", k.c.danger.icon, k.c.text_muted, before))
+        .child(side("after", k.c.success.icon, k.c.text_base, after))
 }
 
 fn ready_apply_controls(k: &Kit, target: Target, apply: ImproveApply) -> El {

@@ -1,7 +1,7 @@
 //! Generative UI in agent messages: a ```` ```openui ```` fence parsed by `loom-genui`
 //! (`loom_core::openui`) and drawn natively on `rune` + `rune-kit` (`DESIGN.md`).
 //!
-//! Wired into [`crate::prose::markdown_with`] through `Markdown::code_frame`: a parsed `openui`
+//! Wired into [`crate::prose::markdown_with_cards`] through `Markdown::code_frame`: a parsed `openui`
 //! fence becomes native UI keyed `<message key>:openui:<i>`; an invalid fence falls back to the
 //! ordinary code card. Buttons and Choice options stay disabled while streaming, read-only, or
 //! locked/retired, re-check live state on press, and honor `confirm:` via `Confirm::OpenUi`.
@@ -204,15 +204,6 @@ pub fn target_threads(s: &UiState, target: &ActionTarget) -> HashMap<String, Str
         .unwrap_or_default()
 }
 
-/// Render a parsed `Document` with default (empty) card state (used by playground & unit callers).
-pub fn render(k: &Kit, doc: &Document, key: &str, live: bool, target: &ActionTarget) -> El {
-    let empty = BTreeMap::new();
-    let snap = CardSnapshot::default();
-    let scope = target.scope_key();
-    let entry = entry_key_for(&scope, key);
-    render_with_state(k, doc, key, &scope, &entry, live, target, &empty, &snap)
-}
-
 /// Render with explicit `UiState::genui_cards` snapshot (for playground labs with live state).
 pub fn render_live(s: &UiState, k: &Kit, doc: &Document, key: &str, live: bool, target: &ActionTarget) -> El {
     let empty = BTreeMap::new();
@@ -237,13 +228,7 @@ pub fn render_with_state(
     let titles: HashMap<String, String> = threads.iter().map(|(id, r)| (id.clone(), r.title.clone())).collect();
     let card_key = format!("{scope_key}:{key}");
     let stored = snapshot.get(&card_key);
-    let effective_lock = match stored.map(|st| &st.lock) {
-        Some(CardLock::Answered { label, message }) => CardLock::Answered { label: label.clone(), message: message.clone() },
-        Some(CardLock::Retired) => CardLock::Retired,
-        Some(CardLock::Unlocked) => CardLock::Unlocked,
-        Some(CardLock::Open) | None if snapshot.scope_retired => CardLock::Retired,
-        Some(CardLock::Open) | None => CardLock::Open,
-    };
+    let effective_lock = effective_lock(stored, snapshot.scope_retired);
     let mut cx = Cx {
         k,
         key,
@@ -287,13 +272,7 @@ pub fn expanded_dialog(s: &UiState, k: &Kit, layer: &mut Vec<El>) {
     let snap = s.genui_cards.snapshot(&exp.entry_key, false);
     let card_key = format!("{}:{}", exp.scope_key, exp.key);
     let stored = snap.get(&card_key);
-    let effective_lock = match stored.map(|st| &st.lock) {
-        Some(CardLock::Answered { label, message }) => CardLock::Answered { label: label.clone(), message: message.clone() },
-        Some(CardLock::Retired) => CardLock::Retired,
-        Some(CardLock::Unlocked) => CardLock::Unlocked,
-        Some(CardLock::Open) | None if snap.scope_retired => CardLock::Retired,
-        Some(CardLock::Open) | None => CardLock::Open,
-    };
+    let effective_lock = effective_lock(stored, snap.scope_retired);
     let mut cx = Cx {
         k,
         key: &exp.key,
@@ -408,9 +387,6 @@ impl<'a> Cx<'a> {
         self.stored
     }
     pub(super) fn owner_keys(&self) -> (String, String, String) {
-        (self.scope_key.to_owned(), self.entry_key.to_owned(), self.card_key.to_owned())
-    }
-    pub(super) fn card_ctx(&self) -> (String, String, String) {
         (self.scope_key.to_owned(), self.entry_key.to_owned(), self.card_key.to_owned())
     }
     pub(super) fn next_chart(&mut self) -> usize {
@@ -563,10 +539,7 @@ impl<'a> Cx<'a> {
     fn text_node(&self, t: &str, tone: Tone, in_row: bool) -> El {
         let k = self.k;
         let (shown, tip) = self.resolve(t);
-        let mut e = selectable(k, text(shown).font(k.ty.body).color(ink(k, tone)));
-        if let Some(tip) = tip {
-            e = e.help(tip);
-        }
+        let e = tipped(selectable(k, text(shown).font(k.ty.body).color(ink(k, tone))), tip);
         if in_row { e.shrink().min_w(0.0) } else { e.w_full() }
     }
 
@@ -579,6 +552,7 @@ impl<'a> Cx<'a> {
         p.build(self.k)
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "every other component is matched by node()")]
     fn viz_node(&mut self, n: &Node, in_row: bool) -> Option<El> {
         let fill = |e: El| if in_row { e.grow(1.0).shrink().min_w(0.0) } else { e.w_full() };
         match n {
@@ -604,35 +578,7 @@ impl<'a> Cx<'a> {
                 Some(fill(self.ring(*fraction, label.as_deref(), value_text.as_deref(), *tone)))
             }
             Node::Sparkline { values, label, tone } => Some(fill(self.sparkline(values, label.as_deref(), *tone))),
-            Node::Card { .. }
-            | Node::Stack { .. }
-            | Node::Row { .. }
-            | Node::Heading { .. }
-            | Node::Text { .. }
-            | Node::Badge { .. }
-            | Node::Notice { .. }
-            | Node::KeyValue { .. }
-            | Node::Table { .. }
-            | Node::DataTable { .. }
-            | Node::Checklist { .. }
-            | Node::Progress { .. }
-            | Node::Tabs { .. }
-            | Node::Disclosure { .. }
-            | Node::Steps { .. }
-            | Node::Choice { .. }
-            | Node::Suggestions { .. }
-            | Node::Button { .. }
-            | Node::Form { .. }
-            | Node::Submit { .. }
-            | Node::Input { .. }
-            | Node::TextArea { .. }
-            | Node::Select { .. }
-            | Node::Segmented { .. }
-            | Node::Radio { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Stepper { .. }
-            | Node::Slider { .. } => None,
+            _ => None,
         }
     }
 
@@ -648,18 +594,12 @@ impl<'a> Cx<'a> {
             let mut head_col = col().gap(2.0).grow(1.0).shrink().min_w(0.0);
             if let Some(t) = header.title {
                 let (shown, tip) = self.resolve(t);
-                let mut h = selectable(k, text(shown).font(k.ty.ui_medium).color(k.c.text_base)).role("heading").level(3);
-                if let Some(tip) = tip {
-                    h = h.help(tip);
-                }
+                let h = tipped(selectable(k, text(shown).font(k.ty.ui_medium).color(k.c.text_base)).role("heading").level(3), tip);
                 head_col = head_col.child(h);
             }
             if let Some(sub) = header.subtitle {
                 let (shown, tip) = self.resolve(sub);
-                let mut s = selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted));
-                if let Some(tip) = tip {
-                    s = s.help(tip);
-                }
+                let s = tipped(selectable(k, text(shown).font(k.ty.caption()).color(k.c.text_muted)), tip);
                 head_col = head_col.child(s);
             }
             let mut head_row = row().w_full().gap(8.0).center_y().justify_between().child(head_col);
@@ -672,7 +612,6 @@ impl<'a> Cx<'a> {
                 let exp_key = self.key.to_owned();
                 let exp_scope = self.scope_key.to_owned();
                 let exp_entry = self.entry_key.to_owned();
-                let exp_card = self.card_key.to_owned();
                 let exp_target = self.target.clone();
                 let exp_threads = self.titles.clone();
                 let expand_btn = theme::icon_button(k, &EXPAND_ICON, "Expand view")
@@ -684,7 +623,6 @@ impl<'a> Cx<'a> {
                             target: exp_target.clone(),
                             scope_key: exp_scope.clone(),
                             entry_key: exp_entry.clone(),
-                            card_key: exp_card.clone(),
                             key: exp_key.clone(),
                             threads: Rc::new(exp_threads.clone()),
                         });
@@ -707,10 +645,7 @@ impl<'a> Cx<'a> {
             _ => k.ty.ui_medium,
         };
         let (shown, tip) = self.resolve(t);
-        let mut e = selectable(k, text(shown).font(font).color(k.c.text_base)).role("heading").level(u32::from(level));
-        if let Some(tip) = tip {
-            e = e.help(tip);
-        }
+        let e = tipped(selectable(k, text(shown).font(font).color(k.c.text_base)).role("heading").level(u32::from(level)), tip);
         if in_row { e.shrink().min_w(0.0) } else { e.w_full() }
     }
 
@@ -727,17 +662,11 @@ impl<'a> Cx<'a> {
         let mut copy = col().gap(2.0).grow(1.0).shrink().min_w(0.0);
         if let Some(t) = title {
             let (shown, tip) = self.resolve(t);
-            let mut h = selectable(k, text(shown).font(k.ty.text_small_medium).color(k.c.text_base));
-            if let Some(tip) = tip {
-                h = h.help(tip);
-            }
+            let h = tipped(selectable(k, text(shown).font(k.ty.text_small_medium).color(k.c.text_base)), tip);
             copy = copy.child(h);
         }
         let (shown, tip) = self.resolve(body);
-        let mut b = selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base));
-        if let Some(tip) = tip {
-            b = b.help(tip);
-        }
+        let b = tipped(selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base)), tip);
         copy = copy.child(b);
         row()
             .w_full()
@@ -801,24 +730,18 @@ impl<'a> Cx<'a> {
                 rail = rail.child(rune::el().w(1.0).grow(1.0).min_h(12.0).fill(k.c.border_weak).a11y_hidden());
             }
             let mut body = col().grow(1.0).shrink().min_w(0.0).gap(2.0).pb(if last { 0.0 } else { 10.0 });
-            let mut ttl = selectable(
+            let ttl = tipped(selectable(
                 k,
                 text(title_shown).font(k.ty.text_small_medium).color(if step.status == StepStatus::Pending {
                     k.c.text_muted
                 } else {
                     k.c.text_base
                 }),
-            );
-            if let Some(tip) = title_tip {
-                ttl = ttl.help(tip);
-            }
+            ), title_tip);
             body = body.child(ttl);
             if let Some(detail) = &step.detail {
                 let (d_shown, d_tip) = self.resolve(detail);
-                let mut d = selectable(k, text(d_shown).font(k.ty.caption()).color(k.c.text_muted));
-                if let Some(tip) = d_tip {
-                    d = d.help(tip);
-                }
+                let d = tipped(selectable(k, text(d_shown).font(k.ty.caption()).color(k.c.text_muted)), d_tip);
                 body = body.child(d);
             }
             list = list.child(row().w_full().gap(10.0).role("listitem").child(rail).child(body));
@@ -833,10 +756,7 @@ impl<'a> Cx<'a> {
         let mut wrap = col().w_full().gap(6.0);
         if let Some(p) = prompt {
             let (shown, tip) = self.resolve(p);
-            let mut h = selectable(k, text(shown).font(k.ty.text_small_medium).color(k.c.text_base));
-            if let Some(tip) = tip {
-                h = h.help(tip);
-            }
+            let h = tipped(selectable(k, text(shown).font(k.ty.text_small_medium).color(k.c.text_base)), tip);
             wrap = wrap.child(h);
         }
         for opt in options {
@@ -911,19 +831,13 @@ impl<'a> Cx<'a> {
         let k = self.k;
         let (shown, tip) = self.resolve(&opt.label);
         let ink = if enabled { k.c.text_base } else { k.c.text_muted };
-        let mut title = text(shown.clone()).font(k.ty.ui_medium).color(ink).wrap_anywhere().shrink().min_w(0.0);
-        if let Some(tip) = tip {
-            title = title.help(tip);
-        }
+        let title = tipped(text(shown.clone()).font(k.ty.ui_medium).color(ink).wrap_anywhere().shrink().min_w(0.0), tip);
         let mut words = col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(title);
         let mut said = vec![shown];
         if let Some(desc) = &opt.description {
             let (d_shown, d_tip) = self.resolve(desc);
             said.push(d_shown.clone());
-            let mut d = text(d_shown).font(k.ty.caption()).color(k.c.text_muted).wrap_anywhere();
-            if let Some(tip) = d_tip {
-                d = d.help(tip);
-            }
+            let d = tipped(text(d_shown).font(k.ty.caption()).color(k.c.text_muted).wrap_anywhere(), d_tip);
             words = words.child(d);
         }
         (words, said)
@@ -969,10 +883,7 @@ impl<'a> Cx<'a> {
         let mut c = col().gap(6.0);
         for (key, value) in items {
             let (shown, tip) = self.resolve(value);
-            let mut val = selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base)).grow(1.0).shrink().min_w(0.0);
-            if let Some(tip) = tip {
-                val = val.help(tip);
-            }
+            let val = tipped(selectable(k, text(shown).font(k.ty.text_small).color(k.c.text_base)).grow(1.0).shrink().min_w(0.0), tip);
             c = c.child(
                 row()
                     .w_full()
@@ -995,16 +906,13 @@ impl<'a> Cx<'a> {
             } else {
                 mark.border(1.0, k.c.border_base)
             };
-            let mut lbl = selectable(
+            let lbl = tipped(selectable(
                 k,
                 text(shown.clone()).font(k.ty.text_small).color(if *checked { k.c.text_muted } else { k.c.text_base }),
             )
             .grow(1.0)
             .shrink()
-            .min_w(0.0);
-            if let Some(tip) = tip {
-                lbl = lbl.help(tip);
-            }
+            .min_w(0.0), tip);
             c = c.child(
                 row()
                     .w_full()
@@ -1063,36 +971,23 @@ fn button_variant(v: Variant) -> ButtonVariant {
     }
 }
 
+/// A card's own lock, or retired with the rest of its scope while it has none.
+fn effective_lock(stored: Option<&GenUiCardState>, scope_retired: bool) -> CardLock {
+    match stored.map(|st| &st.lock) {
+        Some(CardLock::Open) | None if scope_retired => CardLock::Retired,
+        Some(lock) => lock.clone(),
+        None => CardLock::Open,
+    }
+}
+
 fn step_marker(k: &Kit, status: StepStatus) -> El {
+    let tile = |ink: rune::Color, mark: El| row().size(18.0, 18.0).center().radius(9.0).fill(ink.alpha(0.16)).child(mark).a11y_hidden();
+    let icon = |g, size: f32, ink: rune::Color| tile(ink, rune::icon(g, size).color(ink));
     match status {
-        StepStatus::Done => row()
-            .size(18.0, 18.0)
-            .center()
-            .radius(9.0)
-            .fill(k.c.success.icon.alpha(0.16))
-            .child(rune::icon(&rune_kit::glyphs::CHECK_SMALL, 12.0).color(k.c.success.icon))
-            .a11y_hidden(),
-        StepStatus::Active => row()
-            .size(18.0, 18.0)
-            .center()
-            .radius(9.0)
-            .fill(k.c.text_accent.alpha(0.16))
-            .child(theme::dot(k.c.text_accent))
-            .a11y_hidden(),
-        StepStatus::Warning => row()
-            .size(18.0, 18.0)
-            .center()
-            .radius(9.0)
-            .fill(k.c.warning.icon.alpha(0.16))
-            .child(rune::icon(&rune_kit::glyphs::WARNING, 11.0).color(k.c.warning.icon))
-            .a11y_hidden(),
-        StepStatus::Error => row()
-            .size(18.0, 18.0)
-            .center()
-            .radius(9.0)
-            .fill(k.c.danger.icon.alpha(0.16))
-            .child(rune::icon(&rune_kit::glyphs::CIRCLE_X, 11.0).color(k.c.danger.icon))
-            .a11y_hidden(),
+        StepStatus::Done => icon(&rune_kit::glyphs::CHECK_SMALL, 12.0, k.c.success.icon),
+        StepStatus::Active => tile(k.c.text_accent, theme::dot(k.c.text_accent)),
+        StepStatus::Warning => icon(&rune_kit::glyphs::WARNING, 11.0, k.c.warning.icon),
+        StepStatus::Error => icon(&rune_kit::glyphs::CIRCLE_X, 11.0, k.c.danger.icon),
         StepStatus::Pending => row()
             .size(18.0, 18.0)
             .center()
@@ -1194,6 +1089,14 @@ pub fn press(s: &mut UiState, tx: &mut Tx, target: &ActionTarget, action: &Actio
                 ActionTarget::ReadOnly => false,
             }
         }
+    }
+}
+
+/// `el`, with the whole text on hover when its words were shortened.
+pub(super) fn tipped(el: El, tip: Option<String>) -> El {
+    match tip {
+        Some(tip) => el.help(tip),
+        None => el,
     }
 }
 

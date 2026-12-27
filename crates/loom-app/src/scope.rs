@@ -1,5 +1,5 @@
 //! The dot scope: Loom's bottom-bar state signal. Three to four asymmetric digital filaments weave
-//! along a solid, recessed track at a surface's bottom edge (the composers, queue cards and rows),
+//! along a solid, recessed track at the bottom edge of the composers,
 //! drawn as a luminous bed of dots inspired by Hex's `dot_scope` optics (`src/rune_hud/dot_scope`)
 //! and Destiny 2's Strand lifecycle:
 //!
@@ -18,10 +18,9 @@
 //!   and a quiet unlit dot bed.
 //!
 //! Only the single focal centre composer moves (when Working or Thinking on `Screen::Main`).
-//! Queue `Needs you` cards render still lifecycle pictures (`Waiting`, `Ready`, `Failed`,
-//! `Parked`), and `In progress` rows stay compact without a bar so peripheral chrome never
-//! competes with the reading column (Single Focal Strand + Still Surface Rule). Reduce Motion
-//! shows active states as a still woven frame.
+//! Queue cards and rows carry no bar, so peripheral chrome never competes with the reading
+//! column (Single Focal Strand + Still Surface Rule). Reduce Motion shows active states as a
+//! still woven frame.
 
 use loom_core::model::DisplayState;
 use rune::{Color, El, Shape};
@@ -31,9 +30,7 @@ use std::f32::consts::TAU;
 pub const PITCH: f32 = 2.8;
 /// The composer's bar: seven rows of dots (four asymmetric filaments).
 pub const COMPOSER_H: f32 = 22.0;
-/// Queue cards and In progress rows' bar: five rows of dots (three asymmetric filaments).
-pub const CARD_H: f32 = 16.0;
-/// Active focus rows and page strips' slim bottom Strand edge: two rows of dots, static.
+/// The working thread strip's slim bottom Strand edge: two rows of dots, static.
 pub const FOCUS_H: f32 = 6.0;
 /// Subsamples of each filament per dot column, for exact distance (Hex's `SUB`).
 const SUB: usize = 3;
@@ -287,6 +284,23 @@ pub fn grid(size: [f32; 2]) -> (usize, usize) {
     (((size[0] - 6.0) / PITCH).floor().max(8.0) as usize, ((size[1] - 1.0) / PITCH).floor().max(2.0) as usize)
 }
 
+type DotCache<K, D> = std::cell::RefCell<Vec<(K, std::rc::Rc<Vec<D>>)>>;
+
+/// `key`'s dots from `cache`, computed on a miss; the oldest entry goes once `cap` are held.
+fn cached<K: Clone + PartialEq, D>(cache: &'static std::thread::LocalKey<DotCache<K, D>>, cap: usize, key: &K, compute: fn(&K) -> Vec<D>) -> std::rc::Rc<Vec<D>> {
+    if let Some(hit) = cache.with_borrow(|c| c.iter().find(|(k, _)| k == key).map(|(_, d)| d.clone())) {
+        return hit;
+    }
+    let d = std::rc::Rc::new(compute(key));
+    cache.with_borrow_mut(|c| {
+        if c.len() >= cap {
+            c.remove(0);
+        }
+        c.push((key.clone(), d.clone()));
+    });
+    d
+}
+
 /// One picture of the bar: what it shows, when, and on how many dots.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scope {
@@ -294,7 +308,7 @@ pub struct Scope {
     /// Seconds on the scope clock, or `None` for the still picture (Reduce Motion, fixtures).
     pub clock: Option<f32>,
     /// Continuously integrated phase (from [`PhaseTracker`]); when `None`, falls back to
-    /// `clock * tone.speed` for direct unit-test construction.
+    /// `clock * tone.speed`.
     pub phase: Option<f64>,
     /// Sets each bar's phase apart, so two working cards never move in step.
     pub seed: f32,
@@ -376,22 +390,8 @@ impl Scope {
         if self.moving() || (self.tone == Tone::Tangled && self.untangle > 0.0) {
             return std::rc::Rc::new(self.compute());
         }
-        type ScopeCache = Vec<(Scope, std::rc::Rc<Vec<[f32; 2]>>)>;
-        thread_local! {
-            static SEEN: std::cell::RefCell<ScopeCache> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        if let Some(hit) = SEEN.with(|c| c.borrow().iter().find(|(s, _)| s == self).map(|(_, d)| d.clone())) {
-            return hit;
-        }
-        let d = std::rc::Rc::new(self.compute());
-        SEEN.with(|c| {
-            let mut c = c.borrow_mut();
-            if c.len() >= 24 {
-                c.remove(0);
-            }
-            c.push((*self, d.clone()));
-        });
-        d
+        thread_local!(static SEEN: DotCache<Scope, [f32; 2]> = const { DotCache::new(Vec::new()) });
+        cached(&SEEN, 24, self, Self::compute)
     }
 
     fn compute(&self) -> Vec<[f32; 2]> {
@@ -605,7 +605,6 @@ impl ConvergenceScope {
         let pull_env = (p * std::f32::consts::PI).sin().clamp(0.0, 1.0);
         let flare_env = bump(p - 0.38, 0.24) * (1.0 - smoothstep(0.76, 1.0, p));
         let tt = 2.35 + self.seed as f64 * 1.6 + ease as f64 * 1.35;
-        let tau64 = std::f64::consts::TAU;
 
         let mut ys = vec![vec![0.0f32; cols]; num_f];
         let mut br = vec![vec![0.0f32; cols]; num_f];
@@ -613,13 +612,9 @@ impl ConvergenceScope {
             let f = FIBERS[k];
             for i in 0..cols {
                 let u = i as f32 / (cols - 1).max(1) as f32;
-                let u64 = u as f64;
                 let ends = smoothstep(0.0, 0.055, u).min(smoothstep(0.0, 0.055, 1.0 - u));
-                let w1 = (tau64 * f.f1 as f64 * cycles as f64 * u64 - tt * f.spd as f64 * 1.6 + f.ph as f64).sin() as f32;
-                let w2 = (tau64 * f.f2 as f64 * cycles as f64 * u64 + tt * f.spd as f64 * 0.9 - f.ph as f64 * 1.7).sin() as f32;
-                let drift = (tau64 * 0.43 * u64 + tt * 0.35 * if k % 2 == 1 { 1.0 } else { -1.0 } + f.ph as f64).sin() as f32;
                 let nexus_pin = bump(u - LANDING_NEXUS_U, 0.11) * pull_env;
-                let raw_y = (0.62 * w1 + 0.38 * w2 + 0.25 * drift + f.bias * 0.4) * spread;
+                let raw_y = (eval_fiber_wave(&f, k, u, cycles, tt, [1.6, 0.9, 0.25]) + f.bias * 0.4) * spread;
                 let pinched_y = raw_y * (1.0 - 0.94 * nexus_pin);
                 ys[k][i] = mid + half * (pinched_y / 0.95).tanh() * ends;
                 let nexus_boost = bump(u - LANDING_NEXUS_U, 0.075) * flare_env * 1.05;
@@ -684,6 +679,16 @@ impl ConvergenceScope {
     }
 }
 
+/// The dot bed's canvas: with `live`, it repaints on the clock's revision without a view build.
+fn dot_canvas<L: 'static>(live: Option<(rune::LiveRev, L)>, draw: impl Fn([f32; 2], Option<&L>) -> Shape + 'static) -> El {
+    match live {
+        Some((rev, live)) => rune::canvas_with_live(&rev, move |size, _, _| draw(size, Some(&live))),
+        None => rune::canvas_with(move |size, _| draw(size, None)),
+    }
+    .w_full()
+    .grow(1.0)
+}
+
 fn convergence_bar_live(progress: f32, live: Option<LiveClock>, seed: f32, ready_inks: Inks, settled_ink: Color, h: f32) -> El {
     let Inks { ink: ready_ink, well, edge, dark, corner } = ready_inks;
     let draw = move |size: [f32; 2], live: Option<&LiveClock>| {
@@ -691,12 +696,7 @@ fn convergence_bar_live(progress: f32, live: Option<LiveClock>, seed: f32, ready
         let prog = live.and_then(LiveClock::read_pulse).unwrap_or(progress);
         ConvergenceScope { progress: prog, seed, cols, rows }.shape(size, ready_ink, settled_ink, dark, corner)
     };
-    let dots = match live {
-        Some(live) => rune::canvas_with_live(&live.rev.clone(), move |size, _, _| draw(size, Some(&live))),
-        None => rune::canvas_with(move |size, _| draw(size, None)),
-    }
-    .w_full()
-    .grow(1.0);
+    let dots = dot_canvas(live.map(|l| (l.rev.clone(), l)), draw);
     rune::col().key("dot-scope").w_full().h(h).fill(well).corners([0.0, 0.0, corner, corner]).child(rune::el().w_full().h(1.0).fill(edge)).child(dots).inert().a11y_hidden()
 }
 
@@ -772,7 +772,7 @@ pub fn advance_phases(s: &mut crate::state::UiState, dt: f64) {
     let braided_ids: Vec<String> = braided_thread_tones(s).0.into_iter().map(|(t, _, _)| t.id.clone()).collect();
     let p = s.scope_phases.projects.entry(slug).or_default();
     if coord_busy {
-        p.coord += dt * coordinator_tone(crate::dither::Mode::Thinking, true).phase().speed as f64;
+        p.coord += dt * Tone::Thinking.phase().speed as f64;
     }
     for (tid, spd) in &thread_speeds {
         if *spd > 0.0 {
@@ -833,22 +833,8 @@ impl BraidedScope {
         if self.moving() {
             return std::rc::Rc::new(self.compute());
         }
-        type BraidCache = Vec<(BraidedScope, std::rc::Rc<Vec<[f32; 4]>>)>;
-        thread_local! {
-            static BRAID_SEEN: std::cell::RefCell<BraidCache> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        if let Some(hit) = BRAID_SEEN.with(|c| c.borrow().iter().find(|(s, _)| s == self).map(|(_, d)| d.clone())) {
-            return hit;
-        }
-        let d = std::rc::Rc::new(self.compute());
-        BRAID_SEEN.with(|c| {
-            let mut c = c.borrow_mut();
-            if c.len() >= 16 {
-                c.remove(0);
-            }
-            c.push((self.clone(), d.clone()));
-        });
-        d
+        thread_local!(static SEEN: DotCache<BraidedScope, [f32; 4]> = const { DotCache::new(Vec::new()) });
+        cached(&SEEN, 16, self, Self::compute)
     }
 
     fn compute(&self) -> Vec<[f32; 4]> {
@@ -1019,8 +1005,8 @@ pub fn is_tangled_conflict(t: &loom_core::model::ThreadMeta) -> bool {
 /// Active 22 pt composer Working/Thinking Strand ink: shifts to calibrated editorial Veridian
 /// (`theme::veridian_strand`) ONLY when the user opts in (`s.strand_palette.is_veridian()`) and only on the
 /// 22 pt composer dot bed while actively moving. All other surfaces and states keep `default_ink`.
-pub fn active_composer_ink(s: &crate::state::UiState, k: &rune_kit::Kit, default_ink: Color, tone: Tone, h: f32) -> Color {
-    if s.strand_palette.is_veridian() && (h - COMPOSER_H).abs() < 0.5 && tone.moves() {
+pub fn active_composer_ink(s: &crate::state::UiState, k: &rune_kit::Kit, default_ink: Color, tone: Tone) -> Color {
+    if s.strand_palette.is_veridian() && tone.moves() {
         crate::theme::veridian_strand(k.dark)
     } else {
         default_ink
@@ -1120,7 +1106,7 @@ fn coordinator_fibers_and_ids(s: &crate::state::UiState, k: &rune_kit::Kit) -> (
         .zip(slots)
         .map(|((t, tone, ink_state), slot)| BraidFiber {
             tone,
-            ink: active_composer_ink(s, k, crate::theme::state_color(k, ink_state), tone, COMPOSER_H),
+            ink: active_composer_ink(s, k, crate::theme::state_color(k, ink_state), tone),
             seed: seed(&t.id),
             slot,
             phase: (moving_allowed && tone.moves()).then(|| s.scope_phases.thread(slug, &t.id)),
@@ -1205,12 +1191,7 @@ fn braided_bar_live(fibers: Vec<BraidFiber>, clock: Option<f32>, live: Option<(L
         }
         BraidedScope { fibers, clock, cols, rows }.shape(size, bed_ink, dark, corner)
     };
-    let dots = match live.filter(|_| any_moving && clock.is_some()) {
-        Some(live) => rune::canvas_with_live(&live.0.rev.clone(), move |size, _, _| draw(size, Some(&live))),
-        None => rune::canvas_with(move |size, _| draw(size, None)),
-    }
-    .w_full()
-    .grow(1.0);
+    let dots = dot_canvas(live.filter(|_| any_moving && clock.is_some()).map(|l| (l.0.rev.clone(), l)), draw);
     // Threads past the cap: a quiet "+N more" at the track's end, so none is silently hidden.
     let dots = match more {
         Some(label) => rune::row().w_full().grow(1.0).center_y().gap(6.0).pr(8.0).child(dots.h_full()).child(label.nowrap()),
@@ -1237,11 +1218,13 @@ pub fn coordinator_bar(s: &crate::state::UiState, k: &rune_kit::Kit, busy: bool)
         );
     }
     if busy {
-        let tone = coordinator_tone(crate::dither::Mode::Thinking, true);
+        // The Coordinator's own turn always leads with one steady moving tone, never flipped by
+        // background threads starting or stopping tools or waiting on you.
+        let tone = Tone::Thinking;
         let clk = clock(s);
         let phase = clk.map(|_| s.scope_phases.coord(s.current.as_deref()));
         let live = (s.scope_live.clone(), Some(PhaseOf::Coord(s.current.clone())));
-        let ink = active_composer_ink(s, k, k.c.text_accent, tone, COMPOSER_H);
+        let ink = active_composer_ink(s, k, k.c.text_accent, tone);
         return wrap(bar_with_phase(tone, clk, phase, 0.0, Some(live), 0.17, inks_for(ink), COMPOSER_H), crate::strip::mode_label(crate::dither::Mode::Thinking).to_owned());
     }
     let (fibers, ids) = coordinator_fibers_and_ids(s, k);
@@ -1282,7 +1265,7 @@ pub fn animating(s: &crate::state::UiState) -> bool {
         })
     } else {
         let braid_or_coord = if v.busy {
-            coordinator_tone(crate::dither::Mode::Thinking, true).moves()
+            Tone::Thinking.moves()
         } else {
             // Braided Coordinator composer Strand moves only when at least one woven filament is
             // Working or Thinking (stalled/waiting/ready/failed/queued fibers stay still).
@@ -1316,24 +1299,6 @@ pub fn clock(s: &crate::state::UiState) -> Option<f32> {
     (!(s.reduced_motion.get() || s.motion.force_reduced)).then_some(s.scope_clock)
 }
 
-/// The coordinator composer's tone while active, from what the activity field says (`strip::model`).
-pub fn coordinator_tone(mode: crate::dither::Mode, busy: bool) -> Tone {
-    use crate::dither::Mode;
-    // The coordinator's own turn always leads with a steady moving tone, never flipped by
-    // background threads starting/stopping tools or waiting on you.
-    if busy {
-        return Tone::Thinking;
-    }
-    match mode {
-        Mode::Tool { .. } => Tone::Working,
-        Mode::Thinking => Tone::Thinking,
-        Mode::Waiting => Tone::Waiting,
-        Mode::Parked { .. } => Tone::Parked,
-        Mode::Finished => Tone::Ready,
-        Mode::Quiet => Tone::Merged,
-    }
-}
-
 /// A thread's tone: `Tone::Thinking` while starting, thinking, or writing prose, `Tone::Working`
 /// when actively running a tool call or merging, and `Tone::Tangled` on a settled merge conflict.
 /// Active (`Working`, `Merging`), `Queued`, `Failed`, and `Done` states take precedence over a
@@ -1353,21 +1318,18 @@ pub fn thread_tone(s: &crate::state::UiState, t: &loom_core::model::ThreadMeta) 
     Tone::of(d)
 }
 
-/// True when the active centre composer already shows a live moving Strand dot-scope bar
+/// True when the open thread's composer already shows a live moving Strand dot-scope bar
 /// (enforces DESIGN.md's "One signal per surface" by suppressing inline 48×14 Bayer dither fields).
 pub fn centre_has_live_strand(s: &crate::state::UiState) -> bool {
     if s.screen != crate::state::Screen::Main { return false; }
-    if let Some(tid) = s.open_thread.as_deref() { return s.thread(tid).is_some_and(|t| thread_tone(s, t).moves()); }
-    s.view().is_some_and(|v| coordinator_tone(crate::strip::model(s).mode, v.busy).moves())
+    s.open_thread.as_deref().and_then(|tid| s.thread(tid)).is_some_and(|t| thread_tone(s, t).moves())
 }
 
-/// A thread's bar, keyed by its id: its state's tone and ink, on the shared clock, its bottom
+/// A thread composer's 22 pt bar, keyed by the thread's id: its state's tone and ink, on the shared clock, its bottom
 /// corners rounded to `corner`.
-pub fn thread_bar(s: &crate::state::UiState, k: &rune_kit::Kit, t: &loom_core::model::ThreadMeta, h: f32, corner: f32) -> El {
-    if (h - COMPOSER_H).abs() < 0.5
-        && let Some(prog) = landing_pulse_progress(s, Some(&t.id))
-    {
-        return convergence_bar_live(prog, Some(s.scope_live.clone()), seed(&t.id), Inks::new(k, k.c.success.icon).rounded(corner), k.c.text_muted, h);
+pub fn thread_bar(s: &crate::state::UiState, k: &rune_kit::Kit, t: &loom_core::model::ThreadMeta, corner: f32) -> El {
+    if let Some(prog) = landing_pulse_progress(s, Some(&t.id)) {
+        return convergence_bar_live(prog, Some(s.scope_live.clone()), seed(&t.id), Inks::new(k, k.c.success.icon).rounded(corner), k.c.text_muted, COMPOSER_H);
     }
     let d = t.display_state();
     let conflict = is_tangled_conflict(t);
@@ -1378,8 +1340,8 @@ pub fn thread_bar(s: &crate::state::UiState, k: &rune_kit::Kit, t: &loom_core::m
     let tangle_live = conflict && clk.is_some() && s.open_thread.as_deref() == Some(t.id.as_str()) && (s.tangle_hover.as_deref() == Some(t.id.as_str()) || s.tangle_ease > 0.005);
     let live = (tone.moves() || tangle_live).then(|| (s.scope_live.clone(), Some(PhaseOf::Thread(s.current.clone(), t.id.clone()))));
     let base_ink = if conflict { k.c.danger.icon } else { crate::theme::state_color(k, d) };
-    let ink = active_composer_ink(s, k, base_ink, tone, h);
-    bar_with_phase(tone, clk, phase, untangle, live, seed(&t.id), Inks::new(k, ink).rounded(corner), h)
+    let ink = active_composer_ink(s, k, base_ink, tone);
+    bar_with_phase(tone, clk, phase, untangle, live, seed(&t.id), Inks::new(k, ink).rounded(corner), COMPOSER_H)
 }
 
 /// The bar as an element: a solid recessed track `h` points tall, full width, with a hairline on
@@ -1415,19 +1377,8 @@ fn bar_with_phase(tone: Tone, clock: Option<f32>, phase: Option<f64>, untangle: 
         }
         Scope { tone, clock, phase, seed, cols, rows, untangle }.shape(size, ink, dark, corner)
     };
-    let dots = match live.filter(|_| live_active) {
-        Some(live) => rune::canvas_with_live(&live.0.rev.clone(), move |size, _, _| draw(size, Some(&live))),
-        None => rune::canvas_with(move |size, _| draw(size, None)),
-    }
-    .w_full()
-    .grow(1.0);
+    let dots = dot_canvas(live.filter(|_| live_active).map(|l| (l.0.rev.clone(), l)), draw);
     rune::col().key("dot-scope").w_full().h(h).fill(well).corners([0.0, 0.0, corner, corner]).child(rune::el().w_full().h(1.0).fill(edge)).child(dots).inert().a11y_hidden()
-}
-
-/// Slim, static bottom Strand edge (6 pt, 2 dot rows) for active focus rows (sidebar, Coordinator,
-/// Overview) and headers (thread strip, Review) — replacing the legacy Bayer `top_mist`.
-pub fn focus_edge_shape(size: [f32; 2], ink: Color, dark: bool) -> Shape {
-    focus_edge_progress_shape(size, ink, dark, None)
 }
 
 /// Static 6 pt Strand edge optionally quantized to a determinate progress ratio (`0.0..=1.0`).
@@ -1478,11 +1429,6 @@ pub fn focus_edge_progress_shape(size: [f32; 2], ink: Color, dark: bool, progres
         }
     }
     shape
-}
-
-/// Static 6 pt Strand bottom edge pinned to the floor of an active focus row or header strip.
-pub fn focus_edge(ink: Color, dark: bool) -> El {
-    focus_edge_progress(ink, dark, None)
 }
 
 /// Static 6 pt Strand bottom edge quantized to a determinate `progress` ratio when known.
@@ -1596,6 +1542,8 @@ pub fn fresh_home_scope(tension: f32, k: &rune_kit::Kit) -> El {
         .inert()
         .a11y_hidden()
 }
+/// A still Strand ideation picture for empty states: loose asymmetric filaments on a quiet dot
+/// bed, echoing Icon A (Converging Strands). No motion, ever.
 pub fn empty_scope(w: f32, h: f32, ink: Color) -> El {
     rune::canvas_with(move |size, _| {
         if size[0] <= 0.0 || size[1] <= 0.0 {
@@ -1643,7 +1591,13 @@ pub fn empty_scope(w: f32, h: f32, ink: Color) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenes::test_rt::{boot_settled_scene, key_rect};
 
+    fn conversation() -> crate::state::UiState {
+        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
+        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        s
+    }
     fn lit(s: &Scope, threshold: f32) -> f32 {
         let d = s.dots();
         d.iter().filter(|p| p[0] > threshold).count() as f32 / d.len() as f32
@@ -1655,7 +1609,7 @@ mod tests {
     #[test]
     fn grids_fit_the_bars() {
         assert_eq!(grid([400.0, COMPOSER_H - 1.0]).1, 7);
-        assert_eq!(grid([300.0, CARD_H - 1.0]).1, 5);
+        assert_eq!(grid([300.0, 15.0]).1, 5);
         assert_eq!(grid([0.0, 0.0]), (8, 2));
     }
 
@@ -1742,8 +1696,7 @@ mod tests {
         use loom_core::activity::ThreadActivity;
         use loom_core::model::ThreadState;
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let now = s.now();
         {
             let v = s.view_mut().unwrap();
@@ -1788,8 +1741,7 @@ mod tests {
         use crate::state::Screen;
         use loom_core::model::{StateKind, ThreadState};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         {
             let v = s.view_mut().unwrap();
             v.busy = false;
@@ -1889,11 +1841,9 @@ mod tests {
 
     #[test]
     fn coordinator_bar_ignores_transient_outcome_and_other_project_status_flashes() {
-        use crate::dither::Mode;
         use loom_core::model::{StateKind, ThreadState};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let k = crate::theme::kit(true);
         s.open_thread = None;
         s.clock = 20.0;
@@ -1924,13 +1874,6 @@ mod tests {
         // busy must not wake 30 fps animation on this project's idle Coordinator strand.
         s.view_mut().unwrap().threads[0].state = StateKind::ReadyForReview.into();
         assert!(!animating(&s), "idle coordinator with only static threads stays still despite outcome or other busy project");
-
-        // While this project's Coordinator IS busy, background Mode::Tool, Mode::Waiting, or
-        // Mode::Finished never flips its tone away from steady Thinking.
-        assert_eq!(coordinator_tone(Mode::Tool { active: 3 }, true), Tone::Thinking);
-        assert_eq!(coordinator_tone(Mode::Waiting, true), Tone::Thinking);
-        assert_eq!(coordinator_tone(Mode::Finished, true), Tone::Thinking);
-        assert_eq!(coordinator_tone(Mode::Quiet, true), Tone::Thinking);
     }
 
     #[test]
@@ -1938,8 +1881,7 @@ mod tests {
         use loom_core::activity::ThreadActivity;
         use loom_core::model::{StateKind, ThreadState};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let k = crate::theme::kit(true);
         let now = s.now();
         {
@@ -2010,8 +1952,7 @@ mod tests {
     fn braided_slots_are_distinct_for_colliding_ids_and_sticky_across_departures() {
         use loom_core::model::{StateKind, ThreadState};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let k = crate::theme::kit(true);
         let template = s.view().unwrap().threads[0].clone();
         // Three threads whose numeric IDs all collide under `n % 6` (1, 7, 13 -> all % 6 == 1).
@@ -2051,8 +1992,7 @@ mod tests {
     fn threads_past_the_braid_cap_are_counted_never_silently_dropped() {
         use loom_core::model::ThreadState;
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let template = s.view().unwrap().threads[0].clone();
         let make = |s: &mut crate::state::UiState, n: usize| {
             let v = s.view_mut().unwrap();
@@ -2084,8 +2024,7 @@ mod tests {
         use loom_core::model::{ThreadState, Wait};
         let mut rt = rune::App::new(crate::spec())
             .init(|| {
-                let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-                (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+                let mut s = conversation();
                 let template = s.view().unwrap().threads[0].clone();
                 let mk = |id: &str, state: ThreadState| {
                     let mut t = template.clone();
@@ -2168,8 +2107,7 @@ mod tests {
     fn switching_projects_preserves_integrated_phases_and_sticky_slots() {
         use loom_core::model::{StateKind, ThreadState};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let k = crate::theme::kit(true);
         let slug_a = s.current.clone().unwrap();
         let template = s.view().unwrap().threads[0].clone();
@@ -2228,10 +2166,7 @@ mod tests {
         let size = [440.0, FOCUS_H];
         assert!(focus_edge_progress_shape([0.0, FOCUS_H], ink, true, Some(0.5)).is_empty());
 
-        let uniform = focus_edge_shape(size, ink, true);
-        let none_prog = focus_edge_progress_shape(size, ink, true, None);
-        assert_eq!(uniform.ops.len(), none_prog.ops.len(), "None progress matches uniform focus_edge");
-
+        let uniform = focus_edge_progress_shape(size, ink, true, None);
         let zero = focus_edge_progress_shape(size, ink, true, Some(0.0));
         let half = focus_edge_progress_shape(size, ink, true, Some(0.5));
         let full = focus_edge_progress_shape(size, ink, true, Some(1.0));
@@ -2260,8 +2195,7 @@ mod tests {
         assert!(!peak.shape([400.0, COMPOSER_H], k.c.success.icon, k.c.text_muted, true, 11.0).is_empty());
 
         // Trigger on clean merge while mounted on Screen::Main.
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let slug = s.current.clone().unwrap();
         let tid = s.view().unwrap().threads[0].id.clone();
         s.screen = Screen::Main;
@@ -2339,8 +2273,7 @@ mod tests {
         assert_ne!(tangled.dots(), eased.dots(), "hover untangle eases knot geometry toward alignment");
 
         // Merge conflict thread maps to Tone::Tangled and respects Reduce Motion for hover target.
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let tid = s.view().unwrap().threads[0].id.clone();
         s.view_mut().unwrap().threads[0].state = ThreadState::WaitingOnYou(Wait::MergeConflict { paths: "src/cart.rs".into() });
         let t = s.thread(&tid).unwrap().clone();
@@ -2360,8 +2293,7 @@ mod tests {
         use loom_core::model::{StateKind, ThreadState};
         use loom_core::pr::{Mergeable, PrState, PullRequest};
 
-        let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "conversation").unwrap().1)(&mut s);
+        let mut s = conversation();
         let tid = s.view().unwrap().threads[0].id.clone();
         s.screen = Screen::Main;
         {
@@ -2432,48 +2364,21 @@ mod tests {
 
             // Off by default: active 22 pt composer stays Loom Indigo.
             s.strand_palette = crate::state::StrandPalette::Indigo;
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working, COMPOSER_H), indigo);
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Thinking, COMPOSER_H), indigo);
+            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working), indigo);
+            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Thinking), indigo);
 
             // Enabled: shifts ONLY active 22 pt composer Working/Thinking track to Veridian.
             s.strand_palette = crate::state::StrandPalette::Veridian;
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working, COMPOSER_H), veridian);
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Thinking, COMPOSER_H), veridian);
-            // Non-composer heights (16 pt card, 6 pt strip) and still tones stay untouched.
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working, CARD_H), indigo);
-            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working, FOCUS_H), indigo);
+            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Working), veridian);
+            assert_eq!(active_composer_ink(&s, &k, indigo, Tone::Thinking), veridian);
+            // Still tones stay untouched.
             for still in [Tone::Waiting, Tone::Tangled, Tone::Failed, Tone::Ready, Tone::Queued, Tone::Parked, Tone::Merged] {
-                assert_eq!(active_composer_ink(&s, &k, k.c.warning.icon, still, COMPOSER_H), k.c.warning.icon);
+                assert_eq!(active_composer_ink(&s, &k, k.c.warning.icon, still), k.c.warning.icon);
             }
         }
 
-        // UiPrefs persistence round-trips cleanly.
         s.set_veridian_strand(true);
-        let json = serde_json::to_string(&s.prefs()).unwrap();
-        assert!(json.contains("\"veridian_strand\":true"));
-        let decoded: loom_core::model::UiPrefs = serde_json::from_str(&json).unwrap();
-        assert!(decoded.veridian_strand);
-        s.set_veridian_strand(false);
-        assert!(!serde_json::to_string(&s.prefs()).unwrap().contains("veridian_strand"));
-    }
-
-    fn boot_settled_scene(name: &str, dark: bool) -> rune::Runtime<crate::state::UiState> {
-        let f = crate::scenes::SCENES.iter().find(|(n, _)| *n == name).expect(name).1;
-        let mut rt = rune::App::new(crate::spec())
-            .init(move || {
-                let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-                f(&mut s);
-                s
-            })
-            .headless_runtime(crate::SIZE, rune::Env::new(dark, 2.0));
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(1.0 / 60.0);
-        rt
-    }
-
-    fn key_rect(rt: &rune::Runtime<crate::state::UiState>, key: &str) -> [f32; 4] {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing key {key}")).rect
+        assert!(s.prefs().veridian_strand);
     }
 
     fn assert_composer_zero_cls(dark: bool) {

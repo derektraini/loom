@@ -10,6 +10,7 @@
 
 use crate::state::{Confirm, UiState};
 use crate::theme;
+use loom_core::build_identity::plist_string;
 use loom_core::devsync::{self, Synced};
 use loom_core::model::ThreadState;
 use rune::{El, MenuItem, Shortcut, Tx};
@@ -93,15 +94,6 @@ impl DevInfo {
         c.env("CARGO_TERM_COLOR", "never");
         c
     }
-}
-
-/// The `<string>` right after `<key>name</key>`, unescaped.
-fn plist_string(xml: &str, name: &str) -> Option<String> {
-    let at = xml.find(&format!("<key>{name}</key>"))? + name.len() + 11;
-    let rest = xml[at..].trim_start();
-    let body = rest.strip_prefix("<string>")?;
-    let end = body.find("</string>")?;
-    Some(body[..end].replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
 }
 
 /// Which step of the flow.

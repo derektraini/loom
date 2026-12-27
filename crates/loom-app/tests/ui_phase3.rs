@@ -5,17 +5,8 @@ use common::*;
 use loom_app::state::UiState;
 use rune::Runtime;
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 // ---- Q1: same-thread provider handoff ---------------------------------------------------------
-
-/// The app with both providers (claude and pi), each the fake CLI.
-fn boot_both(f: &Fake) -> Runtime<UiState> {
-    let env = [("FAKEAGENT_SCENARIO", f.scenario.to_string_lossy().into_owned()), ("FAKEAGENT_LOG", f.log.to_string_lossy().into_owned())];
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let pi: Arc<dyn loom_engine::Provider> = Arc::new(loom_engine::testing::WithEnv::new(Arc::new(loom_engine::pi::Pi::at(loom_fakeagent::bin_path())), &env));
-    boot(f.home.clone(), vec![f.provider(), pi])
-}
 
 fn summary_rule() -> Value {
     json!({"when": {"role": "handoff"}, "text": "```json\n{\"goal\": \"Fix the tests\", \"decisions\": [\"Pin the clock\"], \"state\": \"One commit\", \"open_questions\": []}\n```"})
@@ -40,7 +31,7 @@ fn open_thread(rt: &mut Runtime<UiState>) {
 fn a_pi_thread_starts_fresh_from_its_menu_and_the_switch_is_an_event_in_the_thread_and_on_the_strip() {
     let rules = json!([start_rule(), quiet_reports(), summary_rule()]);
     let f = Fake::new("q1-ui-menu", rules);
-    let mut rt = boot_both(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "The tests need fixing");
     pump_until(&mut rt, 20.0, "the first turn", |rt| rt.state.thread("t-0001").is_some_and(|t| t.turns == 1 && t.state != loom_core::model::ThreadState::Working));
@@ -78,7 +69,7 @@ fn parked_rules() -> Value {
 #[test]
 fn a_parked_pi_thread_offers_switch_model_and_starting_fresh_carries_the_interrupted_turn() {
     let f = Fake::new("q1-ui-parked", parked_rules());
-    let mut rt = boot_both(&f);
+    let mut rt = f.boot();
     create_project_with_repo(&mut rt, "Demo", &f.repo);
     send_message(&mut rt, "The tests need fixing");
     pump_until(&mut rt, 20.0, "parked", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state.park().is_some()));
@@ -118,17 +109,11 @@ fn a_stored_read_only_import_says_why_has_a_disabled_composer_and_offers_continu
 
     // An import of a claude session that could once resume is read-only too: Loom no longer runs
     // claude, so it says that and still offers Continue as new thread.
-    let mut rt = rune::App::new(loom_app::spec())
-        .init(move || {
-            let mut s = loom_app::bridge::initial_state(loom_app::bridge::Boot { home: None, providers: None, hub: false });
-            scene(&mut s);
-            let t = s.view_mut().unwrap().threads.iter_mut().find(|t| t.id == "t-0007").unwrap();
-            t.provider = "claude".into();
-            t.imported.as_mut().unwrap().read_only = false;
-            s
-        })
-        .headless_runtime(loom_app::SIZE, rune::Env::new(false, 2.0));
-    rt.frame(0.0);
+    rt.update(|s, _| {
+        let t = s.view_mut().unwrap().threads.iter_mut().find(|t| t.id == "t-0007").unwrap();
+        t.provider = "claude".into();
+        t.imported.as_mut().unwrap().read_only = false;
+    });
     rt.frame(1.0 / 60.0);
     let banner = text_under(&rt, "thread-readonly");
     assert!(banner.contains("claude CLI") && banner.contains("cannot receive messages"), "{banner}");

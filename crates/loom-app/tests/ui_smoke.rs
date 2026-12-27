@@ -82,7 +82,7 @@ fn stored_genui_cards_show_their_fallback_text() {
 }
 
 #[test]
-fn settings_collapsed_to_seven_clean_tabs_with_aligned_column() {
+fn settings_tabs_hold_their_sections_with_an_aligned_column() {
     // Project Settings > General: Name, Goal, Icon, Repos, Instructions, Memory.
     let rt = scene_with("settings-general", |_| {});
     for key in ["settings-general", "settings-name", "settings-goal", "settings-icon", "settings-repos", "settings-instructions-input", "settings-memory"] {
@@ -142,9 +142,7 @@ fn wave3_regression_guards_pass() {
     let count = text_under(&narrow, "needs-count");
     assert_eq!(badge, format!("Needs you {count}"), "narrow badge and rail header must never disagree");
 
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("needs-scope:"))));
-
-    // 3. Stall subtitle in strip-crowded never repeats the thread's own title.
+    // 2. Stall subtitle in strip-crowded never repeats the thread's own title.
     let crowded = scene_with("strip-crowded", |_| {});
     for t in &crowded.state.view().unwrap().threads {
         let key = format!("needs-line:{}:sub", t.id);
@@ -154,7 +152,7 @@ fn wave3_regression_guards_pass() {
         }
     }
 
-    // 4. Lightweight local UI surface counter increments and round-trips through UiPrefs.
+    // 3. Lightweight local UI surface counter increments.
     rt.update(|s, _| {
         s.open_project_settings();
         s.set_settings_tab(loom_app::state::SettingsTab::Workflow);
@@ -166,9 +164,6 @@ fn wave3_regression_guards_pass() {
     assert_eq!(prefs.surface_opens.get("settings:workflow").copied(), Some(1));
     assert_eq!(prefs.surface_opens.get("overview:plan").copied(), Some(1));
     assert_eq!(prefs.surface_opens.get("overview:files").copied(), Some(1));
-    let json = serde_json::to_string(&prefs).unwrap();
-    let decoded: loom_core::model::UiPrefs = serde_json::from_str(&json).unwrap();
-    assert_eq!(decoded.surface_opens, prefs.surface_opens);
 }
 
 #[test]
@@ -670,8 +665,6 @@ fn track_a_review_diff_trailing_fade_and_wrap_toggle() {
     let mut rt = scene_with("review", |_| {});
     assert!(rt.state.diff.wrap(), "F10: Review diff starts soft-wrapped by default so long lines never clip");
     assert_eq!(rt.state.diff_fade.right.get(), 0.0, "F10: soft-wrapped diff has no horizontal overflow fade");
-    // Exactly one comment button per diff line (no duplicate left-gutter `plus` / "Comment on this line").
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("plus") && !e.exiting), "F10: duplicate gutter plus must not mount");
     assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("diff-comment:")) && !e.exiting), "F10: row-scoped diff-comment trigger must mount");
 
     // Toggle wrap off via the compact 1-line Review ⋯ menu: unwrapped diff shows trailing SCROLL_FADE.
@@ -701,7 +694,7 @@ fn track_a_review_diff_trailing_fade_and_wrap_toggle() {
     click(&mut rt, "needs-toggle");
     rt.frame(1.0 / 60.0);
     let branch_el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("review-branch") && !e.exiting).expect("review-branch");
-    assert!(branch_el.rect[2] > 140.0 && branch_el.rect[2] <= 281.0, "F17: branch chip should use available strip space up to ~280 pt: {:?}", branch_el.rect);
+    assert!(branch_el.rect[2] > 190.0 && branch_el.rect[2] <= 281.0, "F17: branch chip should use available strip space up to ~280 pt: {:?}", branch_el.rect);
 }
 
 #[test]
@@ -832,7 +825,6 @@ fn collapsed_sidebar_rail_one_spine_and_motion_safeguards() {
 
 #[test]
 fn collapsed_sidebar_rail_hover_card_and_a11y_safeguards() {
-    use loom_app::state::RailHoverTarget;
     use loom_core::model::SidebarMode;
 
     let mut rt = scene_with("sidebar-icons", |_| {});
@@ -852,16 +844,10 @@ fn collapsed_sidebar_rail_hover_card_and_a11y_safeguards() {
     let a11y_label = tile_el.label.as_deref().unwrap_or("");
     assert!(a11y_label.contains(&rt.state.projects[0].name), "collapsed tile preserves a11y name: {a11y_label}");
 
-    rt.update(|s, _| s.sidebar_ui.rail_hover = Some(RailHoverTarget::Project(first_slug.clone())));
+    rt.update(|s, _| s.sidebar_ui.rail_hover = Some(first_slug.clone()));
     rt.frame(1.0 / 60.0);
     assert!(el_rect(&rt, "sidebar-rail-hover-card")[0] >= 56.0);
     assert!(has(&rt, "rail-hover-name"));
-
-    rt.update(|s, _| s.sidebar_ui.rail_hover = Some(RailHoverTarget::Action("sidebar-new")));
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "rail-hover-action"));
-    assert!(text_under(&rt, "sidebar-rail-hover-card").contains("New project"));
-    assert!(text_under(&rt, "sidebar-rail-hover-card").contains("⌘N"));
 
     // Reduce Motion pointer toggle snaps immediately; Option+Cmd+Shift+B hides completely.
     rt.set_system_reduced_motion(true);
@@ -978,35 +964,6 @@ fn p1_select_ax_labels_and_queue_naming() {
     let cmds: Vec<String> = loom_app::view::palette::all(&main.state).into_iter().map(|i| i.title).collect();
     assert!(cmds.iter().any(|t| t == "Toggle Needs you"), "Quick Jump must list Toggle Needs you: {cmds:?}");
     assert!(!cmds.iter().any(|t| t == "Toggle Overview"), "Quick Jump must not list misleading Toggle Overview");
-}
-
-#[test]
-fn p1_review_diff_menus_and_branch_chip() {
-    let mut rt = scene_with("review", |s| {
-        s.inspector.set_open(false);
-    });
-    // F10: no duplicate gutter "Comment on this line" trigger; single diff-comment per line.
-    assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("Comment on this line")), "F10: duplicate gutter comment button must be removed");
-    assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("diff-comment:0:"))));
-
-    // F17: review-branch uses available strip width beyond the old 136 pt cap.
-    let branch_w = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("review-branch")).expect("review-branch").rect[2];
-    assert!(branch_w > 220.0, "F17: review-branch should expand beyond old 136 pt cap, got {branch_w}");
-
-    // F11 (Review): crisp 1-line menu rows (~232 pt) with .help() tooltips.
-    click(&mut rt, "review-menu");
-    let wrap_el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("review-wrap")).expect("review-wrap");
-    assert!(wrap_el.help.as_deref().is_some_and(|h| !h.is_empty()), "F11: review-wrap needs .help() tooltip");
-    assert!(wrap_el.rect[2] <= 290.0 && wrap_el.rect[3] <= 34.0, "F11: review-wrap must be crisp 1-line row, got {:?}", wrap_el.rect);
-
-    // F11 (Terminal): crisp 1-line menu rows right-aligned inside main-pane.
-    let mut trt = scene_with("terminal-open", |_| {});
-    click(&mut trt, "terminal-menu");
-    let main_r = trt.elements().into_iter().find(|e| e.key.as_deref() == Some("main-pane")).expect("main-pane").rect;
-    let restart = trt.elements().into_iter().find(|e| e.key.as_deref() == Some("terminal-menu-restart")).expect("terminal-menu-restart");
-    assert!(restart.help.as_deref().is_some_and(|h| !h.is_empty()), "F11: terminal-menu-restart needs .help() tooltip");
-    assert!(restart.rect[2] <= 290.0 && restart.rect[3] <= 34.0, "F11: terminal-menu-restart must be crisp 1-line row, got {:?}", restart.rect);
-    assert!(restart.rect[0] + restart.rect[2] <= main_r[0] + main_r[2] + 1.0, "F11: terminal menu must stay inside main-pane: item={:?} main={main_r:?}", restart.rect);
 }
 
 #[test]

@@ -196,6 +196,7 @@ fn slide_safeguards(s: &UiState, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenes::test_rt::{boot_settled_scene, key_rect};
 
     #[test]
     fn minor_key_parses_semver_and_strips_patch_and_prerelease() {
@@ -224,29 +225,10 @@ mod tests {
         assert_eq!(should_show_on_launch(LaunchContext::Live { welcomed: true }, Some("0.13"), "0.99.0"), LaunchAction::Silent);
     }
 
-    fn boot_whats_new_scene(dark: bool) -> rune::Runtime<UiState> {
-        let f = crate::scenes::SCENES.iter().find(|(n, _)| *n == "whats-new").expect("whats-new scene").1;
-        let mut rt = rune::App::new(crate::spec())
-            .init(move || {
-                let mut s = crate::bridge::initial_state(crate::bridge::Boot { home: None, providers: None, hub: false });
-                f(&mut s);
-                s
-            })
-            .headless_runtime(crate::SIZE, rune::Env::new(dark, 2.0));
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(1.0 / 60.0);
-        rt
-    }
-
-    fn key_rect(rt: &rune::Runtime<UiState>, key: &str) -> [f32; 4] {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing key {key}")).rect
-    }
-
     #[test]
     fn zero_cls_fixed_geometry_across_all_slides_and_themes() {
         for dark in [true, false] {
-            let mut rt = boot_whats_new_scene(dark);
+            let mut rt = boot_settled_scene("whats-new", dark);
             let base_dialog = key_rect(&rt, "whats-new-dialog");
             let base_stage = key_rect(&rt, "whats-new-stage");
             let base_footer = key_rect(&rt, "whats-new-footer");
@@ -270,7 +252,7 @@ mod tests {
 
     #[test]
     fn keyboard_stepping_and_escape_dismissal_stamp_last_seen() {
-        let mut rt = boot_whats_new_scene(true);
+        let mut rt = boot_settled_scene("whats-new", true);
         assert_eq!(rt.state.whats_new.slide, 0);
 
         rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
@@ -300,7 +282,7 @@ mod tests {
 
     #[test]
     fn reduce_motion_freezes_autopilot_strand_to_still_frame() {
-        let mut rt = boot_whats_new_scene(true);
+        let mut rt = boot_settled_scene("whats-new", true);
         rt.update(|s, tx| {
             tx.instant();
             s.motion.force_reduced = true;
@@ -324,7 +306,7 @@ mod tests {
 
     #[test]
     fn whats_new_opened_from_palette_over_overview_owns_keys_and_escape() {
-        let mut rt = boot_whats_new_scene(true);
+        let mut rt = boot_settled_scene("whats-new", true);
         rt.update(|s, _| {
             s.whats_new.open = false;
             s.overview_open = true;
@@ -371,7 +353,7 @@ mod tests {
 
     #[test]
     fn keyboard_stepping_keeps_zero_cls_with_no_transition_in_flight() {
-        let mut rt = boot_whats_new_scene(true);
+        let mut rt = boot_settled_scene("whats-new", true);
         // Freeze the Slide 3 Auto-pilot Strand so any remaining frame wake would be a layout/transition animation.
         rt.update(|s, tx| {
             tx.instant();

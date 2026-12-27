@@ -156,12 +156,7 @@ impl Thumbs {
         let mut cache = self.cache.borrow_mut();
         let cache = cache.get_or_insert_with(|| {
             let slot = self.waker.clone();
-            rune::ImageCache::new(Arc::new(move || {
-                let w = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some(w) = w {
-                    w();
-                }
-            }))
+            rune::ImageCache::new(Arc::new(move || crate::bridge::wake(&slot)))
         });
         // Rasters decode at their own size, so one handle serves the tile (through its mips) and
         // the viewer; SVGs rasterize at 1024 pt when opened in the viewer.

@@ -77,69 +77,7 @@ pub fn review_checks(s: &mut UiState) {
     s.check_edit = TextEdit::new("Bump the stripe-js pin in the lockfile");
 }
 
-/// The Review page with every safeguard verified at the current branch head: Merge is enabled.
-pub fn review_checks_done(s: &mut UiState) {
-    review(s);
-    library(s);
-    scene_view(s).checks.insert(
-        "t-0001".into(),
-        vec![
-            Check {
-                source: Some(comment_source()),
-                ..safeguard(
-                    1,
-                    "Do the whole sum in integer cents and divide once at the end.",
-                    Origin::Comment,
-                    Status::Verified,
-                    Some(Evidence { text: "pnpm vitest run src/cart/total.test.ts: 14 passed".into(), turn: 3, head: Some(REVIEW_HEAD.into()), seen: Seen::Ran, ..Evidence::default() }),
-                    None,
-                )
-            },
-            safeguard(
-                2,
-                "Add the 10.005 case from the bug report as a regression test",
-                Origin::Agent,
-                Status::Verified,
-                Some(Evidence { text: "pnpm vitest run cart --repeat 50: 50 passed".into(), turn: 3, head: Some(REVIEW_HEAD.into()), seen: Seen::Ran, ..Evidence::default() }),
-                Some("touches half-cent rounding across tax rates"),
-            ),
-            safeguard(
-                3,
-                "Update CHANGELOG.md",
-                Origin::Coordinator,
-                Status::Verified,
-                Some(Evidence { text: "CHANGELOG.md:14 documents the half-cent rounding fix".into(), turn: 3, head: Some(REVIEW_HEAD.into()), seen: Seen::NotACommand, ..Evidence::default() }),
-                None,
-            ),
-        ],
-    );
-}
-
-/// The Review page with no safeguards yet: the new empty state and Merge enabled.
-pub fn review_checks_empty(s: &mut UiState) {
-    review(s);
-}
-
-/// The Review page with mixed safeguards and one row's ⋯ menu open (Confirm, Ask to recheck, Remove).
-pub fn review_checks_menu(s: &mut UiState) {
-    review_checks(s);
-    s.open_menu = Some("check-menu:2".into());
-}
-
-/// An open thread whose strip carries a warning safeguard chip (1/4 settled).
-pub fn thread_safeguards_warn(s: &mut UiState) {
-    base(s);
-    library(s);
-    let v = scene_view(s);
-    v.threads[0].git.head = Some(REVIEW_HEAD.into());
-    s.open_thread = Some("t-0001".into());
-}
-
-/// An open thread whose strip carries a success safeguard chip (3/3 verified at head).
-pub fn thread_safeguards_done(s: &mut UiState) {
-    base(s);
-    let v = scene_view(s);
-    v.threads[0].git.head = Some(REVIEW_HEAD.into());
+fn verified_safeguards(v: &mut ProjectView) {
     v.checks.insert(
         "t-0001".into(),
         vec![
@@ -172,6 +110,40 @@ pub fn thread_safeguards_done(s: &mut UiState) {
             ),
         ],
     );
+}
+
+/// The Review page with every safeguard verified at the current branch head: Merge is enabled.
+pub fn review_checks_done(s: &mut UiState) {
+    review(s);
+    verified_safeguards(scene_view(s));
+}
+
+/// The Review page with no safeguards yet: the new empty state and Merge enabled.
+pub fn review_checks_empty(s: &mut UiState) {
+    review(s);
+}
+
+/// The Review page with mixed safeguards and one row's ⋯ menu open (Confirm, Ask to recheck, Remove).
+pub fn review_checks_menu(s: &mut UiState) {
+    review_checks(s);
+    s.open_menu = Some("check-menu:2".into());
+}
+
+/// An open thread whose strip carries a warning safeguard chip (1/4 settled).
+pub fn thread_safeguards_warn(s: &mut UiState) {
+    base(s);
+    library(s);
+    let v = scene_view(s);
+    v.threads[0].git.head = Some(REVIEW_HEAD.into());
+    s.open_thread = Some("t-0001".into());
+}
+
+/// An open thread whose strip carries a success safeguard chip (3/3 verified at head).
+pub fn thread_safeguards_done(s: &mut UiState) {
+    base(s);
+    let v = scene_view(s);
+    v.threads[0].git.head = Some(REVIEW_HEAD.into());
+    verified_safeguards(v);
     s.open_thread = Some("t-0001".into());
 }
 
@@ -441,10 +413,7 @@ pub fn settings_notify(s: &mut UiState) {
 fn sample_advisor_findings() -> loom_core::advisor::AdvisorRecord {
     use loom_core::advisor::{AdvisorRecord, Category, Finding, ReviewStatus, Severity, Verdict};
     AdvisorRecord {
-        rules: Vec::new(),
         head: REVIEW_HEAD.into(),
-        base_oid: None,
-        patch_id: None,
         status: ReviewStatus::Done,
         verdict: Verdict::Findings,
         provider: "pi".into(),
@@ -454,8 +423,6 @@ fn sample_advisor_findings() -> loom_core::advisor::AdvisorRecord {
         finished: NOW - 65,
         cost_usd: Some(0.24),
         escalated: 1,
-        error: None,
-        manual: false,
         findings: vec![
             Finding {
                 severity: Severity::Major,
@@ -478,6 +445,7 @@ fn sample_advisor_findings() -> loom_core::advisor::AdvisorRecord {
                 check_id: None,
             },
         ],
+        ..AdvisorRecord::default()
     }
 }
 
@@ -486,7 +454,6 @@ fn sample_advisor_findings() -> loom_core::advisor::AdvisorRecord {
 pub fn review_advisor_findings(s: &mut UiState) {
     review(s);
     let v = scene_view(s);
-    v.threads[0].git.head = Some(REVIEW_HEAD.into());
     v.checks.insert(
         "t-0001".into(),
         vec![safeguard(
@@ -514,10 +481,7 @@ pub fn review_advisor_clean(s: &mut UiState) {
     v.advisors.insert(
         "t-0001".into(),
         AdvisorRecord {
-            rules: Vec::new(),
             head: REVIEW_HEAD.into(),
-            base_oid: None,
-            patch_id: None,
             status: ReviewStatus::Done,
             verdict: Verdict::Clean,
             provider: "pi".into(),
@@ -526,10 +490,7 @@ pub fn review_advisor_clean(s: &mut UiState) {
             started: NOW - 90,
             finished: NOW - 40,
             cost_usd: Some(0.18),
-            findings: Vec::new(),
-            escalated: 0,
-            error: None,
-            manual: false,
+            ..AdvisorRecord::default()
         },
     );
 }
@@ -548,8 +509,6 @@ fn curated_models_base(s: &mut UiState) {
     super::hide_older_models(&mut a);
     s.app_settings = Some(a);
     s.projects[0].coordinator = Some(AgentChoice { provider: "pi".into(), model: "anthropic/claude-opus-5-5".into(), effort: "high".into() });
-    s.projects[0].advisor = Some(AgentChoice { provider: "pi".into(), model: "anthropic/claude-opus-5-5".into(), effort: "high".into() });
-    s.projects[0].advisor_review = Some(AdvisorReview::CrossModel);
     settle_field(s);
 }
 
@@ -606,22 +565,14 @@ pub fn thread_advisor_running(s: &mut UiState) {
     v.advisors.insert(
         "t-0001".into(),
         AdvisorRecord {
-            rules: Vec::new(),
             head: REVIEW_HEAD.into(),
-            base_oid: None,
-            patch_id: None,
             status: ReviewStatus::Running,
             verdict: Verdict::Clean,
             provider: "pi".into(),
             model: "anthropic/claude-opus-5-5".into(),
             effort: "high".into(),
             started: NOW - 18,
-            finished: 0,
-            cost_usd: None,
-            findings: Vec::new(),
-            escalated: 0,
-            error: None,
-            manual: false,
+            ..AdvisorRecord::default()
         },
     );
 }
@@ -675,11 +626,10 @@ pub fn autopilot_tripped(s: &mut UiState) {
         t1.git.ahead = 2;
         t1.git.head = Some(REVIEW_HEAD.into());
         t1.pr = Some(PullRequest {
-            comments: Vec::new(),
-            number: 214, url: "https://github.com/derektraini/loom/pull/214".into(),
-            state: PrState::Open, review: None, head: Some(REVIEW_HEAD.into()), checked: NOW - 30,
-            mergeable: Some(Mergeable::Mergeable), base_ref: Some("main".into()), head_ref: None,
-            failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0,
+            url: "https://github.com/derektraini/loom/pull/214".into(),
+            head: Some(REVIEW_HEAD.into()), checked: NOW - 30,
+            mergeable: Some(Mergeable::Mergeable), base_ref: Some("main".into()),
+            ..super::board::pr(214, PrState::Open, None)
         });
         t1.autopilot_state.loops = 2;
         t1.autopilot_state.mark_ready(REVIEW_HEAD.into(), false);
@@ -764,23 +714,17 @@ pub fn thread_header_crowded(s: &mut UiState) {
             added: NOW - 300,
         }];
         t1.pr = Some(PullRequest {
-            comments: Vec::new(),
-            number: 388,
             url: "https://github.com/derektraini/loom/pull/388".into(),
-            state: PrState::Open,
-            review: None,
             head: Some("oldhead0000000000".into()),
             checked: NOW - 60,
             mergeable: Some(Mergeable::Mergeable),
             base_ref: Some("main".into()),
-            head_ref: None,
             failing_checks: vec!["clippy".into()],
-            pending_checks: Vec::new(),
             passed_checks: 4,
-            unresolved_threads: 0,
+            ..super::board::pr(388, PrState::Open, None)
         });
     }
-    let scope = crate::ports::thread_scope_key(&slug, "t-0001");
+    let scope = loom_term::ScopeKey::thread(&slug, "t-0001").as_str().to_owned();
     s.ports.ports_by_scope.insert(
         scope,
         vec![

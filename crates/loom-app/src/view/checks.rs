@@ -8,6 +8,7 @@ use crate::theme;
 use crate::trunc;
 use loom_core::checks::{self, Check, Origin, Seen, Status};
 use loom_core::hub::{Command, SendMode, Target};
+use loom_core::words;
 use rune::{Align, El, ScrollSpec, Side, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, Placement, TextInput};
 
@@ -160,16 +161,6 @@ fn human_age(now: i64, ts: i64) -> String {
     }
 }
 
-fn comma_u64(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) { out.push(','); }
-        out.push(ch);
-    }
-    out
-}
-
 pub(crate) fn format_bytes_human(bytes: u64) -> String {
     match bytes {
         0..=999 => format!("{bytes} B"),
@@ -202,11 +193,11 @@ pub(crate) fn format_duration_human(secs: u64) -> String {
 pub(crate) struct RatchetReading { pub measured: u64, pub baseline: u64, pub delta: i64, pub is_bytes: bool }
 
 impl RatchetReading {
-    pub(crate) fn human_measured(&self) -> String { if self.is_bytes { format_bytes_human(self.measured) } else { comma_u64(self.measured) } }
-    pub(crate) fn human_baseline(&self) -> String { if self.is_bytes { format_bytes_human(self.baseline) } else { comma_u64(self.baseline) } }
+    pub(crate) fn human_measured(&self) -> String { if self.is_bytes { format_bytes_human(self.measured) } else { words::number(self.measured as usize) } }
+    pub(crate) fn human_baseline(&self) -> String { if self.is_bytes { format_bytes_human(self.baseline) } else { words::number(self.baseline as usize) } }
     fn delta_str(&self, two_dec: bool) -> String {
         if self.is_bytes { format_bytes_delta(self.delta, two_dec) }
-        else { format!("{}{}", if self.delta >= 0 { "+" } else { "-" }, comma_u64(self.delta.unsigned_abs())) }
+        else { format!("{}{}", if self.delta >= 0 { "+" } else { "-" }, words::number(self.delta.unsigned_abs() as usize)) }
     }
     pub(crate) fn collapsed_summary(&self) -> String {
         match self.delta.cmp(&0) {
@@ -223,14 +214,14 @@ impl RatchetReading {
         format!("{base} ({}{pct:.1}%)", if pct >= 0.0 { "+" } else { "" })
     }
     pub(crate) fn raw_measured_sub(&self) -> String {
-        if self.is_bytes { format!("{} bytes (metric={})", comma_u64(self.measured), self.measured) } else { format!("metric={}", self.measured) }
+        if self.is_bytes { format!("{} bytes (metric={})", words::number(self.measured as usize), self.measured) } else { format!("metric={}", self.measured) }
     }
     pub(crate) fn raw_baseline_sub(&self) -> String {
-        if self.is_bytes { format!("{} bytes · ratchet_baselines.json", comma_u64(self.baseline)) } else { format!("baseline={} · ratchet_baselines.json", self.baseline) }
+        if self.is_bytes { format!("{} bytes · ratchet_baselines.json", words::number(self.baseline as usize)) } else { format!("baseline={} · ratchet_baselines.json", self.baseline) }
     }
     pub(crate) fn raw_delta_sub(&self) -> String {
         let sign = match self.delta.cmp(&0) { std::cmp::Ordering::Greater => "+", std::cmp::Ordering::Less => "-", std::cmp::Ordering::Equal => "" };
-        if self.is_bytes { format!("{sign}{} bytes", comma_u64(self.delta.unsigned_abs())) } else { format!("{sign}{}", comma_u64(self.delta.unsigned_abs())) }
+        if self.is_bytes { format!("{sign}{} bytes", words::number(self.delta.unsigned_abs() as usize)) } else { format!("{sign}{}", words::number(self.delta.unsigned_abs() as usize)) }
     }
 }
 
@@ -284,7 +275,7 @@ pub(crate) fn humanize_collapsed_with(raw: &str, mut thread_title: impl FnMut(&s
         if core.strip_prefix("t-").is_some_and(|d| d.len() >= 4 && d.chars().all(|c| c.is_ascii_digit())) {
             out.push(format!("{pre}{}{post}", thread_title(core).unwrap_or_else(|| "another thread".to_owned())));
         } else if let Some(val) = core.strip_prefix("metric=").and_then(|d| d.parse::<u64>().ok()) {
-            let f = if byte_ctx && val >= 1_000 { format_bytes_human(val) } else { comma_u64(val) };
+            let f = if byte_ctx && val >= 1_000 { format_bytes_human(val) } else { words::number(val as usize) };
             out.push(format!("{pre}{f}{post}"));
         } else if let Some(num) = core.strip_suffix('B') && let Ok(v) = num.parse::<i64>() && v.unsigned_abs() >= 1_000 {
             out.push(format!("{pre}{}{post}", fmt_signed_bytes(num, v)));
@@ -591,15 +582,7 @@ fn disclosure_row(s: &UiState, k: &Kit, cfg: RowShell<'_>, actions: Option<El>) 
     item
 }
 
-fn confirm_btn(k: &Kit, tid: &str, t: &Check, key: String) -> El {
-    let (th, id) = (tid.to_owned(), t.id);
-    Button::new("Confirm").variant(ButtonVariant::Outline).control_size(ControlSize::Regular)
-        .help("Confirm this safeguard holds. Merge will not wait for it.")
-        .on_press(move |s: &mut UiState| confirm(s, &th, id)).build(k)
-        .press_scale(theme::motion::PRESS_SCALE).label(format!("Confirm {}", t.text)).key(key)
-}
-
-fn confirm_btn_in(k: &Kit, slug: &str, tid: &str, t: &Check, key: String) -> El {
+fn confirm_btn(k: &Kit, slug: &str, tid: &str, t: &Check, key: String) -> El {
     let (sl, th, id) = (slug.to_owned(), tid.to_owned(), t.id);
     Button::new("Confirm").variant(ButtonVariant::Outline).control_size(ControlSize::Regular)
         .help("Confirm this safeguard holds. Merge will not wait for it.")
@@ -620,7 +603,7 @@ fn row_for(s: &UiState, k: &Kit, tid: &str, t: &Check, head: Option<&str>, edita
     let open_advisor = t.origin == Origin::Advisor && !t.settled(head);
     let actions = editable.then(|| {
         let mut act = row().gap(4.0).center_y();
-        if open_advisor || matches!(state, "Needs you" | "Failed" | "Stale") { act = act.child(confirm_btn(k, tid, t, format!("check:{id}:confirm"))); }
+        if open_advisor || matches!(state, "Needs you" | "Failed" | "Stale") { act = act.child(confirm_btn(k, s.current.as_deref().unwrap_or_default(), tid, t, format!("check:{id}:confirm"))); }
         if open_advisor { act = act.child(dismiss_btn(k, tid, t, format!("check:{id}:dismiss"))); }
         act.child(row_menu(s, k, tid, t, head, layer))
     });
@@ -631,7 +614,7 @@ pub(super) fn popover_row(s: &UiState, k: &Kit, tid: &str, t: &Check, head: Opti
     let (id, prefix) = (t.id, format!("strip-check:{}", t.id));
     let actions = editable.then(|| {
         let mut act = row().gap(4.0).center_y();
-        if !t.settled(head) { act = act.child(confirm_btn(k, tid, t, format!("strip-check:{id}:confirm"))); }
+        if !t.settled(head) { act = act.child(confirm_btn(k, s.current.as_deref().unwrap_or_default(), tid, t, format!("strip-check:{id}:confirm"))); }
         let (th, gone) = (tid.to_owned(), t.clone());
         act.child(theme::icon_button(k, &theme::TRASH, format!("Remove {}", t.text)).row().help("Remove this safeguard (Undo puts it back)").on_press(move |s: &mut UiState| remove(s, &th, &gone)).build().key(format!("strip-check:{id}:remove")))
     });
@@ -640,7 +623,7 @@ pub(super) fn popover_row(s: &UiState, k: &Kit, tid: &str, t: &Check, head: Opti
 
 pub(super) fn board_row_in(s: &UiState, k: &Kit, slug: &str, tid: &str, t: &Check, head: Option<&str>, selected: bool) -> El {
     let prefix = format!("board-check:{tid}:{}", t.id);
-    let actions = (t.state(head) == "Needs you").then(|| confirm_btn_in(k, slug, tid, t, format!("{prefix}:confirm")));
+    let actions = (t.state(head) == "Needs you").then(|| confirm_btn(k, slug, tid, t, format!("{prefix}:confirm")));
     disclosure_row(s, k, RowShell { tid, check: t, head, prefix: &prefix, title_font: k.ty.small, key_w: KV_KEY_COMPACT, bg: drawer_well_bg(k, selected), px: 0.0, py: 3.0, role: "group" }, actions)
         .key(format!("board-check-row:{tid}:{}", t.id))
 }

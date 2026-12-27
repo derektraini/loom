@@ -8,7 +8,7 @@
 use crate::scope::LANDING_NEXUS_U;
 use crate::state::{
     CONSTELLATION_SHEET, CONSTELLATION_TRIGGER, ConstellationArrivalKind, ConstellationHover,
-    ConstellationPhase, ConstellationState, InFlightOp, ProjectView, UiState, WeavePick,
+    ConstellationPhase, ConstellationState, InFlightOp, UiState, WeavePick,
 };
 use crate::theme;
 use crate::trunc;
@@ -920,11 +920,6 @@ pub fn toolbar_trigger(s: &UiState, k: &Kit) -> El {
     let icon = if open { &theme::LIGHTBULB_LIT } else { &theme::LIGHTBULB };
     let variant = if open { rune_kit::IconButtonVariant::Ghost } else { rune_kit::IconButtonVariant::GhostMuted };
     theme::icon_button(k, icon, "Idea Constellation").variant(variant).help("Idea Constellation (⇧⌘I)").on_press(|s: &mut UiState| s.toggle_constellation()).build().key(CONSTELLATION_TRIGGER)
-}
-
-/// Helper for tests/scenes: whether `v` has any cached Constellation strands.
-pub fn has_cached_strands(v: &ProjectView) -> bool {
-    v.constellation.cached_count() > 0
 }
 
 #[cfg(test)]

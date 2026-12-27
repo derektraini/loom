@@ -65,10 +65,8 @@ The `view/` folder has one file for each surface:
 | `view/checks.rs` | Shared Safeguards UI (Review, thread strip chip and popover, report receipts, right-rail Details drawer, and coordinator safeguard receipts). |
 | `view/settings.rs` | The project Settings page: General, Agents, Workflow, Environment, Memory, Prompts, Add-ons, Usage, and Manage. |
 | `view/loom_settings.rs` | Loom Settings, for every project on this Mac: General, Agents, Workflow, Prompts, Add-ons, and Advanced. |
-| `view/pi_addons.rs` | The Add-ons tab on both settings pages: what pi loads, with Open, Show in Finder, Refresh, and switches. |
 | `view/new_project.rs` | The New project dialog: name, goal, repositories, and files. |
 | `view/palette.rs` | The command palette (Cmd+K, or the sidebar's Search row). |
-| `view/prompts.rs` | The prompt library button on both composers, the picker (Cmd+P), and the prompt manager. |
 | `view/slash.rs` | The slash-skill picker on both composers. |
 | `view/mention.rs` | The `@` thread picker on both composers (title first, id fallback). Inserts title chips (sent as `@t-0025`) and draws mentions as titles. |
 | `view/viewer.rs` | Image tiles and the image viewer with markup tools. |

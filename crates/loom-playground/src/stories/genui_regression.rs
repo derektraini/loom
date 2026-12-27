@@ -1,11 +1,11 @@
 //! Tier 1 lab: `Components/GenUI Regression` — deterministic Dark & Light scenes rendering real
-//! `loom_app::prose::markdown_with` across OpenUI recipes, Mermaid diagrams, and graceful
+//! `loom_app::prose::markdown_with_cards` across OpenUI recipes, Mermaid diagrams, and graceful
 //! parse-failure fallbacks, paired with a live `loom_core::openui::inspect_reply` telemetry readout.
 
 use crate::side;
 use crate::stories::{demo_state, ui_stage_frame};
 use loom_app::bridge;
-use loom_app::prose::{Body, Links, Weight, Wrap, markdown_with};
+use loom_app::prose::{Body, Links, Weight, Wrap, markdown_with_cards};
 use loom_app::state::UiState;
 use loom_app::theme;
 use loom_app::view::openui::ActionTarget;
@@ -221,7 +221,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         .padding(16.0)
         .gap(12.0)
         .child(header)
-        .child(markdown_with(&k, md_src, "genui-reg", Wrap::Words, lab.body, Weight::Normal, &links, &target));
+        .child(markdown_with_cards(&k, md_src, "genui-reg", Wrap::Words, lab.body, Weight::Normal, &links, &target, loom_app::genui::CardSnapshot::default()));
 
     ui_stage_frame(s, &k, theme::COLUMN, rendered, Vec::new())
 }

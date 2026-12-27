@@ -1,5 +1,4 @@
 //! hill-climb loom-daily, score 1 (motion): one test per broken DESIGN.md motion rule.
-//! motion.py runs these with --include-ignored and adds the failures to the motion score.
 //! Rules (DESIGN.md, The queue > Motion and The Still Surface Rule):
 //! - "The floating panel fades in on POPOVER timing" (and leaves on its exit, 20% faster).
 //! - "Rows have no press scale: the user presses them many times a day, and the press fill is

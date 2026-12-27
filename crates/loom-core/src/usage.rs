@@ -57,11 +57,6 @@ pub struct ThreadContextSummary {
     pub totals: Totals,
 }
 
-fn cache_hit_pct(input: u64, cache_read: u64, cache_write: u64) -> Option<f32> {
-    let denom = input.saturating_add(cache_read).saturating_add(cache_write);
-    (denom > 0).then(|| (cache_read as f64 / denom as f64 * 100.0) as f32)
-}
-
 /// Compute context fill and cache readout for one thread (`tid`).
 ///
 /// Filters strictly to `scope == "thread"` for context fill, latest turn, and session cache hit
@@ -71,9 +66,7 @@ fn cache_hit_pct(input: u64, cache_read: u64, cache_write: u64) -> Option<f32> {
 pub fn thread_context_summary(rows: &[UsageRow], tid: &str) -> Option<ThreadContextSummary> {
     let mut totals = Totals::default();
     let mut latest_thread: Option<&UsageRow> = None;
-    let mut sess_in = 0u64;
-    let mut sess_cr = 0u64;
-    let mut sess_cw = 0u64;
+    let mut session = Totals::default();
 
     for r in rows {
         if r.thread.as_deref() != Some(tid) {
@@ -81,9 +74,7 @@ pub fn thread_context_summary(rows: &[UsageRow], tid: &str) -> Option<ThreadCont
         }
         if r.scope == "thread" {
             totals.add(r);
-            sess_in = sess_in.saturating_add(r.input);
-            sess_cr = sess_cr.saturating_add(r.cache_read);
-            sess_cw = sess_cw.saturating_add(r.cache_write);
+            session.add(r);
             latest_thread = Some(r);
         } else if r.scope == "advisor" {
             totals.add(r);
@@ -91,21 +82,21 @@ pub fn thread_context_summary(rows: &[UsageRow], tid: &str) -> Option<ThreadCont
     }
 
     let latest = latest_thread?.clone();
+    let mut last = Totals::default();
+    last.add(&latest);
     let latest_context_tokens = latest.context_tokens;
     let context_window = latest.context_window;
     let latest_fill_pct = match (latest_context_tokens, context_window) {
         (Some(used), Some(win)) if win > 0 => Some((used as f64 / win as f64 * 100.0) as f32),
         _ => None,
     };
-    let latest_cache_hit_pct = cache_hit_pct(latest.input, latest.cache_read, latest.cache_write);
-    let session_cache_hit_pct = cache_hit_pct(sess_in, sess_cr, sess_cw);
 
     Some(ThreadContextSummary {
         latest_context_tokens,
         context_window,
         latest_fill_pct,
-        latest_cache_hit_pct,
-        session_cache_hit_pct,
+        latest_cache_hit_pct: last.cache_hit_pct(),
+        session_cache_hit_pct: session.cache_hit_pct(),
         latest_row: latest,
         totals,
     })
@@ -152,9 +143,9 @@ impl Totals {
         self.input + self.output + self.cache_read + self.cache_write
     }
     /// Share of prompt tokens read from the cache; `None` before any prompt token.
-    pub fn cache_hit_pct(&self) -> Option<u64> {
+    pub fn cache_hit_pct(&self) -> Option<f32> {
         let prompt = self.input + self.cache_read + self.cache_write;
-        (prompt > 0).then(|| self.cache_read * 100 / prompt)
+        (prompt > 0).then(|| (self.cache_read as f64 / prompt as f64 * 100.0) as f32)
     }
     pub fn coverage(&self) -> Coverage {
         if self.unpriced_turns == 0 {

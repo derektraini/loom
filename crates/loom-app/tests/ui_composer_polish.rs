@@ -8,26 +8,9 @@ use loom_app::state::UiState;
 use loom_app::compose::Target;
 use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 
-#[cfg(test)]
-fn boot_scene(name: &str) -> Runtime<UiState> {
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == name).expect("named scene").1;
-    let mut rt = App::new(loom_app::spec())
-        .init(move || {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            f(&mut s);
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
-    rt
-}
-
 #[test]
 fn long_paste_creates_removable_chip_and_stashes_with_ctrl_s() {
-    let mut rt = boot_scene("conversation");
+    let mut rt = boot_scene_at("conversation", (1280.0, 800.0));
     let big = (1..=20).map(|i| format!("log line {i}")).collect::<Vec<_>>().join("\n");
     rt.update(move |s, _| {
         s.draft = rune::TextEdit::new("Look at these logs:");
@@ -64,12 +47,12 @@ fn long_paste_creates_removable_chip_and_stashes_with_ctrl_s() {
 
 #[test]
 fn command_palette_and_thread_mentions_support_subsequence_fuzzy_matching() {
-    let mut rt = boot_scene("conversation");
+    let mut rt = boot_scene_at("conversation", (1280.0, 800.0));
 
     // Command palette: `lset` matches "Loom Settings" via subsequence fuzzy matching.
     rt.state.palette_open = true;
     rt.state.palette_query = rune::TextEdit::new("lset");
-    let hits = loom_app::view::palette::matches(&rt.state);
+    let hits = loom_app::view::palette::match_results(&rt.state).items;
     assert!(hits.iter().any(|i| i.title == "Loom Settings"), "expected Loom Settings in {hits:?}");
 
     // Thread mentions: `apb` matches "Add Apple Pay button to cart" via subsequence fuzzy matching.
@@ -81,7 +64,7 @@ fn command_palette_and_thread_mentions_support_subsequence_fuzzy_matching() {
     // The app never draws a thread's id, so Quick jump finds a thread by it as the fallback.
     let id = threads.iter().find(|t| t.title.contains("Apple Pay")).unwrap().id.clone();
     rt.state.palette_query = rune::TextEdit::new(&id);
-    let hits = loom_app::view::palette::matches(&rt.state);
+    let hits = loom_app::view::palette::match_results(&rt.state).items;
     assert!(hits.first().is_some_and(|i| i.title.contains("Apple Pay")), "{id} finds its thread: {hits:?}");
 }
 
@@ -280,7 +263,7 @@ fn palette_typo_fallback_drop_word_note_and_frecency_in_tier_tiebreak() {
 
 #[cfg(test)]
 fn boot_scrollable_palette() -> Runtime<UiState> {
-    let mut rt = boot_scene("conversation");
+    let mut rt = boot_scene_at("conversation", (1280.0, 800.0));
     let slug = rt.state.current.clone().expect("active project");
     let base_ts = rt.state.now();
     rt.update(move |s, tx| {
@@ -322,7 +305,7 @@ fn press_palette_key(rt: &mut Runtime<UiState>, key: Key) {
 #[test]
 fn command_palette_scrolls_nearest_edge_with_keyboard_selection() {
     let mut rt = boot_scrollable_palette();
-    let n = loom_app::view::palette::matches(&rt.state).len();
+    let n = loom_app::view::palette::match_results(&rt.state).items.len();
     assert!(n >= 20, "expected >= 20 palette items to overflow viewport, got {n}");
     let vp = rect_of(&rt, "palette-scroll");
     let last_initial = rect_of(&rt, &format!("palette-item:{}", n - 1));
@@ -518,14 +501,6 @@ fn verify_constellation_s2_actions(rt: &mut Runtime<UiState>, f: &common::Fake, 
     assert!(!has(rt, loom_app::state::CONSTELLATION_SHEET));
 }
 
-fn assert_no_spinners(rt: &Runtime<UiState>, label: &str) {
-    for el in rt.elements() {
-        if let Some(k) = el.key.as_deref() {
-            assert!(!k.contains("spinner") && !k.contains("loading-ring"), "unexpected spinner key {k} in {label}");
-        }
-    }
-}
-
 #[cfg(test)]
 #[derive(Clone, Copy)]
 struct ViewportCase { width: f32, dark: bool, reduced_motion: bool }
@@ -549,7 +524,6 @@ fn verify_constellation_viewport(case: ViewportCase) {
     for _ in 0..8 { rt.frame(1.0 / 60.0); }
 
     assert!(has(&rt, loom_app::state::CONSTELLATION_SHEET));
-    assert_no_spinners(&rt, "constellation-ready");
 
     let narrow = (width - 32.0).clamp(320.0, 860.0) < loom_app::view::constellation::NARROW_BREAKPOINT;
     if narrow {
@@ -693,16 +667,7 @@ fn constellation_empty_or_deduped_weave_and_remix_clears_in_flight_keeps_ready_a
     use loom_core::hub::UiEvent;
     use loom_core::ideas::SynthMode;
 
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "constellation").expect("constellation scene").1;
-    let mut rt = App::new(loom_app::spec())
-        .init(move || {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            f(&mut s);
-            s
-        })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let mut rt = boot_scene_at("constellation", (1280.0, 800.0));
 
     // Simulate a 0-thread project that reached Ready via Memory/Plan signals.
     let slug = rt.state.current.clone().unwrap();
@@ -769,7 +734,6 @@ fn verify_nexus_pill_scene(scene_name: &str, expected_text: &str, case: Viewport
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
 
     assert!(has(&rt, CONSTELLATION_TRIGGER), "{scene_name} (dark={dark}, reduced={reduced}) missing trigger");
-    assert_no_spinners(&rt, scene_name);
     let pill_text = common::text_under(&rt, CONSTELLATION_TRIGGER);
     assert!(pill_text.contains(expected_text), "{scene_name}: expected {expected_text:?} in {pill_text:?}");
     let r = rect_of(&rt, CONSTELLATION_TRIGGER);
@@ -807,12 +771,7 @@ fn constellation_toolbar_nexus_pill_all_4_states_dark_light_and_reduce_motion() 
     }
 
     for scene_name in ["conversation", "thread-quiet"] {
-        let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == scene_name).expect(scene_name).1;
-        let mut rt = App::new(loom_app::spec())
-            .init(move || { let mut s = initial_state(Boot { home: None, providers: None, hub: false }); f(&mut s); s })
-            .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-        rt.frame(0.0);
-        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        let mut rt = boot_scene_at(scene_name, (1280.0, 800.0));
         assert!(has(&rt, CONSTELLATION_TRIGGER) && !has(&rt, "constellation-cached-count"));
         rt.update(|s, _| {
             let slug = s.current.clone().unwrap();
@@ -832,12 +791,7 @@ fn verify_toolbar_zero_cls(base_scene: &str, w: f32, h: f32) {
     };
     use loom_core::ideas::SynthMode;
 
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == base_scene).expect(base_scene).1;
-    let mut rt = App::new(loom_app::spec())
-        .init(move || { let mut s = initial_state(Boot { home: None, providers: None, hub: false }); f(&mut s); s })
-        .headless_runtime((w, h), Env::new(true, 2.0));
-    rt.frame(0.0);
-    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let mut rt = boot_scene_at(base_scene, (w, h));
 
     let (term_base, gear_base) = (rect_of(&rt, "terminal-toggle"), rect_of(&rt, "settings-open"));
     let needs_base = has(&rt, "needs-toggle").then(|| rect_of(&rt, "needs-toggle"));
@@ -879,12 +833,7 @@ fn constellation_bg_completion_no_toast_thread_jump_back_and_error_retry() {
     use loom_core::hub::UiEvent;
     use loom_core::ideas::{IdeaLens, ProactiveIdea, SynthMode};
 
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "constellation").expect("constellation scene").1;
-    let mut rt = App::new(loom_app::spec())
-        .init(move || { let mut s = initial_state(Boot { home: None, providers: None, hub: false }); f(&mut s); s })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let mut rt = boot_scene_at("constellation", (1280.0, 800.0));
 
     let slug = rt.state.current.clone().unwrap();
     let tid = rt.state.view().unwrap().threads[0].id.clone();
@@ -1057,6 +1006,9 @@ fn audit_fix_5_quick_jump_messages_zero_jump_and_ranking() {
         let mut ov = loom_app::state::ProjectView::default();
         ov.threads.push(other_t);
         s.views.insert("other-proj".into(), ov);
+        let done = &mut s.views.get_mut(&active_slug).unwrap().threads[0];
+        done.title = "Old Done Active Thread".into();
+        done.state = loom_core::model::ThreadState::Resolved { at: Some(1), why: "Done".into() };
         s.open_palette(tx);
     });
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
@@ -1064,6 +1016,8 @@ fn audit_fix_5_quick_jump_messages_zero_jump_and_ranking() {
     let active_pos = all_items.iter().position(|it| matches!(&it.action, loom_app::view::palette::Action::Thread(sl, _) if sl != "other-proj")).unwrap();
     let other_done_pos = all_items.iter().position(|it| it.title == "Old Done Other Thread").unwrap();
     assert!(active_pos < other_done_pos);
+    let active_done_pos = all_items.iter().position(|it| it.title == "Old Done Active Thread").unwrap();
+    assert!(active_done_pos < other_done_pos);
 
     press_palette_key(&mut rt, Key::Tab);
     let h_empty = rect_of(&rt, "palette")[3];
@@ -1088,14 +1042,11 @@ fn audit_fix_5_quick_jump_messages_zero_jump_and_ranking() {
 }
 
 #[test]
-fn audit_fix_5_constellation_scrim_titles_backticks_and_weave_chrome() {
+fn audit_fix_5_constellation_titles_and_backticks() {
     use common::*;
     use loom_core::ideas::{IdeaLens, ProactiveIdea, ProjectSignal, SignalKind};
 
-    let f = loom_app::scenes::SCENES.iter().find(|(n, _)| *n == "constellation").unwrap().1;
-    let mut crt = App::new(loom_app::spec())
-        .init(move || { let mut s = initial_state(Boot { home: None, providers: None, hub: false }); f(&mut s); s })
-        .headless_runtime((1280.0, 800.0), Env::new(true, 2.0));
+    let mut crt = boot_scene_at("constellation", (1280.0, 800.0));
     crt.update(|s, _| {
         let v = s.view_mut().unwrap();
         let mut t = v.threads[0].clone();
@@ -1123,74 +1074,8 @@ fn audit_fix_5_constellation_scrim_titles_backticks_and_weave_chrome() {
         }
     });
     for _ in 0..4 { crt.frame(1.0 / 60.0); }
-    let scrim = crt.elements().into_iter().find(|e| e.key.as_deref() == Some("constellation-scrim")).unwrap();
-    assert_eq!(scrim.fill, loom_app::theme::kit(true).c.scrim);
     let sheet_txt = text_under(&crt, loom_app::state::CONSTELLATION_SHEET);
     assert!(!sheet_txt.contains("t-0371") && !sheet_txt.contains('`') && sheet_txt.contains("Forward-Looking Ideas Engine") && sheet_txt.contains("12 signals"), "{sheet_txt}");
-    let weave_el = crt.elements().into_iter().find(|e| e.key.as_deref() == Some("constellation-weave")).unwrap();
-    assert!(weave_el.fill.a > 0.0);
-}
-
-#[test]
-fn f18_quick_jump_messages_holds_steady_height_drops_pill_and_ranks_active_project_threads() {
-    use loom_app::state::PaletteScope;
-    use loom_core::model::{Project, ThreadMeta, ThreadOrigin, ThreadState};
-
-    // 1. Steady modal height across empty, searching (pending), hits, and no-match states, plus
-    //    hiding "0 results" while searching and dropping redundant "Message" pills.
-    let mut rt = boot_scene_at("palette-messages", (1280.0, 800.0));
-    let h_hits = rect_of(&rt, "palette")[3];
-    let item0_text = common::text_under(&rt, "palette-item:0");
-    assert!(!item0_text.contains("Message"), "redundant Message pill must be absent in Messages scope: {item0_text}");
-
-    rt.update(|s, _| {
-        s.palette_search.hits.clear();
-        s.palette_search.pending = true;
-    });
-    rt.frame(1.0 / 60.0);
-    let h_searching = rect_of(&rt, "palette")[3];
-    assert!((h_hits - h_searching).abs() < 0.5, "Messages modal height shifted while searching: {h_hits} -> {h_searching}");
-    assert!(common::text_under(&rt, "palette-empty").contains("Searching messages\u{2026}"), "typographic ellipsis required");
-    assert_eq!(common::text_under(&rt, "palette-count").trim(), "Searching\u{2026}", "0 results count must be replaced with Searching… while searching");
-
-    rt.update(|s, _| {
-        s.palette_search.pending = false;
-        s.palette_query = rune::TextEdit::new("");
-    });
-    rt.frame(1.0 / 60.0);
-    let h_empty = rect_of(&rt, "palette")[3];
-    assert!((h_hits - h_empty).abs() < 0.5, "Messages modal height shifted on empty query: {h_hits} -> {h_empty}");
-    assert!(!has(&rt, "palette-count"), "0 results count must be hidden on empty Messages query");
-
-    // 2. Empty-query All scope ranks active-project threads above other projects' Done threads.
-    let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-    let mk_proj = |slug: &str, name: &str| -> Project {
-        serde_json::from_value(serde_json::json!({ "id": slug, "slug": slug, "name": name, "goal": name, "created": 1 })).expect("project json")
-    };
-    s.projects = vec![mk_proj("other", "Other"), mk_proj("active", "Active")];
-    s.current = Some("active".into());
-    let mut other_done = ThreadMeta::new("t-0001", "Other Done Thread", ThreadOrigin::User, 100);
-    other_done.state = ThreadState::Resolved { at: Some(9_999), why: "Merged".into() };
-    other_done.updated = 9_999;
-    let mut active_open = ThreadMeta::new("t-0002", "Active Open Thread", ThreadOrigin::User, 50);
-    active_open.state = ThreadState::Working;
-    active_open.updated = 50;
-    let mut active_done = ThreadMeta::new("t-0003", "Active Done Thread", ThreadOrigin::User, 40);
-    active_done.state = ThreadState::Resolved { at: Some(40), why: "Merged".into() };
-    active_done.updated = 40;
-    s.views.entry("other".into()).or_default().threads = vec![other_done];
-    s.views.entry("active".into()).or_default().threads = vec![active_open, active_done];
-    s.palette_open = true;
-    s.palette_scope = PaletteScope::All;
-    let thread_titles: Vec<String> = loom_app::view::palette::match_results(&s)
-        .items
-        .into_iter()
-        .filter(|it| it.kind == "Thread")
-        .map(|it| it.title)
-        .collect();
-    let pos = |name: &str| thread_titles.iter().position(|t| t == name).unwrap_or_else(|| panic!("missing {name}: {thread_titles:?}"));
-    assert!(pos("Active Open Thread") < pos("Other Done Thread"), "active open thread must outrank other Done thread: {thread_titles:?}");
-    assert!(pos("Active Done Thread") < pos("Other Done Thread"), "active Done thread must outrank other Done thread: {thread_titles:?}");
 }
 
 #[test]

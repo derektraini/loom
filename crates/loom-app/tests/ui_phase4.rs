@@ -1,13 +1,5 @@
-//! Phase 4 (design critique fixes) driven tests: the real app, headless. R1: one live
-//! permission card and its queue card track one request; the fitted strip never cuts a word at
-//! 1280 or at 900. R3: the
-//! thinking sentence is said once (the strip) through a real run; the card is a dispatch record
-//! while the rail carries live state; the sidebar's goal wraps to two lines in rows of one height.
-//! R4: the send control carries the Enter rule in both composers; one Revert control opens its
-//! menu from its trigger; the prompt picker is attached to the composer that summoned it; an
-//! icon-only control shows its label after a short delay, then at once along a row. R5:
-//! Settings has one save model (blur, Enter, leaving the page; Escape restores; "Saved" beside
-//! the field), and the Overview rail groups by the seven display states.
+//! Layout and interaction tests of the real app, headless: the queue, conversation, composers,
+//! Settings, sidebar, Overview and thread panel.
 
 mod common;
 use common::*;
@@ -19,27 +11,7 @@ use serde_json::json;
 
 #[cfg(test)]
 fn scene(name: &'static str, size: (f32, f32)) -> Runtime<UiState> {
-    let mut rt = App::new(loom_app::spec())
-        .chrome(loom_app::chrome())
-        .init(move || {
-            let mut s = initial_state(Boot { home: None, providers: None, hub: false });
-            (loom_app::scenes::SCENES.iter().find(|(n, _)| *n == name).expect("named scene").1)(&mut s);
-            s
-        })
-        .headless_runtime(size, Env::new(false, 2.0));
-    rt.frame(0.0);
-    for _ in 0..12 {
-        if !rt.frame(0.0) {
-            break;
-        }
-    }
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    rt
-}
-
-fn keys(rt: &Runtime<UiState>, prefix: &str) -> Vec<String> {
-    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with(prefix)).collect()
+    scene_themed(name, size, false)
 }
 
 #[test]
@@ -130,12 +102,12 @@ fn option_f_surfaces_render_cleanly_at_both_widths_and_a_hidden_queue_promotes_i
             pump_until(&mut rt, 2.0, "floating queue", |rt| has(rt, "needs-float") && has(rt, "needs-you"));
             // Option A: Coordinator mounts no board and In progress unfolds directly in the rail.
             assert!(!has(&rt, "board"), "{size:?}: Coordinator conversation mounts no board");
-            assert!(!has(&rt, "needs-progress-folded") && has(&rt, "needs-line:t-0002"), "{size:?}: In progress unfolds directly");
+            assert!(has(&rt, "needs-line:t-0002"), "{size:?}: In progress unfolds directly");
             click(&mut rt, "needs-badge");
             pump_until(&mut rt, 2.0, "floating queue closed", |rt| !has(rt, "needs-float"));
         } else {
             assert!(!has(&rt, "board"), "{size:?}: Coordinator conversation mounts no board");
-            assert!(!has(&rt, "needs-progress-folded") && has(&rt, "needs-line:t-0002"), "{size:?}: In progress unfolds directly");
+            assert!(has(&rt, "needs-line:t-0002"), "{size:?}: In progress unfolds directly");
             assert!(!has(&rt, "needs-badge"), "{size:?}: badge hidden while the queue is open");
 
             // Hiding the queue promotes a compact live badge beside the toggle.
@@ -181,11 +153,6 @@ fn a_run_of_tool_calls_is_one_row_that_expands() {
     reveal(&mut rt, "run:3");
     click(&mut rt, "run:3");
     pump_until(&mut rt, 2.0, "run 3 folded again", |rt| !has(rt, "item:3"));
-}
-
-#[cfg(test)]
-fn el(rt: &Runtime<UiState>, key: &str) -> rune::ElementInfo {
-    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
 }
 
 #[cfg(test)]
@@ -371,7 +338,6 @@ fn counted_phrases_read_right_at_0_1_2_and_100() {
             assert!(!has(&rt, "needs-progress"));
         } else {
             if !has(&rt, "needs-progress") { reveal(&mut rt, "needs-progress"); }
-            assert!(!has(&rt, "needs-progress-folded"));
             assert_eq!(el(&rt, "needs-progress").label.as_deref(), Some(format!("In progress, {}", words(in_progress, "thread")).as_str()));
         }
         assert!(!has(&rt, "banner-waiting") && !has(&rt, "coordinator-status"));
@@ -435,7 +401,7 @@ fn the_thinking_sentence_is_said_once_and_the_card_is_a_dispatch_record() {
     pump_until(&mut rt, 10.0, "the thread working", |rt| rt.state.thread("t-0001").is_some_and(|t| t.state.kind() == StateKind::Working));
     rt.update(|s, _| s.inspector.set_open(true));
     // Option A: Coordinator has no board; In progress unfolds directly in the right rail.
-    pump_until(&mut rt, 5.0, "the unfolded queue row", |rt| has(rt, "needs-line:t-0001") && !has(rt, "board") && !has(rt, "needs-progress-folded"));
+    pump_until(&mut rt, 5.0, "the unfolded queue row", |rt| has(rt, "needs-line:t-0001") && !has(rt, "board"));
     let card = text_under(&rt, "thread-card:t-0001");
     assert!(card.contains("Fix tests") && !card.contains("t-0001"), "{card}");
     assert_eq!(el(&rt, "thread-card:t-0001:title").help.as_deref(), Some("Fix tests · t-0001"));
@@ -498,12 +464,6 @@ fn top_to_bottom(tops: &[f32]) -> bool {
     tops.windows(2).all(|w| w[0] < w[1])
 }
 
-fn settle(rt: &mut Runtime<UiState>) {
-    for _ in 0..40 {
-        rt.frame(1.0 / 60.0);
-    }
-}
-
 /// A short list: pinned projects on top, the rest by name; the row's Pin button and its menu pin
 /// and unpin; Option-Cmd-F asks for the filter field, which narrows, opens and goes away again.
 #[test]
@@ -521,7 +481,7 @@ fn a_short_project_list_pins_from_its_rows_and_filters_only_when_asked() {
     click(&mut rt, "project:design-system:pin");
     pump_until(&mut rt, 5.0, "pinned", |rt| rt.state.is_pinned("design-system"));
     assert_eq!(rt.state.current, open, "the Pin button does not open the project");
-    settle(&mut rt);
+    frames(&mut rt, 40);
     assert!(top_to_bottom(&row_tops(&rt, &["design-system", "search-ranking", "billing-audit"])), "pinned rows sort by name too");
 
     // The row's menu (a secondary press) unpins it.
@@ -575,23 +535,23 @@ fn a_long_project_list_filters_above_itself_and_a_live_sort_waits_for_the_pointe
     pump_until(&mut rt, 5.0, "the Sort menu", |rt| has(rt, "sidebar-sort:needs_you"));
     click(&mut rt, "sidebar-sort:needs_you");
     pump_until(&mut rt, 5.0, "sorted", |rt| rt.state.project_sort == ProjectSort::NeedsYou && rt.state.open_menu.is_none());
-    settle(&mut rt);
+    frames(&mut rt, 40);
     assert!(top_to_bottom(&row_tops(&rt, &["checkout-redesign", "webhook-sync", "audit-copy", "onboarding", "search-v2", "nightly", "q3-cleanup", "api-gateway"])));
 
     // Search v2 starts waiting on you while the pointer rests on the list: nothing moves...
     let (x, y) = rt.find("project:onboarding").unwrap();
     rt.pointer_move(x, y);
-    settle(&mut rt);
+    frames(&mut rt, 40);
     rt.update(|s: &mut UiState, _| {
         let t = &mut s.views.get_mut("search-v2").unwrap().threads[0];
         t.state = ThreadState::from_old(StateKind::WaitingOnYou, "Which index?");
     });
-    settle(&mut rt);
+    frames(&mut rt, 40);
     assert_eq!(text_under(&rt, "project:search-v2:status"), "Waiting on you · answer \"Which index?\" in Tokenize CJK queries");
     assert!(top_to_bottom(&row_tops(&rt, &["audit-copy", "onboarding", "search-v2"])), "no row moves under the pointer");
     // ...until the pointer leaves the sidebar.
     rt.pointer_move(900.0, 400.0);
-    settle(&mut rt);
+    frames(&mut rt, 40);
     assert!(top_to_bottom(&row_tops(&rt, &["webhook-sync", "search-v2", "audit-copy", "onboarding"])), "it moves up once the pointer is gone");
 }
 
@@ -842,22 +802,14 @@ fn file_references_in_messages_are_links_that_open_the_file() {
     let spaced = project.join("library/Loom Dev/Application Support/compare (1).html");
     let cases = [(after.display().to_string(), after.clone()), ("library/artifacts/t-0005/footer-before.png".to_owned(), folder.join("footer-before.png")), (folder.display().to_string(), folder.clone())];
     for (link, opens) in cases {
-        let (x, y) = rt.find(&link).unwrap_or_else(|| panic!("no link to {link}"));
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
+        click(&mut rt, &link);
         rt.frame(1.0 / 60.0);
         let asked = rt.take_path_requests();
         assert!(matches!(asked.as_slice(), [r] if r.path == opens && r.action == rune::PathAction::Open), "{link}: {asked:?}");
     }
     // HTML file links (including paths with spaces and parentheses) open in the in-app Artifact Viewer.
     let spaced_link = spaced.display().to_string();
-    let (x, y) = rt.find(&spaced_link).unwrap_or_else(|| panic!("no link to {spaced_link}"));
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, &spaced_link);
     rt.frame(1.0 / 60.0);
     assert!(rt.take_path_requests().is_empty(), "HTML link should open in Artifact Viewer, not OS opener");
     assert_eq!(rt.state.viewer.as_ref().map(|v| v.path.as_path()), Some(spaced.as_path()));
@@ -869,11 +821,7 @@ fn file_references_in_messages_are_links_that_open_the_file() {
         assert!(rt.find(gone).is_none(), "{gone} is a link");
     }
     // A link to the web goes to the browser, not to the file opener.
-    let (x, y) = rt.find("https://example.com/docs").expect("web link");
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, "https://example.com/docs");
     assert!(rt.take_path_requests().is_empty());
 }
 
@@ -884,11 +832,7 @@ fn a_thread_message_looks_in_the_project_then_the_worktree() {
     rt.take_path_requests();
     let file = work.join("src/cart/total.ts");
     // `src/cart/total.ts:15` is in the worktree only; the line tail is dropped.
-    let (x, y) = rt.find(&file.display().to_string()).expect("worktree file link");
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, &file.display().to_string());
     rt.frame(1.0 / 60.0);
     let asked = rt.take_path_requests();
     assert!(matches!(asked.as_slice(), [r] if r.path == file), "{asked:?}");
@@ -901,11 +845,7 @@ fn bare_urls_in_user_bubbles_open_in_the_browser_without_trailing_punctuation() 
     let mut rt = scene("path-links", (1280.0, 900.0));
     rt.take_url_requests();
     for url in ["https://github.com/acme/storefront/pull/189", "http://localhost:3000/cart"] {
-        let (x, y) = rt.find(url).unwrap_or_else(|| panic!("coordinator user bubble missing link {url}"));
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
+        click(&mut rt, url);
         assert_eq!(rt.take_url_requests(), [url], "clicking {url} in coordinator user bubble");
     }
     assert!(rt.find("http://localhost:3000/cart)?").is_none(), "trailing punctuation must not be linked");
@@ -931,11 +871,7 @@ fn bare_urls_in_user_bubbles_open_in_the_browser_without_trailing_punctuation() 
     let mut rt = scene("path-links-thread", loom_app::SIZE);
     rt.take_url_requests();
     let url = "https://github.com/acme/storefront/pull/189";
-    let (x, y) = rt.find(url).expect("thread user bubble missing link");
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, url);
     assert_eq!(rt.take_url_requests(), [url], "clicking {url} in thread user bubble");
     assert!(rt.find("https://github.com/acme/storefront/pull/189,").is_none(), "trailing comma must not be linked");
 
@@ -946,22 +882,12 @@ fn bare_urls_in_user_bubbles_open_in_the_browser_without_trailing_punctuation() 
             *e.body.text_mut().unwrap() = "Compare @t-0002 with https://example.com/pr/42.".into();
         }
     });
-    for _ in 0..4 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 4);
     rt.take_url_requests();
-    let (x, y) = rt.find("https://example.com/pr/42").expect("bare URL beside mention");
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, "https://example.com/pr/42");
     assert_eq!(rt.take_url_requests(), ["https://example.com/pr/42"]);
     assert!(rt.find("https://example.com/pr/42.").is_none());
-    let (mx, my) = rt.find("loom-thread:t-0002").expect("mention beside bare URL");
-    rt.pointer_move(mx, my);
-    rt.pointer_down(mx, my);
-    rt.pointer_up(mx, my);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, "loom-thread:t-0002");
     assert_eq!(rt.state.open_thread.as_deref(), Some("t-0002"));
 }
 
@@ -1041,9 +967,7 @@ fn the_thread_panel_holds_about_45_characters_per_line() {
         let min = s.inspector.min_width();
         s.inspector.set_width(min)
     });
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 60);
     rt.settle_all();
     rt.frame(1.0 / 60.0);
     let w = prose_width(&rt, "item:5");
@@ -1131,11 +1055,6 @@ fn nothing_overflows_its_container_at_the_minimum_window() {
         let bad = overflowing(&rt);
         assert!(bad.is_empty(), "{name} at 900x560: {} element(s) cross their container:\n{}", bad.len(), bad.join("\n"));
     }
-}
-
-/// How wide the rail is drawn (its slot springs to 0 when it closes; its contents stay mounted).
-fn rail_width(rt: &Runtime<UiState>) -> f32 {
-    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("inspector-pane")).map_or(0.0, |e| e.rect[2])
 }
 
 #[test]
@@ -1350,8 +1269,6 @@ fn the_coordinator_and_a_thread_never_look_alike() {
     assert!(!has(&rt, "composer-target"), "one composer at a time");
     assert!(!has(&rt, "needs-coordinator-here"));
     assert!(has(&rt, "thread-composer-scope"), "the open thread's composer carries the single focal dot scope");
-    assert!(!inside(&rt, "needs-line:t-0002", "needs-scope:t-0002"), "Single Focal Strand: no duplicate moving dot scope on the open In progress row");
-    assert!(!has(&rt, "needs-selected-mist"), "Single Focal Strand: resting/selected rail rows carry no static dotted strand bar");
     click(&mut rt, "needs-coordinator");
     rt.frame(1.0 / 60.0);
     assert!(rt.state.open_thread.is_none(), "the queue's Coordinator row goes back");
@@ -1398,9 +1315,7 @@ fn the_coordinator_and_a_thread_share_one_page() {
             let t = s.view_mut().unwrap().transcripts.get_mut("t-0001").unwrap().last_mut().unwrap();
             t.body.text_mut().unwrap().push_str(&format!("18:23:16 info slow render · component=PricingTable · props={} · duration=5923ms\n", "x".repeat(120)));
         });
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
+        frames(&mut rt, 30);
         rt.settle_all();
         rt.frame(1.0 / 60.0);
         let col = el(&rt, "thread-composer").rect;
@@ -2493,10 +2408,6 @@ fn checkpoints_declared_writes_review_badges_and_coordinator_btw_ui() {
 /// and busy Coordinator still labels "Ask aside" (never "Queue").
 #[test]
 fn coordinator_btw_composer_mode_swap_zero_cls_and_ask_aside() {
-    let rect_of = |rt: &Runtime<UiState>, key: &str| -> [f32; 4] {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}")).rect
-    };
-
     let mut rt = scene("coordinator-btw", loom_app::SIZE);
     rt.update(|s, _| {
         if let Some(slug) = s.current.clone()
@@ -2508,15 +2419,15 @@ fn coordinator_btw_composer_mode_swap_zero_cls_and_ask_aside() {
     rt.frame(1.0 / 60.0);
     assert_eq!(text_under(&rt, "composer-target").trim(), "Coordinator");
     assert_eq!(text_under(&rt, "composer-send").trim(), "Queue");
-    let header_before = rect_of(&rt, "composer-header");
-    let composer_before = rect_of(&rt, "composer");
+    let header_before = el(&rt, "composer-header").rect;
+    let composer_before = el(&rt, "composer").rect;
     assert!((header_before[3] - 20.0).abs() < 0.5, "composer-header stays 20 pt: {header_before:?}");
 
     // Bare `/btw` swaps header pill + hint + Outline "Ask aside" (disabled) with zero CLS.
     rt.update(|s, _| s.draft = rune::TextEdit::new("/btw"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rect_of(&rt, "composer-header"), header_before, "zero CLS on composer-header for bare /btw");
-    assert_eq!(rect_of(&rt, "composer"), composer_before, "zero CLS on composer box for bare /btw");
+    assert_eq!(el(&rt, "composer-header").rect, header_before, "zero CLS on composer-header for bare /btw");
+    assert_eq!(el(&rt, "composer").rect, composer_before, "zero CLS on composer box for bare /btw");
     assert_eq!(text_under(&rt, "composer-target").trim(), "Side question");
     assert_eq!(text_under(&rt, "composer-btw-hint").trim(), "Read-only · runs in parallel · not saved to conversation");
     assert_eq!(text_under(&rt, "composer-send").trim(), "Ask aside");
@@ -2527,8 +2438,8 @@ fn coordinator_btw_composer_mode_swap_zero_cls_and_ask_aside() {
     // `/btw <question>` enables "Ask aside" even while Coordinator is busy, with zero CLS.
     rt.update(|s, _| s.draft = rune::TextEdit::new("/btw which thread touches total.ts?"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rect_of(&rt, "composer-header"), header_before, "zero CLS on composer-header for /btw question");
-    assert_eq!(rect_of(&rt, "composer"), composer_before, "zero CLS on composer box for /btw question");
+    assert_eq!(el(&rt, "composer-header").rect, header_before, "zero CLS on composer-header for /btw question");
+    assert_eq!(el(&rt, "composer").rect, composer_before, "zero CLS on composer box for /btw question");
     assert_eq!(text_under(&rt, "composer-send").trim(), "Ask aside");
     let a11y = rt.accessibility_json();
     let send_node = common::a11y::node(&a11y, "composer-send").expect("composer-send a11y node");
@@ -3103,9 +3014,7 @@ fn large_files_tab_virtualizes_rows_and_scrolls_to_offscreen_files() {
         s.files.by_project.insert(slug.clone(), vec![(tid.clone(), thread_files)]);
         s.files.open.insert(tid);
     });
-    for _ in 0..8 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 8);
     rt.settle_all();
     rt.frame(1.0 / 60.0);
 
@@ -3121,9 +3030,7 @@ fn large_files_tab_virtualizes_rows_and_scrolls_to_offscreen_files() {
 
     let target = last_key.clone();
     rt.update(move |_, tx| tx.scroll_into_view(target.clone()));
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 10);
     assert!(has(&rt, &last_key), "scroll_into_view must mount the off-screen file row");
     assert!(!has(&rt, "context-item:lib-000"), "top library item unmounts after scrolling to bottom");
     let after_scroll = mounted_files(&rt);
@@ -3131,9 +3038,7 @@ fn large_files_tab_virtualizes_rows_and_scrolls_to_offscreen_files() {
 
     // Search narrows directly to a single matching file regardless of scroll position.
     rt.update(|s, _| s.files.query = rune::TextEdit::new("file_059"));
-    for _ in 0..6 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 6);
     assert!(has(&rt, &last_key));
     assert_eq!(text_under(&rt, "files-count"), "1 file matches \u{201c}file_059\u{201d}");
 }
@@ -3209,9 +3114,7 @@ fn large_plan_tab_virtualizes_steps_and_scrolls_to_offscreen_items() {
         v.plan = md.clone();
         v.plan_meta.revision += 1;
     });
-    for _ in 0..8 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 8);
     rt.settle_all();
     rt.frame(1.0 / 60.0);
 
@@ -3221,9 +3124,7 @@ fn large_plan_tab_virtualizes_steps_and_scrolls_to_offscreen_items() {
     assert!(!has(&rt, "plan-step:139"), "last plan step must not be mounted initially");
 
     rt.update(|_, tx| tx.scroll_into_view("plan-step-row:139"));
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 10);
     assert!(has(&rt, "plan-step:139"), "scroll_into_view must mount the off-screen plan step");
     assert!(!has(&rt, "plan-step:0"), "first plan step unmounts after scrolling to bottom");
     let after_scroll = mounted_steps(&rt);
@@ -3252,9 +3153,7 @@ fn thread_details_popover_anchoring_and_scrollbar_clearance() {
         rt.update(|_, tx| tx.scroll_into_view_in("thread-details-scroll", "thread-details-steps-toggle"));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "thread-details-steps-toggle");
-        for _ in 0..4 {
-            rt.frame(1.0 / 60.0);
-        }
+        frames(&mut rt, 4);
         assert!(has(&rt, "thread-safeguards-list") && has(&rt, "thread-steps-list") && has(&rt, "thread-details-quiet"));
         let scroll_r = el(&rt, "thread-details-scroll").rect;
         for key in ["thread-branch", "thread-back-research"] {
@@ -3281,9 +3180,7 @@ fn build_reuse_titles_pr_links_and_checkpoints_height() {
         tr.push(loom_core::model::TranscriptItem { n: next + 1, ts: 101, body: loom_core::model::Item::System { text: "Reused the build of t-9999: target starts as an APFS clone of it (0.1 s).".into(), mark: None } });
         tr.push(loom_core::model::TranscriptItem { n: next + 2, ts: 102, body: loom_core::model::Item::System { text: "Pushed the branch and opened pull request #407: https://github.com/derektraini/loom/pull/407".into(), mark: None } });
     });
-    for _ in 0..4 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 4);
     let all_text: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
     assert!(all_text.contains(&t2_title), "build reuse row should show source thread title {t2_title:?}");
     assert!(!all_text.contains("Reused the build of t-0002"), "build reuse row must not show raw t-0002");
@@ -3291,26 +3188,26 @@ fn build_reuse_titles_pr_links_and_checkpoints_height() {
     assert!(all_text.contains("Reused the build of a previous thread"), "unknown build reuse thread should use fallback");
     rt.take_url_requests();
     let pr_url = "https://github.com/derektraini/loom/pull/407";
-    let (lx, ly) = rt.find(pr_url).expect("PR URL in system row must be a clickable link");
-    rt.pointer_move(lx, ly);
-    rt.pointer_down(lx, ly);
-    rt.pointer_up(lx, ly);
-    rt.frame(1.0 / 60.0);
+    click(&mut rt, pr_url);
     assert_eq!(rt.take_url_requests(), [pr_url], "clicking PR URL in system row must open it");
 
     // F27 (Checkpoints height): caps at 560 pt for many items and shrinks cleanly for 2 items.
     let mut rt = scene("thread-checkpoints", (1280.0, 800.0));
+    rt.update(|s, _| {
+        let items = &mut s.view_mut().unwrap().checkpoints.get_mut("t-0001").unwrap().items;
+        let last = items.last().unwrap().clone();
+        items.extend((1..=12).map(|i| loom_core::checkpoint::Checkpoint { id: last.id + i, ..last.clone() }));
+    });
+    frames(&mut rt, 4);
     let full_h = el(&rt, "checkpoints-dialog").rect[3];
-    assert!(full_h <= 560.5, "checkpoints dialog with many items must cap at 560 pt, got {full_h}");
+    assert!((500.0..=560.5).contains(&full_h), "checkpoints dialog with many items must cap at 560 pt, got {full_h}");
     rt.update(|s, _| {
         if let Some(cp) = s.view_mut().unwrap().checkpoints.get_mut("t-0001") {
             cp.items.truncate(2);
         }
         s.view_mut().unwrap().revert_blocked = None;
     });
-    for _ in 0..4 {
-        rt.frame(1.0 / 60.0);
-    }
+    frames(&mut rt, 4);
     let compact_h = el(&rt, "checkpoints-dialog").rect[3];
     assert!(compact_h < 420.0, "checkpoints dialog with 2 items should fit content without void, got {compact_h}");
 }

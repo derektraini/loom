@@ -91,6 +91,11 @@ fn receipt_meta(rec: &AdvisorRecord) -> String {
     parts.join(" · ")
 }
 
+/// One ghost button of the walkthrough, off when there is only one finding to step through.
+pub(super) fn walk_button(k: &Kit, word: &str, total: usize, help: &str, key: &str, label: &str, press: fn(&mut UiState, &mut Tx)) -> El {
+    Button::new(word).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).disabled(total <= 1).help(help).on_press(press).build(k).label(label.to_owned()).press_scale(theme::motion::PRESS_SCALE).key(key.to_owned())
+}
+
 fn review_walk_controls(k: &Kit, total: usize, active_step: Option<usize>) -> El {
     if let Some(idx) = active_step {
         row()
@@ -104,20 +109,9 @@ fn review_walk_controls(k: &Kit, total: usize, active_step: Option<usize>) -> El
                     .nowrap()
                     .key("review-advisor-progress"),
             )
-            .child(
-                Button::new("Prev")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .disabled(total <= 1)
-                    .help("Previous Advisor finding")
-                    .on_press(|s: &mut UiState, tx: &mut Tx| s.step_advisor_delta(-1, tx))
-                    .build(k)
-                    .label("Previous advisor finding")
-                    .press_scale(theme::motion::PRESS_SCALE)
-                    .key("review-advisor-prev"),
-            )
-            .child(Button::new("Next").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).disabled(total <= 1).help("Next Advisor finding").on_press(|s: &mut UiState, tx: &mut Tx| s.step_advisor_delta(1, tx)).build(k).label("Next advisor finding").press_scale(theme::motion::PRESS_SCALE).key("review-advisor-next"))
-            .child(Button::new("Exit").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).help("Exit Advisor walkthrough").on_press(|s: &mut UiState| s.close_advisor_walkthrough()).build(k).label("Exit advisor walkthrough").press_scale(theme::motion::PRESS_SCALE).key("review-advisor-exit"))
+            .child(walk_button(k, "Prev", total, "Previous Advisor finding", "review-advisor-prev", "Previous advisor finding", |s, tx| s.step_advisor_delta(-1, tx)))
+            .child(walk_button(k, "Next", total, "Next Advisor finding", "review-advisor-next", "Next advisor finding", |s, tx| s.step_advisor_delta(1, tx)))
+            .child(walk_button(k, "Exit", 2, "Exit Advisor walkthrough", "review-advisor-exit", "Exit advisor walkthrough", |s, _| s.close_advisor_walkthrough()))
     } else {
         row().pr(theme::CARD_PAD).center_y().child(
             Button::new("Walk through")

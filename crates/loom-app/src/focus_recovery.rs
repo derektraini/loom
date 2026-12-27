@@ -43,22 +43,14 @@ impl RecoveryItem {
         match self {
             RecoveryItem::Exact(k) => k == key,
             RecoveryItem::QueueCard { tid, perm_req, .. } => {
-                key.strip_prefix("needs-open:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-resume:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-continue:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-review:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-land:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-open-pr:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-sign-push-pr:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-review-options:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-ready-toggle:") == Some(tid.as_str())
-                    || key.strip_prefix("needs-safeguard:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || key.strip_prefix("board-ready:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || key.strip_prefix("board-check:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || key.strip_prefix("needs-answer:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || key.strip_prefix("needs-stall:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || key.strip_prefix("needs-autopilot:").and_then(|r| r.strip_prefix(tid.as_str())).is_some_and(|r| r.starts_with(':'))
-                    || perm_req.as_deref().is_some_and(|req| key.strip_prefix("needs-perm:").and_then(|r| r.strip_prefix(req)).is_some_and(|r| r.starts_with(':')))
+                let Some((kind, rest)) = key.split_once(':') else { return false };
+                let part_of = |id: &str| rest.strip_prefix(id).is_some_and(|r| r.starts_with(':'));
+                match kind {
+                    "needs-open" | "needs-resume" | "needs-continue" | "needs-review" | "needs-land" | "needs-open-pr" | "needs-sign-push-pr" | "needs-review-options" | "needs-ready-toggle" => rest == tid,
+                    "needs-safeguard" | "board-ready" | "board-check" | "needs-answer" | "needs-stall" | "needs-autopilot" => part_of(tid),
+                    "needs-perm" => perm_req.as_deref().is_some_and(part_of),
+                    _ => false,
+                }
             }
             RecoveryItem::QueueLine(tid) => {
                 key.strip_prefix("needs-line:") == Some(tid.as_str())
