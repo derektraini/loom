@@ -452,8 +452,8 @@ fn coord_pending_switch(p: &Project, coord: &AgentChoice, coord_running: Option<
     let (sl_c, ch_c) = (p.slug.clone(), running.clone());
     let (sl_f, ch_f) = (p.slug.clone(), coord.clone());
     Some(PendingSwitchSpec {
-        next_summary: format!("{} · {}", loom_engine::model_display(&coord.provider, &coord.model), effort_short(&coord.effort)),
-        running_summary: format!("{} · {}", loom_engine::model_display(&running.provider, &running.model), effort_short(&running.effort)),
+        next_summary: format!("{} · {}", loom_engine::model_display(&coord.model), effort_short(&coord.effort)),
+        running_summary: format!("{} · {}", loom_engine::model_display(&running.model), effort_short(&running.effort)),
         force_label: "Force stop & re-run",
         force_help: "Cancel the current Coordinator turn and re-run it immediately on the new setting".to_owned(),
         on_cancel: Rc::new(move |s: &mut UiState| {
@@ -550,7 +550,7 @@ fn push_coord_popovers(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project, coor
 }
 
 fn coord_model_and_effort_btns(s: &UiState, k: &Kit, coord: &AgentChoice, paused: bool) -> (El, El, f32, f32) {
-    let model_name = loom_engine::model_display(&coord.provider, &coord.model);
+    let model_name = loom_engine::model_display(&coord.model);
     let effort_lbl = effort_short(&coord.effort);
     let effort_full = effort_spoken(&coord.effort);
     let model_open = s.open_menu.as_deref() == Some(COORD_MODEL_MENU);
@@ -576,7 +576,7 @@ pub fn coordinator_controls(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project,
     let coord_running = s.view().filter(|v| v.busy).and_then(|v| v.coord_running.clone());
     let running_count = s.view().map_or(0, |v| v.advisors.values().filter(|a| a.status == ReviewStatus::Running).count());
     let chip_state = advisor_chip_state(eff.advisor_review, &eff.advisor.model, None, running_count > 0);
-    let advisor_name = loom_engine::model_display(&eff.advisor.provider, &eff.advisor.model);
+    let advisor_name = loom_engine::model_display(&eff.advisor.model);
     let advisor_help = if paused { "Pre-land Advisor · Paused: resume the project to configure".to_owned() } else if running_count > 0 { format!("Pre-land Advisor is reviewing {} · {advisor_name}", loom_core::words::plural(running_count, "thread")) } else { format!("Pre-land Advisor: {} ({advisor_name}) · Project-wide", eff.advisor_review.label()) };
     let advisor_est_w = rune::text::measure(chip_state.chip_label(), &[], k.ty.text_xsmall_medium, None).0 + 28.0;
     let threads = s.view().map_or(&[][..], |v| v.threads.as_slice());
@@ -609,8 +609,8 @@ fn thread_pending_switch(p: &Project, t: &ThreadMeta) -> Option<PendingSwitchSpe
     let (sl_c, th_c, m_c, e_c) = (p.slug.clone(), t.id.clone(), t.model.clone(), t.effort.clone());
     let (sl_f, th_f, m_f, e_f) = (p.slug.clone(), t.id.clone(), pm.model.clone(), pm.effort.clone());
     Some(PendingSwitchSpec {
-        next_summary: format!("{} · {}", loom_engine::model_display(&t.provider, &pm.model), effort_short(&pm.effort)),
-        running_summary: format!("{} · {}", loom_engine::model_display(&t.provider, &t.model), effort_short(&t.effort)),
+        next_summary: format!("{} · {}", loom_engine::model_display(&pm.model), effort_short(&pm.effort)),
+        running_summary: format!("{} · {}", loom_engine::model_display(&t.model), effort_short(&t.effort)),
         force_label: "Force stop & resume",
         force_help: "Stop the running turn immediately and resume on the new model and effort. Keeps history and worktree.".to_owned(),
         on_cancel: Rc::new(move |s: &mut UiState| {
@@ -626,12 +626,12 @@ fn thread_model_and_effort_btns(s: &UiState, k: &Kit, t: &ThreadMeta, paused: bo
     let working = t.state == ThreadState::Working;
     let runnable = loom_engine::PROVIDERS.contains(&t.provider.as_str());
     let disabled_model = paused || !runnable;
-    let model_name = loom_engine::model_display(&t.provider, &t.model);
+    let model_name = loom_engine::model_display(&t.model);
     let effort_lbl = effort_short(&t.effort);
     let effort_full = effort_spoken(&t.effort);
     let model_open = s.open_menu.as_deref() == Some(THREAD_MODEL_MENU);
     let effort_open = s.open_menu.as_deref() == Some(THREAD_EFFORT_MENU);
-    let trail: Vec<String> = t.model_trail().iter().map(|m| loom_engine::model_display(&t.provider, m)).collect();
+    let trail: Vec<String> = t.model_trail().iter().map(|m| loom_engine::model_display(m)).collect();
     let model_help = if paused {
         format!("{model_name} · Paused: resume the project to change model")
     } else if runnable && trail.len() > 1 {
@@ -738,7 +738,7 @@ fn push_thread_popovers(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project, t: 
 pub fn thread_controls(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project, t: &ThreadMeta, avail_w: f32, layer: &mut Vec<El>) -> Vec<El> {
     let paused = p.status != ProjectStatus::Active;
     let disabled_model = paused || !loom_engine::PROVIDERS.contains(&t.provider.as_str());
-    let model_name = loom_engine::model_display(&t.provider, &t.model);
+    let model_name = loom_engine::model_display(&t.model);
     let advisor_open = s.open_menu.as_deref() == Some(THREAD_ADVISOR_MENU);
     let context_open = s.open_menu.as_deref() == Some(THREAD_CONTEXT_MENU);
     let ctx_summary = s.view().and_then(|v| loom_core::usage::thread_context_summary(&v.usage, &t.id));
@@ -746,7 +746,7 @@ pub fn thread_controls(s: &UiState, cx: &Cx<UiState>, k: &Kit, p: &Project, t: &
     let eff = s.effective(p);
     let advisor_running = s.advisor(&t.id).is_some_and(|a| a.status == ReviewStatus::Running);
     let chip_state = advisor_chip_state(eff.advisor_review, &eff.advisor.model, t.repo().is_some().then_some(t.model.as_str()), advisor_running);
-    let advisor_name = loom_engine::model_display(&eff.advisor.provider, &eff.advisor.model);
+    let advisor_name = loom_engine::model_display(&eff.advisor.model);
     let advisor_help = match chip_state {
         _ if paused => "Pre-land Advisor · Paused: resume the project to configure".to_owned(),
         AdvisorChipState::Running => format!("Pre-land Advisor is reviewing this diff with {advisor_name}"),
@@ -958,7 +958,7 @@ fn model_options(s: &UiState, provider: &str, current: &str, keep: &[&str], help
     if !current.is_empty() && !models.iter().any(|m| m == current) {
         models.insert(0, current.to_owned());
     }
-    let labels = loom_engine::model_labels(provider, &models);
+    let labels = loom_engine::model_labels(&models);
     models.into_iter().zip(labels).map(|(id, label)| ModelOption { help: help(&label), id, label }).collect()
 }
 
@@ -1480,7 +1480,7 @@ fn advisor_popover(s: &UiState, k: &Kit, p: &Project, thread: Option<&ThreadMeta
     let eff = s.effective(p);
     let policy = eff.advisor_review;
     let adv = &eff.advisor;
-    let adv_name = loom_engine::model_display(&adv.provider, &adv.model);
+    let adv_name = loom_engine::model_display(&adv.model);
     let adv_effort_spoken = effort_spoken(&adv.effort);
     let rec = thread.and_then(|t| s.advisor(&t.id));
     let running = match thread {
@@ -1540,7 +1540,7 @@ fn advisor_explanation(
         ),
         AdvisorChipState::SameModel => {
             let tm = thread
-                .map(|t| loom_engine::model_display(&t.provider, &t.model))
+                .map(|t| loom_engine::model_display(&t.model))
                 .unwrap_or_else(|| adv_name.to_owned());
             (
                 format!("Skipped on this thread: both this thread and Advisor use {tm}. Switch policy to Always or pick another Advisor model."),
@@ -1557,7 +1557,7 @@ fn advisor_explanation(
                 false,
             ),
             Some(t) => {
-                let tm = loom_engine::model_display(&t.provider, &t.model);
+                let tm = loom_engine::model_display(&t.model);
                 (format!("Will auto-review when this thread finishes: worker uses {tm} and Advisor uses {adv_name}."), false)
             }
             None => ("Runs automatically after finished code threads whenever the Advisor uses a different model than the worker.".to_owned(), false),
@@ -1873,21 +1873,21 @@ fn thread_context_actions(s: &UiState, k: &Kit, p: &Project, t: &ThreadMeta, hig
 
 /// Friendly display name for a usage-ledger model id, turning bare slugs like `"gemini-4-argon"`
 /// into `"Gemini 4 Argon"` even when the usage row omits the provider prefix (F26).
-fn friendly_model_name(provider: &str, raw: &str, thread: &ThreadMeta) -> String {
+fn friendly_model_name(raw: &str, thread: &ThreadMeta) -> String {
     let raw = raw.trim();
-    if raw.is_empty() { return loom_engine::model_display(&thread.provider, &thread.model); }
-    if raw.contains('/') { return loom_engine::model_display(provider, raw); }
+    if raw.is_empty() { return loom_engine::model_display(&thread.model); }
+    if raw.contains('/') { return loom_engine::model_display(raw); }
     if let Some(full) = thread.model_trail().iter().find(|m| m.rsplit_once('/').is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(raw))) {
-        return loom_engine::model_display(&thread.provider, full);
+        return loom_engine::model_display(full);
     }
-    if raw.contains('-') { return loom_engine::model_display(provider, &format!("_/{raw}")); }
-    loom_engine::model_display(provider, raw)
+    if raw.contains('-') { return loom_engine::model_display(&format!("_/{raw}")); }
+    loom_engine::model_display(raw)
 }
 
 #[expect(clippy::too_many_arguments, reason = "context popover needs state, kit, project, thread, summary, anchor, gap, and sibling triggers")]
 fn thread_context_popover(s: &UiState, k: &Kit, p: &Project, t: &ThreadMeta, summary: &loom_core::usage::ThreadContextSummary, anchor: &'static str, clear_gap: f32, triggers: &'static [&'static str]) -> El {
     let (_, fill_ink) = context_fill_tone(summary.latest_fill_pct, k);
-    let model_name = friendly_model_name(&summary.latest_row.provider, &summary.latest_row.model, t);
+    let model_name = friendly_model_name(&summary.latest_row.model, t);
     let head = row()
         .w_full()
         .gap(6.0)

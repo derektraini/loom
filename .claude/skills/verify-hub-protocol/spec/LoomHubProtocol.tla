@@ -4,7 +4,7 @@
  * worktree preparation, guarded merge, and crash recovery.
  *
  * Sync commit: 8f756e51
- * Sync digest: ef4aded555c8e0a616c82e4e72f4583271c3f40760677b36fbf2d80bc5ed5e98
+ * Sync digest: 1f3708742799d5bd661c020edd5e37e7e2adafc6db19a614d48379188f856af7
  *
  * Covered source files (crates/loom-core/src/):
  *   - hub/threads.rs: has_slot_for, may_start, set_state, create_thread, start_queued,
@@ -62,14 +62,14 @@ HoldsLiveSlot(t) == inTurn[t] \/ preparing[t] \/ pendingTurns[t] > 0
 (* Hub::is_landing (hub/maint.rs): Landing state or a background merge job in flight *)
 IsLanding(t) == state[t] = "Landing" \/ mergeInFlight[t] > 0
 
-(* holds_answer_slot (hub/threads.rs:2686-2692) *)
+(* holds_answer_slot (hub/threads.rs) *)
 HoldsAnswerSlot(t) ==
     /\ projectStatus = "Active"
     /\ awaitingAnswer[t]
     /\ state[t] = "WaitingOnYou"
     /\ ~HoldsLiveSlot(t)
 
-(* slots_taken (hub/threads.rs:2677-2681): except excludes only holds_answer_slot *)
+(* slots_taken (hub/threads.rs): except excludes only holds_answer_slot *)
 SlotsTakenExcept(except) ==
     Cardinality({u \in Threads : HoldsLiveSlot(u)})
     + Cardinality({u \in Threads : u /= except /\ HoldsAnswerSlot(u)})
@@ -101,7 +101,7 @@ TypeOK ==
     /\ modelPaused \in [Threads -> BOOLEAN]
     /\ writingThread \in Threads \cup {"none"}
 
-(* Threads start just created by Hub::create_thread (hub/threads.rs:194-298) *)
+(* Threads start just created by Hub::create_thread (hub/threads.rs) *)
 Init ==
     /\ probesReady = FALSE
     /\ projectStatus = "Active"
@@ -121,7 +121,7 @@ Init ==
     /\ writingThread = "none"
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::on_probes_done (hub/mod.rs:1148-1180)                                 *)
+(* Hub::on_probes_done (hub/mod.rs)                                           *)
 (* -------------------------------------------------------------------------- *)
 
 ProbesDone ==
@@ -133,7 +133,7 @@ ProbesDone ==
                    hasChanges, mergeInFlight, cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::start_queued -> begin (hub/threads.rs:300-373)                        *)
+(* Hub::start_queued -> begin (hub/threads.rs)                                *)
 (* -------------------------------------------------------------------------- *)
 
 StartQueued(t) ==
@@ -162,7 +162,7 @@ StartQueued(t) ==
 
 (* -------------------------------------------------------------------------- *)
 (* Hub::send_to_thread -> dispatch_outbox -> begin/flush_outbox               *)
-(* (hub/threads.rs:440-468, 588-604, 332-373, 754-888)                        *)
+(* (hub/threads.rs)                                                           *)
 (* -------------------------------------------------------------------------- *)
 
 \* Case A: in_turn => flush_outbox immediately (mid-turn steer, durable "sending").
@@ -236,7 +236,7 @@ SendMessageQueued(t) ==
                    inTurn, pendingTurns, hasChanges, mergeInFlight, cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::flush_outbox completion (hub/threads.rs:815-880)                      *)
+(* Hub::flush_outbox completion (hub/threads.rs)                              *)
 (* -------------------------------------------------------------------------- *)
 
 CompleteSend(t) ==
@@ -258,7 +258,7 @@ CompleteSend(t) ==
                    outbox, hasChanges, mergeInFlight, cpPending, modelPaused>>
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::on_prepared (hub/threads.rs:375-434)                                  *)
+(* Hub::on_prepared (hub/threads.rs)                                          *)
 (* -------------------------------------------------------------------------- *)
 
 PreparedOk(t) ==
@@ -295,7 +295,7 @@ PreparedErr(t) ==
                    hasChanges, mergeInFlight, cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Worker agent events (hub/threads.rs:1496-2195, maint.rs:193-258)           *)
+(* Worker agent events (hub/threads.rs, maint.rs)                             *)
 (* -------------------------------------------------------------------------- *)
 
 TurnStartedOwed(t) ==
@@ -371,7 +371,7 @@ TurnEndedInterrupted(t) ==
     /\ DispatchIdleOutbox(t, TRUE, TRUE, modelPaused[t], "Stopped", FALSE)
     /\ UNCHANGED <<probesReady, projectStatus, prepared, preparing, prepInFlight, hasChanges, mergeInFlight, modelPaused>>
 
-\* Hub::force_stop (hub/threads.rs:1053-1066), from stop_thread (a second Stop or a
+\* Hub::force_stop (hub/threads.rs), from stop_thread (a second Stop or a
 \* failed interrupt write) or from tick (stop_deadline past STOP_GRACE): the
 \* worker never answered the interrupt, so its process group is killed and Live
 \* is removed. Unlike on_turn_ended, force_stop does not schedule a checkpoint,
@@ -452,7 +452,7 @@ StopWaitingThread(t) ==
                    mergeInFlight, cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::merge and Hub::on_merged (hub/maint.rs:960-1074), and the merges that *)
+(* Hub::merge and Hub::on_merged (hub/maint.rs), and the merges that          *)
 (* go through GitHub: Hub::check_and_merge / on_merge_checked and             *)
 (* Hub::merge_pr / on_pr_merged (hub/pr.rs). Each is one background job.      *)
 (* -------------------------------------------------------------------------- *)
@@ -512,7 +512,7 @@ MergeConflict(t) ==
                    inTurn, pendingTurns, outbox, msgStatus, hasChanges, cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Hub::pause / Hub::resume (hub/maint.rs:637-743)                            *)
+(* Hub::pause / Hub::resume (hub/maint.rs)                                    *)
 (* -------------------------------------------------------------------------- *)
 
 PauseProject ==
@@ -551,7 +551,7 @@ ResumeProject ==
                    cpPending, modelPaused, writingThread>>
 
 (* -------------------------------------------------------------------------- *)
-(* Crash + Hub::apply_recovery / halt_in_flight_thread (hub/maint.rs:442-553) *)
+(* Crash + Hub::apply_recovery / halt_in_flight_thread (hub/maint.rs)         *)
 (* -------------------------------------------------------------------------- *)
 
 CrashAndRecover ==

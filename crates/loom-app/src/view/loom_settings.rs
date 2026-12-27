@@ -403,7 +403,7 @@ fn models(s: &UiState, k: &Kit) -> El {
         items: Vec<(String, String)>,
     }
     let mut groups: Vec<ModelGroup> = Vec::new();
-    for (m, label) in pi_all.iter().cloned().zip(loom_engine::model_labels("pi", &pi_all)) {
+    for (m, label) in pi_all.iter().cloned().zip(loom_engine::model_labels(&pi_all)) {
         let backend = m.split_once('/').map(|(b, _)| b.to_owned()).unwrap_or_default();
         let key = backend.replace(' ', "-");
         let name = super::model_deck::model_family(&m);

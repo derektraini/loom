@@ -1604,9 +1604,9 @@ mod tests {
         }
         m.write_file("preferences.md", &big_prefs, 1).unwrap();
         m.remember_with_meta("requirements.md", "Offline Tests", "body", crate::memory::MemoryKind::Requirement, crate::memory::SectionMeta { hook: Some("tests must never hit real CLIs"), ..Default::default() }, 2).unwrap();
-        m.remember_with_meta_and_tier("decisions.md", "Core Hub Rule", "body", crate::memory::MemoryKind::Decision, crate::memory::SectionMeta { hook: Some("hub is single writer"), ..Default::default() }, Some(crate::memory::MemoryTier::Core), 3).unwrap();
-        m.remember_with_meta_and_tier("pitfalls.md", "Core Sandbox Rule", "body", crate::memory::MemoryKind::Pitfall, crate::memory::SectionMeta { hook: Some("never run git commit with global config"), ..Default::default() }, Some(crate::memory::MemoryTier::Core), 5).unwrap();
-        m.remember_with_meta_and_tier("reference.md", "Core Repo URL", "body", crate::memory::MemoryKind::Reference, crate::memory::SectionMeta { hook: Some("canonical repo is github.com"), ..Default::default() }, Some(crate::memory::MemoryTier::Core), 7).unwrap();
+        m.remember_with_meta("decisions.md", "Core Hub Rule", "body", crate::memory::MemoryKind::Decision, crate::memory::SectionMeta { hook: Some("hub is single writer"), tier: Some(crate::memory::MemoryTier::Core), ..Default::default() }, 3).unwrap();
+        m.remember_with_meta("pitfalls.md", "Core Sandbox Rule", "body", crate::memory::MemoryKind::Pitfall, crate::memory::SectionMeta { hook: Some("never run git commit with global config"), tier: Some(crate::memory::MemoryTier::Core), ..Default::default() }, 5).unwrap();
+        m.remember_with_meta("reference.md", "Core Repo URL", "body", crate::memory::MemoryKind::Reference, crate::memory::SectionMeta { hook: Some("canonical repo is github.com"), tier: Some(crate::memory::MemoryTier::Core), ..Default::default() }, 7).unwrap();
         let mut big_pitfalls = m.read("pitfalls.md");
         for i in 0..60 {
             big_pitfalls.push_str(&format!("\n## Active Pitfall {i:02}\n<!-- loom: kind=pitfall; hook=Active pitfall detail {i:02} with padding text to exceed budget -->\n\nBody.\n"));

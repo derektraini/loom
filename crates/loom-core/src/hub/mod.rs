@@ -31,7 +31,6 @@ mod schedule;
 mod handoff;
 mod steps;
 mod plan;
-// ----
 mod checks;
 mod links;
 mod waits;
@@ -390,7 +389,6 @@ pub enum Command {
     DismissCard { slug: String, entry: u64 },
     /// A read-only import: start a fresh thread seeded with a handoff packet built from it.
     ContinueImport { slug: String, tid: String },
-    // ----
     /// Add a merge check to a thread's list.
     AddCheck { slug: String, tid: String, text: String },
     /// Check a merge check off or reopen it, or edit its text.
@@ -726,7 +724,6 @@ pub enum UiEvent {
     /// A revert was stopped before anything changed; `text` is the plain explanation. `changed`
     /// lists the files changed outside the thread when that is why (empty otherwise).
     RevertBlocked { slug: String, tid: String, text: String, changed: Vec<String> },
-    // ----
     /// A thread's merge checks (replaces its list).
     Checks { slug: String, tid: String, items: Vec<crate::checks::Check> },
     /// A thread's latest pre-land Advisor review (running, done, or failed).
@@ -897,6 +894,43 @@ pub(crate) struct HostRebaseDone {
     pub outcome: crate::git::HostRebaseOutcome,
 }
 
+/// A one-shot's cancel handle, shared with the worker thread that starts it. A handle that
+/// arrives after `cancel` is cancelled on arrival.
+#[derive(Clone, Default)]
+pub(crate) struct CancelSlot(Arc<Mutex<CancelState>>);
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    handle: Option<Arc<dyn Cancel>>,
+}
+
+impl CancelSlot {
+    pub fn attach(&self, handle: Arc<dyn Cancel>) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled {
+            handle.cancel();
+        }
+        state.handle = Some(handle);
+    }
+
+    pub fn cancel(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled = true;
+        if let Some(handle) = &state.handle {
+            handle.cancel();
+        }
+    }
+}
+
+/// Keep a started one-shot's cancel handle in its run's `slot`, or cancel it when that run is gone.
+fn keep_cancel(slot: Option<&mut Option<Arc<dyn Cancel>>>, cancel: Arc<dyn Cancel>) {
+    match slot {
+        Some(slot) => *slot = Some(cancel),
+        None => cancel.cancel(),
+    }
+}
+
 pub(crate) enum HubMsg {
     Cmd(Command),
     /// Stop the loop (`HubHandle::shutdown`).
@@ -1014,7 +1048,6 @@ pub(crate) enum HubMsg {
     },
     /// A Layer 2 tool-free permission reviewer one-shot finished (`seq` fences stale runs).
     PermReviewDone { slug: String, tid: String, req: String, seq: u64, duration_ms: u64, result: Result<TurnEnd, String> },
-    // ----
     /// The hourly build-folder sweep finished off the hub thread (`crate::builds::sweep`).
     BuildsSwept(crate::builds::SweepReport),
     /// Background CLI probing (`gh`, `pi`) finished off the hub thread.
@@ -1284,7 +1317,7 @@ impl Live {
     }
     pub fn cancel_perm_reviews(&mut self) {
         for (_, r) in self.perm_reviews.drain() {
-            r.cancel();
+            r.cancel.cancel();
         }
     }
     /// Name the current action; the time only moves when the words change.
@@ -1580,7 +1613,6 @@ pub(crate) struct Proj {
     pub dismissed_diagnostics: HashMap<String, String>,
     /// Per-thread monotonic sequence fencing superseded 1-shot AI diagnostic runs.
     pub diagnostic_ai_seq: HashMap<String, u64>,
-    // ----
 }
 
 /// Cache key `(repo_path, GIT_CONFIG_* env pairs)` for resolved host git identity.
@@ -1849,7 +1881,7 @@ impl Hub {
             .name("loom-probe".into())
             .spawn(move || {
                 let (gh_found, pi) = std::thread::scope(|s| {
-                    let gh = s.spawn(|| crate::pr::find_gh().map_err(|e| format!("{e:#}")));
+                    let gh = s.spawn(|| crate::pr::find_gh_with(None).map_err(|e| format!("{e:#}")));
                     let pi = real_provider(&cfg);
                     (gh.join().ok(), pi)
                 });
@@ -1916,53 +1948,21 @@ impl Hub {
         self.stop_everything();
     }
 
-    fn on_coord_spawned(&mut self, slug: &str, epoch: u64, cancel: Arc<dyn Cancel>) {
-        if let Some(run) = self.projects.get_mut(slug).and_then(|p| p.coord.as_mut()).filter(|r| r.epoch == epoch) {
-            run.cancel = Some(cancel);
-        } else {
-            cancel.cancel();
-        }
-    }
-
-    fn on_btw_spawned(&mut self, slug: &str, epoch: u64, cancel: Arc<dyn Cancel>) {
-        if let Some(run) = self.projects.get_mut(slug).and_then(|p| p.btw.as_mut()).filter(|r| r.epoch == epoch) {
-            run.cancel = Some(cancel);
-        } else {
-            cancel.cancel();
-        }
-    }
-
-    fn on_improve_spawned(&mut self, slug: &str, target: &Target, epoch: u64, cancel: Arc<dyn Cancel>) {
-        if let Some(run) = self.projects.get_mut(slug).and_then(|p| p.improves.get_mut(target)).filter(|r| r.epoch == epoch) {
-            run.cancel = Some(cancel);
-        } else {
-            cancel.cancel();
-        }
-    }
-
-    fn on_project_query_spawned(&mut self, slug: &str, query_id: &str, epoch: u64, cancel: Arc<dyn Cancel>) {
-        if let Some(run) = self.projects.get_mut(slug).and_then(|p| p.project_queries.get_mut(query_id)).filter(|r| r.epoch == epoch) {
-            run.cancel = Some(cancel);
-        } else {
-            cancel.cancel();
-        }
-    }
-
     fn handle_msg(&mut self, msg: HubMsg) {
         match msg {
             HubMsg::Shutdown => {}
             HubMsg::Cmd(cmd) => self.command(cmd),
             HubMsg::Agent { slug, tid, run, ev } => self.on_agent(&slug, &tid, run, ev),
             HubMsg::Coord { slug, epoch, ev } => self.on_coord_event(&slug, epoch, ev),
-            HubMsg::CoordSpawned { slug, epoch, cancel } => self.on_coord_spawned(&slug, epoch, cancel),
+            HubMsg::CoordSpawned { slug, epoch, cancel } => keep_cancel(self.projects.get_mut(&slug).and_then(|p| p.coord.as_mut()).filter(|r| r.epoch == epoch).map(|r| &mut r.cancel), cancel),
             HubMsg::CoordDone { slug, epoch, result } => self.on_coord_done(&slug, epoch, result),
-            HubMsg::BtwSpawned { slug, epoch, cancel } => self.on_btw_spawned(&slug, epoch, cancel),
+            HubMsg::BtwSpawned { slug, epoch, cancel } => keep_cancel(self.projects.get_mut(&slug).and_then(|p| p.btw.as_mut()).filter(|r| r.epoch == epoch).map(|r| &mut r.cancel), cancel),
             HubMsg::BtwEvent { slug, epoch, ev } => self.on_btw_event(&slug, epoch, ev),
             HubMsg::BtwDone { slug, epoch, result } => self.on_btw_done(&slug, epoch, result),
-            HubMsg::ImproveSpawned { slug, target, epoch, cancel } => self.on_improve_spawned(&slug, &target, epoch, cancel),
+            HubMsg::ImproveSpawned { slug, target, epoch, cancel } => keep_cancel(self.projects.get_mut(&slug).and_then(|p| p.improves.get_mut(&target)).filter(|r| r.epoch == epoch).map(|r| &mut r.cancel), cancel),
             HubMsg::ImproveEvent { slug, target, epoch, ev } => self.on_improve_event(&slug, &target, epoch, ev),
             HubMsg::ImproveDone { slug, target, epoch, result } => self.on_improve_done(&slug, &target, epoch, result),
-            HubMsg::ProjectQuerySpawned { slug, query_id, epoch, cancel } => self.on_project_query_spawned(&slug, &query_id, epoch, cancel),
+            HubMsg::ProjectQuerySpawned { slug, query_id, epoch, cancel } => keep_cancel(self.projects.get_mut(&slug).and_then(|p| p.project_queries.get_mut(&query_id)).filter(|r| r.epoch == epoch).map(|r| &mut r.cancel), cancel),
             HubMsg::ProjectQueryDone { slug, query_id, epoch, result } => self.on_project_query_done(&slug, &query_id, epoch, result),
             HubMsg::CoordReadBatchDone { slug, epoch, results } => self.on_coord_read_batch_done(&slug, epoch, results),
             HubMsg::Prepared { slug, tid, result } => self.on_prepared(&slug, &tid, result),
@@ -2057,8 +2057,6 @@ impl Hub {
                 for (tid, items) in list {
                     self.emit(UiEvent::Checks { slug: slug.clone(), tid, items });
                 }
-            } else {
-                self.emit_all_checks(slug);
             }
         }
         self.emit_app_settings();
@@ -3279,40 +3277,13 @@ mod tests {
         p.threads.insert(tid.to_owned(), meta.clone());
         let live = Live {
             session,
-            run: 1,
-            pgid: 0,
             in_turn: true,
-            idle_since: None,
-            stream: StreamBuf::new(mono_now),
-            rules: HashMap::new(),
-            scopes: HashMap::new(),
-            stderr_tail: VecDeque::new(),
-            preparing: false,
-            pending_turns: 0,
-            gap_since: None,
-            steering: VecDeque::new(),
             action: "Working".into(),
             action_since: started,
             turn_started: started,
-            turn_started_mono: None,
             last_event: started,
-            stop_deadline: None,
             progress_at: started,
-            api_retry: None,
-            running: Vec::new(),
-            planned_wait: None,
-            read_roots: Vec::new(),
-            write_roots: Vec::new(),
-            requested_effort: None,
-            session_cost_usd: 0.0,
-            tool_started_at: HashMap::new(),
-            loop_guard: Default::default(),
-            denials: Default::default(),
-            pending_writes: HashMap::new(),
-            turn_declared_writes: Vec::new(),
-            turn_declared_omitted: 0,
-            perm_reviews: HashMap::new(),
-            perm_review_seq: 0,
+            ..threads::new_live(1, mono_now)
         };
         p.live.insert(tid.to_owned(), live);
         let _ = hub.store.save_thread(slug, &meta);
@@ -3562,7 +3533,6 @@ mod tests {
 #[cfg(test)]
 mod bench_offload {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::path::Path;
     use std::process::Command as SysCmd;
     use std::time::Instant;
@@ -3584,11 +3554,6 @@ mod bench_offload {
             .expect("run git");
         assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    }
-
-    fn hex_sha256(bytes: &[u8]) -> String {
-        let digest = Sha256::digest(bytes);
-        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn build_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf, String) {
@@ -3652,130 +3617,30 @@ mod bench_offload {
         store.save_thread("demo", &meta).unwrap();
     }
 
-    fn stats(samples: &mut [f64]) -> (f64, f64, f64, f64) {
-        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let n = samples.len();
-        let med = samples[n / 2];
-        let p95 = samples[((n as f64 * 0.95) as usize).min(n - 1)];
-        (samples[0], med, p95, samples[n - 1])
-    }
-
-    fn bench_load_review_pass(home: &std::path::Path, repo: &std::path::Path) -> (Vec<f64>, Vec<f64>, String) {
+    /// Options for a hub over `build_fixture`'s repo and one seeded thread (`t-0001`, worktree
+    /// `<root>/wt`, home `<root>/home`).
+    fn fixture_opts(tag: &str) -> (PathBuf, String, HubOptions, Receiver<UiEvent>) {
+        let (root, home, repo, base_oid) = build_fixture(tag);
+        seed_hub_store(&home, &repo, &root.join("wt"), &base_oid);
         let (sink, rx) = channel_sink();
-        let mut opts = HubOptions::new(home.to_path_buf(), sink);
+        let mut opts = HubOptions::new(home, sink);
         opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
         opts.providers = Some(Vec::new());
         opts.exclusive = false;
-        opts.tick = Duration::from_secs(60);
-        let handle = spawn(opts);
-        handle.send(Command::ReportIdle);
-        while !matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), UiEvent::Idle(_)) {}
-
-        let (mut review_actor_ms, mut review_total_ms, mut review_sha) = (Vec::new(), Vec::new(), String::new());
-        for iter in 0..16 {
-            let t0 = Instant::now();
-            handle.send(Command::LoadReview { slug: "demo".into(), tid: "t-0001".into() });
-            handle.send(Command::ReportIdle);
-            let (mut idle_ms, mut got_review) = (None, None);
-            while idle_ms.is_none() || got_review.is_none() {
-                let ev = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-                if matches!(ev, UiEvent::Idle(_)) {
-                    if idle_ms.is_none() {
-                        idle_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
-                    }
-                } else if let UiEvent::Review { diff, blocker, merge_cmd, .. } = ev {
-                    got_review = Some((t0.elapsed().as_secs_f64() * 1000.0, diff, blocker, merge_cmd));
-                }
-            }
-            let (tot_ms, diff, blocker, merge_cmd) = got_review.unwrap();
-            let store = Store::new(home.to_path_buf());
-            let tm: ThreadMeta = store::read_json(&store.thread_dir("demo", "t-0001").join("thread.json")).unwrap();
-            let norm_cmd = merge_cmd.replace(&repo.to_string_lossy().into_owned(), "<REPO>");
-            let payload = serde_json::json!({ "diff": diff, "blocker": blocker, "merge_cmd": norm_cmd, "git": tm.git });
-            let sha = hex_sha256(serde_json::to_string(&payload).unwrap().as_bytes());
-            if iter == 0 {
-                review_sha = sha;
-            } else {
-                assert_eq!(review_sha, sha, "review payload drifted across iterations");
-                review_actor_ms.push(idle_ms.unwrap());
-                review_total_ms.push(tot_ms);
-            }
-        }
-        handle.shutdown();
-        (review_actor_ms, review_total_ms, review_sha)
+        (root, base_oid, opts, rx)
     }
 
-    fn bench_checkpoint_pass(home: &std::path::Path, wt: &std::path::Path) -> (Vec<f64>, String) {
-        let (sink2, _rx2) = channel_sink();
-        let mut opts2 = HubOptions::new(home.to_path_buf(), sink2);
-        opts2.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts2.providers = Some(Vec::new());
-        opts2.exclusive = false;
-        let (tx2, hub_rx2) = mpsc::channel();
-        let mut hub = Hub::new(opts2, tx2);
+    fn fixture_hub(tag: &str) -> (PathBuf, String, Hub, Receiver<UiEvent>, Receiver<HubMsg>) {
+        let (root, base_oid, opts, rx) = fixture_opts(tag);
+        let (tx, hub_rx) = mpsc::channel();
+        let mut hub = Hub::new(opts, tx);
         hub.startup();
-        let (mut cp_actor_ms, mut cp_sha) = (Vec::new(), String::new());
-        let snaps = crate::checkpoint::Snapshots::for_worktree(wt);
-        for iter in 0..16 {
-            let t0 = Instant::now();
-            hub.checkpoint("demo", "t-0001", crate::checkpoint::CheckpointKind::Turn, "Bench turn summary");
-            let actor_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let row = loop {
-                let rows = hub.checkpoints("demo", "t-0001");
-                if rows.len() > iter {
-                    break rows.last().unwrap().clone();
-                }
-                while let Ok(msg) = hub_rx2.try_recv() {
-                    if let HubMsg::Shutdown = msg { break; }
-                    hub.handle_msg(msg);
-                }
-                assert!(Instant::now() < deadline, "checkpoint did not settle");
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            let tree_oid = snaps.tree_of(row.oid.as_deref().unwrap()).unwrap();
-            let tm = hub.projects["demo"].threads["t-0001"].clone();
-            let payload = serde_json::json!({ "kind": row.kind.as_str(), "turn": row.turn, "summary": row.summary, "files_changed": row.files_changed, "transcript_n": row.transcript_n, "refname": row.refname, "tree_oid": tree_oid, "checkpoint_tree": tm.checkpoint_tree });
-            let sha = hex_sha256(serde_json::to_string(&payload).unwrap().as_bytes());
-            if iter == 0 { cp_sha = sha; } else { assert_eq!(cp_sha, sha); cp_actor_ms.push(actor_ms); }
-        }
-        hub.stop_everything();
-        (cp_actor_ms, cp_sha)
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_load_review_and_checkpoint_offload() {
-        let (root, home, repo, base_oid) = build_fixture("offload");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-        let (mut review_actor_ms, mut review_total_ms, review_sha) = bench_load_review_pass(&home, &repo);
-        let (mut cp_actor_ms, cp_sha) = bench_checkpoint_pass(&home, &wt);
-        let (r_min, r_med, r_p95, r_max) = stats(&mut review_actor_ms);
-        let (rt_min, rt_med, rt_p95, rt_max) = stats(&mut review_total_ms);
-        let (c_min, c_med, c_p95, c_max) = stats(&mut cp_actor_ms);
-        println!("BENCH load_review actor_ms: min={r_min:.3} med={r_med:.3} p95={r_p95:.3} max={r_max:.3}");
-        println!("BENCH load_review total_ms: min={rt_min:.3} med={rt_med:.3} p95={rt_p95:.3} max={rt_max:.3}");
-        println!("BENCH load_review sha256:   {review_sha}");
-        println!("BENCH checkpoint  actor_ms: min={c_min:.3} med={c_med:.3} p95={c_p95:.3} max={c_max:.3}");
-        println!("BENCH checkpoint  sha256:   {cp_sha}");
-        let _ = std::fs::remove_dir_all(&root);
+        (root, base_oid, hub, rx, hub_rx)
     }
 
     #[test]
     fn stale_review_loaded_is_fenced_out_by_seq() {
-        let (root, home, repo, base_oid) = build_fixture("fence");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-
-        let (sink, rx) = channel_sink();
-        let mut opts = HubOptions::new(home.clone(), sink);
-        opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let (tx, _hub_rx) = mpsc::channel();
-        let mut hub = Hub::new(opts, tx);
-        hub.startup();
+        let (root, base_oid, mut hub, rx, _hub_rx) = fixture_hub("fence");
         while rx.try_recv().is_ok() {}
 
         hub.review_seq = 5;
@@ -3787,15 +3652,7 @@ mod bench_offload {
             "t-0001",
             4,
             Some(base_oid.clone()),
-            maint::ReviewData {
-                facts: GitFacts::default(),
-                new_base: None,
-                diff: "STALE DIFF".into(),
-                blocker: None,
-                merge_cmd: String::new(),
-                modified_tests: Vec::new(),
-                verification: crate::artifacts::VerificationBundle::default(),
-            },
+            maint::ReviewData { diff: "STALE DIFF".into(), ..Default::default() },
         );
         assert!(rx.try_recv().is_err(), "stale ReviewLoaded must not emit UiEvent::Review");
         assert_eq!(hub.review_inflight.get(&("demo".into(), "t-0001".into())), Some(&5));
@@ -3806,15 +3663,7 @@ mod bench_offload {
             "t-0001",
             5,
             Some(base_oid),
-            maint::ReviewData {
-                facts: GitFacts::default(),
-                new_base: None,
-                diff: "FRESH DIFF".into(),
-                blocker: None,
-                merge_cmd: String::new(),
-                modified_tests: Vec::new(),
-                verification: crate::artifacts::VerificationBundle::default(),
-            },
+            maint::ReviewData { diff: "FRESH DIFF".into(), ..Default::default() },
         );
         let mut got_fresh = false;
         while let Ok(ev) = rx.try_recv() {
@@ -3832,18 +3681,7 @@ mod bench_offload {
 
     #[test]
     fn queued_async_checkpoints_preserve_fifo_ids_and_drain_on_shutdown() {
-        let (root, home, repo, base_oid) = build_fixture("cp-fifo");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-
-        let (sink, _rx) = channel_sink();
-        let mut opts = HubOptions::new(home.clone(), sink);
-        opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let (tx, _hub_rx) = mpsc::channel();
-        let mut hub = Hub::new(opts, tx);
-        hub.startup();
+        let (root, _, mut hub, _rx, _hub_rx) = fixture_hub("cp-fifo");
 
         // Enqueue two Turn checkpoints back-to-back without pumping HubMsg in between.
         assert!(hub.checkpoint("demo", "t-0001", crate::checkpoint::CheckpointKind::Turn, "Turn 1").is_none());
@@ -3861,7 +3699,7 @@ mod bench_offload {
         assert_eq!((rows[1].id, rows[1].turn, rows[1].summary.as_str()), (2, 2, "Turn 2"));
         assert!(rows[0].oid.is_some() && rows[1].oid.is_some());
         assert_eq!(rows[1].files_changed, 0, "identical worktree across turn 1 -> 2 has 0 changed files");
-        let snaps = crate::checkpoint::Snapshots::for_worktree(&wt);
+        let snaps = crate::checkpoint::Snapshots::for_worktree(&root.join("wt"));
         let expected_tree = snaps.tree_of(rows[1].oid.as_deref().unwrap()).unwrap();
         assert_eq!(hub.projects["demo"].threads["t-0001"].checkpoint_tree.as_deref(), Some(expected_tree.as_str()));
         assert!(hub.checkpoints_pending.is_empty());
@@ -3871,18 +3709,7 @@ mod bench_offload {
 
     #[test]
     fn dispatch_outbox_defers_non_blockingly_while_checkpoint_pending() {
-        let (root, home, repo, base_oid) = build_fixture("outbox-defer");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-
-        let (sink, _rx) = channel_sink();
-        let mut opts = HubOptions::new(home.clone(), sink);
-        opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let (tx, _hub_rx) = mpsc::channel();
-        let mut hub = Hub::new(opts, tx);
-        hub.startup();
+        let (root, _, mut hub, _rx, _hub_rx) = fixture_hub("outbox-defer");
 
         // Queue a Turn checkpoint off-actor, then immediately try to dispatch a new turn.
         hub.checkpoint("demo", "t-0001", crate::checkpoint::CheckpointKind::Turn, "Turn 1");
@@ -3906,15 +3733,7 @@ mod bench_offload {
 
     #[test]
     fn review_worker_coalesces_burst_load_review_requests() {
-        let (root, home, repo, base_oid) = build_fixture("review-coalesce");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-
-        let (sink, rx) = channel_sink();
-        let mut opts = HubOptions::new(home.clone(), sink);
-        opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
+        let (root, _, mut opts, rx) = fixture_opts("review-coalesce");
         opts.tick = Duration::from_secs(60);
         let handle = spawn(opts);
 
@@ -3953,18 +3772,7 @@ mod bench_offload {
 
     #[test]
     fn force_stop_and_switch_coordinator_aborts_on_save_error_without_cancelling_turn() {
-        let (root, home, repo, base_oid) = build_fixture("coord-switch-err");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
-
-        let (sink, rx) = channel_sink();
-        let mut opts = HubOptions::new(home.clone(), sink);
-        opts.clock = Some(Arc::new(ManualClock::new(1_700_000_000)));
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let (tx, _hub_rx) = mpsc::channel();
-        let mut hub = Hub::new(opts, tx);
-        hub.startup();
+        let (root, _, mut hub, rx, _hub_rx) = fixture_hub("coord-switch-err");
 
         // Simulate an in-flight Coordinator turn on the default model.
         let prev_coord = hub.projects["demo"].meta.coordinator.clone();
@@ -3991,7 +3799,7 @@ mod bench_offload {
         });
 
         // Break project.json write by replacing project.json with a directory so save fails.
-        let proj_json = home.join("projects/demo/project.json");
+        let proj_json = root.join("home/projects/demo/project.json");
         std::fs::remove_file(&proj_json).unwrap();
         std::fs::create_dir_all(&proj_json).unwrap();
 
@@ -4018,21 +3826,9 @@ mod bench_offload {
 
     #[test]
     fn emit_memory_suppresses_stale_lint_after_later_write_and_coalesces_rerun() {
-        let (root, home, repo, base_oid) = build_fixture("mem-stale-guard");
-        let wt = root.join("wt");
-        seed_hub_store(&home, &repo, &wt, &base_oid);
+        let (root, _, mut hub, ui_rx, hub_rx) = fixture_hub("mem-stale-guard");
 
         let now = 1_700_000_000i64;
-        let clock = Arc::new(ManualClock::new(now));
-        let (sink, ui_rx) = channel_sink();
-        let mut opts = HubOptions::new(home, sink);
-        opts.clock = Some(Arc::clone(&clock) as Arc<dyn Clock>);
-        opts.providers = Some(Vec::new());
-        opts.exclusive = false;
-        let (tx, hub_rx) = mpsc::channel();
-        let mut hub = Hub::new(opts, tx);
-        hub.startup();
-
         let mem = hub.memory("demo");
         // Write 1: oversized hook -> emits V1 immediately on actor and starts off-actor lint seq1.
         let long_hook = "x".repeat(crate::memory::HOOK_MAX_CHARS + 5);

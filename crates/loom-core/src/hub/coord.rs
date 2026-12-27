@@ -618,7 +618,7 @@ impl Hub {
             return;
         }
         let eff_choice = self.eff_of(slug).map(|e| e.coordinator).unwrap_or(choice);
-        let display = loom_engine::model_display(&eff_choice.provider, &eff_choice.model);
+        let display = loom_engine::model_display(&eff_choice.model);
         let was_gh_only = self.projects.get(slug).is_some_and(|p| p.coord.is_none() && p.read_batch_in_flight.is_some());
         if let Some(mut q) = self.cancel_coord(slug, Some("stopped")) {
             let orig_text = if let Event::GithubDigest { original, .. } | Event::ReadBatch { original, .. } = &q.event {
@@ -1419,7 +1419,7 @@ impl Hub {
             AgentEvent::StructuredReset if run.writing => { run.writing = false; run.dirty = true; }
             AgentEvent::StructuredDelta { .. } | AgentEvent::TextDelta { .. } | AgentEvent::StructuredReset
             | AgentEvent::SessionStarted { .. } | AgentEvent::TurnStarted | AgentEvent::ThinkingDelta { .. } | AgentEvent::Message { .. }
-            | AgentEvent::ToolOutput { .. } | AgentEvent::PermissionRequested { .. } | AgentEvent::ApiRetry { .. } | AgentEvent::PermissionDenied { .. }
+            | AgentEvent::ToolOutput { .. } | AgentEvent::PermissionRequested { .. } | AgentEvent::ApiRetry { .. }
             | AgentEvent::TurnEnded { .. } | AgentEvent::MessageTaken { .. } | AgentEvent::ModelChanged { .. } | AgentEvent::CostProgress { .. } | AgentEvent::Exited { .. }
             | AgentEvent::Stderr { .. } | AgentEvent::Raw { .. } => return,
         }
@@ -1626,7 +1626,7 @@ impl Hub {
             .filter(|s| crate::memory::norm_title(&s.title) == norm)
             .flat_map(|s| s.content.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("[archived] {l}")).collect::<Vec<_>>())
             .collect();
-        match mem.remember_with_meta_and_tier(
+        match mem.remember_with_meta(
             &file,
             title,
             content,
@@ -1641,8 +1641,8 @@ impl Hub {
                 evidence: resolved_evidence.as_deref(),
                 confidence: resolved_confidence,
                 verified: resolved_verified.as_deref(),
+                tier: *tier,
             },
-            *tier,
             now,
         ) {
             Ok(()) => {
@@ -2147,7 +2147,7 @@ fn apply_stream_delta(ev: AgentEvent, partial: &mut String, text: &mut String, d
         AgentEvent::TextDelta { text: delta, .. } => { text.push_str(&delta); if partial.is_empty() { *dirty = true; } true }
         AgentEvent::SessionStarted { .. } | AgentEvent::TurnStarted | AgentEvent::ThinkingDelta { .. } | AgentEvent::Message { .. }
         | AgentEvent::ToolStarted { .. } | AgentEvent::ToolOutput { .. } | AgentEvent::ToolFinished { .. } | AgentEvent::PermissionRequested { .. }
-        | AgentEvent::ApiRetry { .. } | AgentEvent::PermissionDenied { .. } | AgentEvent::TurnEnded { .. } | AgentEvent::MessageTaken { .. }
+        | AgentEvent::ApiRetry { .. } | AgentEvent::TurnEnded { .. } | AgentEvent::MessageTaken { .. }
         | AgentEvent::ModelChanged { .. } | AgentEvent::CostProgress { .. } | AgentEvent::Exited { .. } | AgentEvent::Stderr { .. } | AgentEvent::Raw { .. } => false,
     }
 }
@@ -2211,20 +2211,25 @@ fn append_friction_summary(body: &mut String, friction: &[crate::model::Friction
     }
 }
 
+/// One memory candidate as a prompt bullet, for the Coordinator and the curator.
+pub(super) fn candidate_line(c: &crate::memory::Candidate) -> String {
+    let mut extra = String::new();
+    if !c.paths.is_empty() {
+        extra.push_str(&format!(" [paths: {}]", c.paths.join(", ")));
+    }
+    if !c.rejected_alternatives.is_empty() {
+        extra.push_str(&format!(" (rejected: {})", c.rejected_alternatives.join("; ")));
+    }
+    format!("- from {} [{}] {}: {}{extra}\n", c.thread, c.kind.as_str(), c.title, clip(&c.content, 400))
+}
+
 fn append_memory_candidates(body: &mut String, cands: &[crate::memory::Candidate]) {
     if cands.is_empty() {
         return;
     }
     body.push_str("\n\nMemory candidates proposed by threads (accept the worthwhile ones with \"remember\", ignore the rest):\n");
     for c in cands {
-        let mut extra = String::new();
-        if !c.paths.is_empty() {
-            extra.push_str(&format!(" [paths: {}]", c.paths.join(", ")));
-        }
-        if !c.rejected_alternatives.is_empty() {
-            extra.push_str(&format!(" (rejected: {})", c.rejected_alternatives.join("; ")));
-        }
-        body.push_str(&format!("- from {} [{}] {}: {}{}\n", c.thread, c.kind.as_str(), c.title, clip(&c.content, 400), extra));
+        body.push_str(&candidate_line(c));
     }
 }
 

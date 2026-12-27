@@ -19,8 +19,6 @@ struct LaunchSpec {
     snap_files: Vec<String>,
 }
 
-type CancelSlot = Arc<Mutex<(bool, Option<Arc<dyn Cancel>>)>>;
-
 pub(crate) struct AdvisorRun {
     pub seq: u64,
     pub head: String,
@@ -143,12 +141,7 @@ impl Hub {
                 *base_oid = Some(oid);
             }
             if let Some(tm) = self.thread_mut(slug, tid) {
-                let keep_landed = tm.state.kind() == StateKind::Resolved
-                    && (tm.git.landed || tm.pr.as_ref().is_some_and(|p| p.state == crate::pr::PrState::Merged));
-                tm.git = facts.clone();
-                if keep_landed {
-                    tm.git.landed = true;
-                }
+                tm.set_git_facts(facts.clone());
             }
             self.save_thread(slug, tid);
             self.emit_threads(slug);
@@ -191,7 +184,7 @@ impl Hub {
             ("LOOM_PROJECT".into(), slug.to_owned()),
             ("LOOM_THREAD_ID".into(), tid.to_owned()),
         ]);
-        let cancel: CancelSlot = Arc::new(Mutex::new((false, None)));
+        let cancel = CancelSlot::default();
         let seq = self.register_advisor_run(slug, tid, head, &choice, manual, cancel.clone())?;
         let job = AdvisorWorkerJob {
             tx: self.tx.clone(), slug: slug.to_owned(), tid: tid.to_owned(), seq,
@@ -369,13 +362,7 @@ impl Hub {
             self.projects.get_mut(slug).map(|p| p.advisors.drain().collect()).unwrap_or_default();
         let stopping = self.stopping;
         for (tid, run) in runs {
-            {
-                let mut g = run.cancel.lock().unwrap_or_else(|e| e.into_inner());
-                g.0 = true;
-                if let Some(c) = g.1.take() {
-                    c.cancel();
-                }
-            }
+            run.cancel.cancel();
             if !stopping {
                 if let Some(prev) = self.store.advisor(slug, &tid) {
                     self.emit_advisor(slug, &tid, prev);
@@ -515,12 +502,7 @@ fn run_advisor_worker(job: AdvisorWorkerJob) {
             max_budget_usd: job.max_budget_usd, timeout_secs: job.timeout_secs,
         };
         let cancel = job.cancel;
-        let mut on_spawn = |c: Arc<dyn Cancel>| {
-            let mut g = cancel.lock().unwrap_or_else(|e| e.into_inner());
-            if g.0 { c.cancel(); }
-            g.1 = Some(c);
-        };
-        job.provider.oneshot(&spec, &mut |_| {}, &mut on_spawn).map_err(|e| format!("{e:#}"))
+        job.provider.oneshot(&spec, &mut |_| {}, &mut |c| cancel.attach(c)).map_err(|e| format!("{e:#}"))
     });
     let _ = job.tx.send(HubMsg::AdvisorDone {
         slug: job.slug, tid: job.tid, seq: job.seq, base_oid: reviewed_base, patch_id: reviewed_patch_id, rules: reviewed_rules, result,

@@ -281,7 +281,7 @@ fn overrides_bar(k: &Kit, p: &Project) -> Option<El> {
 /// The model choices for `provider` as `(id, label)`.
 pub(super) fn model_options_for(s: &UiState, provider: &str, current: &str) -> Vec<(String, String)> {
     let models = s.picker_models_for(provider, &[current]);
-    let labels = loom_engine::model_labels(provider, &models);
+    let labels = loom_engine::model_labels(&models);
     models.into_iter().zip(labels).collect()
 }
 

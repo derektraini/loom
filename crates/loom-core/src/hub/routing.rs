@@ -80,15 +80,6 @@ impl Hub {
         }
     }
 
-    /// React when global default thread model/provider changes in Loom Settings.
-    pub(crate) fn on_default_model_changed_for_routing(&mut self, slug: &str) {
-        self.harvest_routing(slug, HarvestTrigger::ModelChanged);
-    }
-
-    /// Run the pure-Rust routing signal harvester for one project.
-    ///
-    /// Keeps `<routing_calibration>` byte-for-byte stable when no new threads were harvested and
-    /// the active default model did not change (preserving Coordinator prompt caching).
     fn observe_unharvested_threads(
         &self,
         slug: &str,
@@ -158,6 +149,10 @@ impl Hub {
         Some(cand)
     }
 
+    /// Run the pure-Rust routing signal harvester for one project.
+    ///
+    /// Keeps `<routing_calibration>` byte-for-byte stable when no new threads were harvested and
+    /// the active default model did not change (preserving Coordinator prompt caching).
     pub(crate) fn harvest_routing(&mut self, slug: &str, trigger: HarvestTrigger) {
         let now = self.now();
         let (eff_threads, mut threads): (_, Vec<ThreadMeta>) = {

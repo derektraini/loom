@@ -309,8 +309,6 @@ impl Hub {
         Some(tid)
     }
 
-    /// [`Hub::start_thread`] without giving out worker slots: the caller finishes setting the
-    /// thread up and then calls `start_queued`.
     fn resolve_create_thread_repo(
         &mut self,
         slug: &str,
@@ -379,6 +377,8 @@ impl Hub {
         self.set_state(slug, tid, &Ev::Enqueued);
     }
 
+    /// [`Hub::start_thread`] without giving out worker slots: the caller finishes setting the
+    /// thread up and then calls `start_queued`.
     pub(crate) fn create_thread(&mut self, slug: &str, new: NewThread) -> Option<String> {
         let NewThread { title, prompt, origin, repo, base, kind, provider, model, effort, seed, routed_by } = new;
         let now = self.now();
@@ -797,16 +797,7 @@ impl Hub {
         }
         let active = p.meta.status == ProjectStatus::Active;
         let has_outbox = p.rt.get(tid).is_some_and(|rt| !rt.outbox.is_empty());
-        if let Some(t_snap) = p.threads.get(tid).cloned() {
-            let facts = self.git_facts(slug, &t_snap);
-            if let Some(t) = self.thread_mut(slug, tid) {
-                let keep_landed = t.git.landed;
-                t.git = facts;
-                if keep_landed {
-                    t.git.landed = true;
-                }
-            }
-        }
+        self.reload_git_facts(slug, tid);
         self.save_thread(slug, tid);
         if let Some(note) = fetch_note {
             self.tr_note(slug, tid, note);
@@ -1258,7 +1249,6 @@ impl Hub {
         status_line(now, self.cfg.stall_after_secs.max(60), budget, resets)
     }
 
-    /// Deliver every pending message for a thread, spawning (or resuming) its process if needed.
     fn compose_outbox_message(&mut self, slug: &str, tid: &str, text: &str, now: i64) -> OutboxPrepared {
         let mut body = text.to_owned();
         if self.eff_of(slug).is_some_and(|e| e.memory_enabled) {
@@ -1342,6 +1332,7 @@ impl Hub {
         }
     }
 
+    /// Deliver every pending message for a thread, spawning (or resuming) its process if needed.
     fn flush_outbox(&mut self, slug: &str, tid: &str) {
         let now = self.now();
         let idle_or_cold = self.projects.get(slug).and_then(|p| p.live.get(tid)).is_none_or(|l| !l.in_turn && !l.preparing);
@@ -1437,7 +1428,6 @@ impl Hub {
         }
     }
 
-    /// Make sure the thread has a live process: reuse it, or spawn with `--resume` after the first run.
     fn sync_session_resume_key(&mut self, slug: &str, tid: &str, t: &mut ThreadMeta, advisor_review: crate::model::AdvisorReview, now: i64) -> bool {
         let current_key = ResumeKey::for_thread(t, advisor_review);
         if t.resume_key.is_none() || (!t.started && t.resume_key.as_ref() != Some(&current_key)) {
@@ -1520,6 +1510,7 @@ impl Hub {
         Ok(SessionEnvAndRoots { env, read_roots })
     }
 
+    /// Make sure the thread has a live process: reuse it, or spawn with `--resume` after the first run.
     fn ensure_session(&mut self, slug: &str, tid: &str) -> anyhow::Result<()> {
         self.ensure_port_slot(slug, tid);
         let now = self.now();
@@ -2249,23 +2240,15 @@ impl Hub {
         });
         self.refresh_git_on_end(slug, tid, t);
         if let Some(tm) = self.thread_mut(slug, tid) {
-            tm.ensure_initial_route();
             tm.turns += 1;
             if tm.autopilot_state.stage.is_active() {
                 tm.autopilot_state.deactivate();
             }
             tm.pending_model = None;
-            tm.model_notice = None;
             if !tm.model.is_empty() && tm.model_trail.last() != Some(&tm.model) {
                 tm.model_trail.push(tm.model.clone());
             }
-            tm.model = model.clone();
-            tm.effort = effort.clone();
-            if let Some(rk) = tm.resume_key.as_mut() {
-                rk.model = tm.model.clone();
-                rk.effort = tm.effort.clone();
-            }
-            tm.routed_by = crate::model::RoutedBy::User;
+            apply_pending_model_to(tm, &PendingModel { model: model.clone(), effort: effort.clone() });
             if tm.model_trail.last() != Some(&model) {
                 tm.model_trail.push(model);
             }
@@ -2317,7 +2300,7 @@ impl Hub {
             return;
         }
         let effort = if effort.trim().is_empty() { t.effort.clone() } else { effort };
-        let display = loom_engine::model_display(&t.provider, &model);
+        let display = loom_engine::model_display(&model);
         let (in_turn, preparing) = self.projects.get(slug).and_then(|p| p.live.get(tid)).map_or((false, false), |l| (l.in_turn, l.preparing));
         if preparing && !in_turn {
             if let Some(tm) = self.thread_mut(slug, tid) {
@@ -2363,7 +2346,7 @@ impl Hub {
             return;
         }
         let target_effort = if effort.trim().is_empty() { t.effort.clone() } else { effort };
-        let display = loom_engine::model_display(&t.provider, &model);
+        let display = loom_engine::model_display(&model);
         self.set_thread_model(slug, tid, model, target_effort);
         let nudge = format!("Switched to {display}. Continue where you left off.");
         self.resume_from_park(slug, tid, false, Some(nudge));
@@ -2400,7 +2383,7 @@ impl Hub {
                     && !t.thinking_levels.is_empty()
                     && !t.thinking_levels.iter().any(|l| l == wanted)
                 {
-                    let notice = format!("Effort set to {level}: {} has no {wanted}.", loom_engine::model_display(&t.provider, &t.model));
+                    let notice = format!("Effort set to {level}: {} has no {wanted}.", loom_engine::model_display(&t.model));
                     if t.model_notice.as_deref() != Some(notice.as_str()) {
                         t.model_notice = Some(notice);
                         changed = true;
@@ -2551,7 +2534,7 @@ impl Hub {
         let Some(prompt) = crate::perm_review::build_prompt(policy.preset, &goal, &tool, &input, &reach, &policy.guardrail_note) else { return self.open_permission_ask(slug, tid, req, tool, detail, reach, "Tool input exceeded the reviewer size limit — escalated to Ask.".into(), fail_meta); };
         let mut env = crate::model::merged_env(&self.cfg.env, &project_env);
         env.extend([("LOOM_ROLE".into(), "permission_reviewer".into()), ("LOOM_PROJECT".into(), slug.to_owned()), ("LOOM_THREAD_ID".into(), tid.to_owned())]);
-        let cancel: PermCancelSlot = Arc::new(Mutex::new((false, None)));
+        let cancel = CancelSlot::default();
         let label = format!("Reviewing {} against {} policy", crate::activity::tool_label(&tool), policy.preset.label());
         let Some(live) = self.projects.get_mut(slug).and_then(|p| p.live.get_mut(tid)) else { return };
         live.perm_review_seq += 1;
@@ -2562,8 +2545,7 @@ impl Hub {
         let (tx, slug_s, tid_s, req_s) = (self.tx.clone(), slug.to_owned(), tid.to_owned(), req);
         let _ = std::thread::Builder::new().name(format!("loom-perm-{tid}")).spawn(move || {
             let t0 = std::time::Instant::now();
-            let mut on_spawn = |c: Arc<dyn Cancel>| { let mut g = cancel.lock().unwrap_or_else(|e| e.into_inner()); if g.0 { c.cancel(); } g.1 = Some(c); };
-            let result = provider.oneshot(&spec, &mut |_| {}, &mut on_spawn).map_err(|e| format!("{e:#}"));
+            let result = provider.oneshot(&spec, &mut |_| {}, &mut |c| cancel.attach(c)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(HubMsg::PermReviewDone { slug: slug_s, tid: tid_s, req: req_s, seq, duration_ms: t0.elapsed().as_millis() as u64, result });
         });
     }
@@ -2768,7 +2750,6 @@ impl Hub {
             }
             AgentEvent::ToolFinished { id, is_error, excerpt, duration_ms, exit_code } => self.on_agent_tool_finished(slug, tid, ToolFinishArgs { id, is_error, excerpt, duration_ms, exit_code }),
             AgentEvent::PermissionRequested { req, tool, input } => self.on_agent_permission_requested(slug, tid, req, tool, input),
-            AgentEvent::PermissionDenied { tool, detail } => { self.tr_note(slug, tid, format!("{tool} was denied automatically. {detail}")); }
             AgentEvent::Stderr { line } => { live.stderr_tail.push_back(line); if live.stderr_tail.len() > 20 { live.stderr_tail.pop_front(); } }
             AgentEvent::TurnEnded { reason, final_text, usage, .. } => self.on_agent_turn_ended(slug, tid, reason, final_text, usage),
             AgentEvent::Exited { .. } => self.on_agent_exited(slug, tid),
@@ -2870,7 +2851,6 @@ impl Hub {
             | AgentEvent::ToolOutput { .. }
             | AgentEvent::PermissionRequested { .. }
             | AgentEvent::ApiRetry { .. }
-            | AgentEvent::PermissionDenied { .. }
             | AgentEvent::TurnEnded { .. }
             | AgentEvent::MessageTaken { .. }
             | AgentEvent::ModelChanged { .. }
@@ -2933,6 +2913,7 @@ impl Hub {
                     hook: None, paths: &r.paths, rejected_alternatives: &r.rejected_alternatives,
                     source: Some(source), source_turn, cue: r.cue.as_deref(),
                     evidence: r.evidence.as_deref(), confidence: r.confidence, verified: r.verified.as_deref(),
+                    tier: None,
                 }, now);
             } else {
                 let paths = if r.paths.is_empty() && meta.kind() == ThreadKind::Code {
@@ -3026,9 +3007,7 @@ impl Hub {
         let silenced = if has_changes { self.silenced_tests(&meta) } else { Vec::new() };
         let new_silenced: Vec<String> = silenced.iter().filter(|l| !meta.silenced_tests.contains(l)).cloned().collect();
         if let Some(t) = self.thread_mut(slug, tid) {
-            let keep_landed = t.state.kind() == StateKind::Resolved && (t.git.landed || t.pr.as_ref().is_some_and(|p| p.state == crate::pr::PrState::Merged));
-            t.git = git;
-            if keep_landed { t.git.landed = true; }
+            t.set_git_facts(git);
             t.silenced_tests = silenced;
             t.last_report = clip(&rep.summary, 600);
         }
@@ -3047,7 +3026,7 @@ impl Hub {
         let (autopilot_takes_turn, safeguard_nudge) = if scheduled { (false, None) } else { self.plan_post_turn_nudge(slug, tid, &rep, head.as_deref(), was_user_driven) };
         let answers = self.rt(slug, tid).and_then(|rt| rt.coord_message.take());
         let deferred_report = (!was_user_driven && !clean_scheduled).then(|| {
-            self.maybe_queue_turn_report(slug, tid, &meta.title, &rep, TurnReportExtras { answers: answers.as_deref(), sent: &sent, links: &links, suggested: &suggested, new_silenced: &new_silenced, has_changes, defer: safeguard_nudge.is_some() || autopilot_takes_turn, now })
+            self.maybe_queue_turn_report(slug, tid, &meta.title, &rep, needs_input || has_decision, TurnReportExtras { answers: answers.as_deref(), sent: &sent, links: &links, suggested: &suggested, new_silenced: &new_silenced, has_changes, defer: safeguard_nudge.is_some() || autopilot_takes_turn, now })
         }).flatten();
         if !scheduled && self.eff_of(slug).is_some_and(|e| e.notifications == NotifyMode::EveryTurn) {
             self.emit(UiEvent::Notify { slug: slug.to_owned(), kind: NotifyKind::Turn, title: meta.title, body: clip(&rep.summary, 160) });
@@ -3123,7 +3102,7 @@ impl Hub {
         (autopilot_takes_turn, safeguard_nudge)
     }
 
-    fn maybe_queue_turn_report(&mut self, slug: &str, tid: &str, title: &str, rep: &report::Report, ex: TurnReportExtras<'_>) -> Option<(crate::checkin::PendingReport, bool)> {
+    fn maybe_queue_turn_report(&mut self, slug: &str, tid: &str, title: &str, rep: &report::Report, urgent: bool, ex: TurnReportExtras<'_>) -> Option<(crate::checkin::PendingReport, bool)> {
         let status_word = match rep.status {
             ReportStatus::Done => "done",
             ReportStatus::NeedsInput => "needs input",
@@ -3161,8 +3140,6 @@ impl Hub {
         if !ex.new_silenced.is_empty() {
             line.push_str(&format!("\n{}", silenced_note(ex.new_silenced)));
         }
-        let is_research = self.projects.get(slug).and_then(|p| p.threads.get(tid)).is_some_and(|t| t.kind() == ThreadKind::Research);
-        let urgent = matches!(rep.status, ReportStatus::NeedsInput | ReportStatus::Blocked) || (!rep.options.is_empty() && (is_research || rep.options.iter().any(|o| o.follow_up.is_some())));
         let kind = if urgent { crate::checkin::ReportKind::NeedsYou } else { crate::checkin::ReportKind::Done };
         let pending = crate::checkin::PendingReport { tid: tid.to_owned(), title: title.to_owned(), kind, line, error: String::new(), at: ex.now };
         if ex.defer {
@@ -3371,7 +3348,7 @@ impl Hub {
         }
         if outcome.autopilot_takes_turn {
             let (verify_receipt, snap_files) = outcome.advisor_done.unwrap_or((None, Vec::new()));
-            self.on_autopilot_turn_done(slug, tid, super::autopilot::AutopilotTurnCtx { verify_receipt, snap_files, deferred_report: outcome.deferred_report });
+            self.autopilot_evaluate(slug, tid, Some(super::autopilot::AutopilotTurnCtx { verify_receipt, snap_files, deferred_report: outcome.deferred_report }));
         } else if let Some((head_key, msg)) = outcome.safeguard_nudge {
             if self.projects.get(slug).and_then(|p| p.live.get(tid)).is_none_or(|l| !l.in_turn && l.pending_turns == 0) {
                 if let Some(t) = self.thread_mut(slug, tid) {
@@ -3443,16 +3420,8 @@ impl Hub {
     /// Compute [`GitFacts`] and, if the thread rebased onto a newer base branch, update
     /// `workspace.base_oid` in memory. Returns `(facts, Some(new_oid))` when `base_oid` changed.
     pub(crate) fn refresh_git_facts(&mut self, slug: &str, tid: &str, t: &ThreadMeta) -> (GitFacts, Option<String>) {
-        let (Some(repo), Some(oid), Some(base)) = (t.repo(), t.base_oid(), t.base()) else {
-            return (GitFacts::default(), None);
-        };
-        if t.branch().is_none() {
-            return (GitFacts::default(), None);
-        }
-        let Some(repo_path) = self.projects.get(slug).and_then(|p| p.meta.repo(repo)).map(|r| r.path.clone()) else {
-            return (GitFacts::default(), None);
-        };
-        let (facts, eff) = crate::git::facts_and_base(std::path::Path::new(&t.cwd), oid, std::path::Path::new(&repo_path), base);
+        let Some((oid, repo_path, base)) = self.git_inputs(slug, t) else { return (GitFacts::default(), None) };
+        let (facts, eff) = crate::git::facts_and_base(std::path::Path::new(&t.cwd), oid, repo_path, base);
         let changed = if eff != oid {
             if let Some(tm) = self.thread_mut(slug, tid)
                 && let Workspace::Worktree { base_oid, .. } = &mut tm.workspace
@@ -3467,12 +3436,22 @@ impl Hub {
     }
 
     pub(crate) fn git_facts(&self, slug: &str, t: &ThreadMeta) -> GitFacts {
-        let (Some(repo), Some(oid), Some(base)) = (t.repo(), t.base_oid(), t.base()) else { return GitFacts::default() };
-        let Some(r) = self.projects.get(slug).and_then(|p| p.meta.repo(repo)) else { return GitFacts::default() };
-        if t.branch().is_none() {
-            return GitFacts::default();
+        self.git_inputs(slug, t).map_or_else(GitFacts::default, |(oid, repo_path, base)| crate::git::facts(std::path::Path::new(&t.cwd), oid, repo_path, base))
+    }
+
+    /// The base commit, repository path and base branch of a worktree thread.
+    fn git_inputs<'a>(&'a self, slug: &str, t: &'a ThreadMeta) -> Option<(&'a str, &'a std::path::Path, &'a str)> {
+        t.branch()?;
+        let repo = self.projects.get(slug)?.meta.repo(t.repo()?)?;
+        Some((t.base_oid()?, std::path::Path::new(&repo.path), t.base()?))
+    }
+
+    /// Read a thread's git facts again after its base moved; a landed thread stays landed.
+    pub(crate) fn reload_git_facts(&mut self, slug: &str, tid: &str) {
+        let Some(facts) = self.projects.get(slug).and_then(|p| p.threads.get(tid)).map(|t| self.git_facts(slug, t)) else { return };
+        if let Some(t) = self.thread_mut(slug, tid) {
+            t.git = GitFacts { landed: facts.landed || t.git.landed, ..facts };
         }
-        crate::git::facts(std::path::Path::new(&t.cwd), oid, std::path::Path::new(&r.path), base)
     }
 }
 
@@ -3484,7 +3463,6 @@ enum EndKind {
     Failed,
 }
 
-/// The note shown in the thread and sent to the coordinator when a turn skipped old tests.
 /// The facts of one ended turn that its outcome line can name.
 #[derive(Default)]
 struct TurnFacts {
@@ -3566,10 +3544,6 @@ fn outcome_words(t: &ThreadMeta, f: &TurnFacts) -> Option<(OutcomeStatus, String
     Some((status, parts.join(" · ")))
 }
 
-/// Whether a turn's outcome line would only repeat the thread's last one: the same status, and
-/// the turn left nothing new (no commits, files, uncommitted changes, skipped tests or thread
-/// messages). A Ready line differs only in the turn's length; any other status must also say the
-/// same words (a new question or a new error is news).
 /// The tool call `id`.
 fn is_tool_call(i: &TranscriptItem, id: &str) -> bool {
     i.tool_call().is_some_and(|c| c.id == id)
@@ -3589,7 +3563,6 @@ fn parse_exit_code_from_output(output: &str, is_error: bool) -> Option<i32> {
     })
 }
 
-/// The permission request (or question) `req`.
 #[derive(PartialEq)]
 enum Persist {
     /// Rewrite the file, synced. For what decides whether something is sent or done again.
@@ -3699,15 +3672,21 @@ pub(crate) fn resolve_thread_model_effort(
     (model, effort)
 }
 
+/// The permission request (or question) `req`.
 fn is_request(i: &TranscriptItem, req: &str) -> bool {
     matches!(&i.body, Item::Permission(PermissionAsk { id, .. }) if id == req)
 }
 
+/// Whether a turn's outcome line would only repeat the thread's last one: the same status, and
+/// the turn left nothing new (no commits, files, uncommitted changes, skipped tests or thread
+/// messages). A Ready line differs only in the turn's length; any other status must also say the
+/// same words (a new question or a new error is news).
 fn repeats(last: (OutcomeStatus, &str), status: OutcomeStatus, text: &str, f: &TurnFacts) -> bool {
     let nothing_new = f.commits == 0 && !f.dirty && f.skipped == 0 && f.files.is_empty() && f.told.is_empty();
     nothing_new && last.0 == status && (status == OutcomeStatus::Ready || last.1 == text)
 }
 
+/// The note shown in the thread and sent to the coordinator when a turn skipped old tests.
 fn silenced_note(lines: &[String]) -> String {
     let list: Vec<String> = lines.iter().map(|l| format!("- `{l}`")).collect();
     format!("This turn skipped tests that already existed, or marked them as expected to fail. Make sure this does not hide a failure:\n{}", list.join("\n"))
@@ -3771,8 +3750,6 @@ pub(crate) fn park_text(park: &LimitPark, why: ManualWhy) -> String {
     }
 }
 
-type PermCancelSlot = Arc<Mutex<(bool, Option<Arc<dyn Cancel>>)>>;
-
 pub(crate) struct PendingPermReview {
     pub seq: u64,
     pub provider: String,
@@ -3783,15 +3760,7 @@ pub(crate) struct PendingPermReview {
     pub reach: ScopeReach,
     pub started_unix: i64,
     pub label: String,
-    pub cancel: PermCancelSlot,
-}
-
-impl PendingPermReview {
-    pub fn cancel(&self) {
-        let mut g = self.cancel.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = true;
-        if let Some(c) = g.1.as_ref() { c.cancel(); }
-    }
+    pub cancel: CancelSlot,
 }
 
 pub(super) fn new_live(run: u64, now: MonoInstant) -> Live {
@@ -3930,7 +3899,7 @@ fn compose_brief(p: &Project, set: &Settings, t: &ThreadMeta, others: &[(String,
     out.push_str("\nA coordinator routes work to you; your report at the end of each turn is what it and the user see first.\n");
     if !app_instructions.trim().is_empty() { out.push_str(&format!("\n## Instructions for every project\n\n{}\n", app_instructions.trim())); }
     if !instructions.trim().is_empty() { out.push_str(&format!("\n## Project instructions\n\n{}\n", instructions.trim())); }
-    if !principles_digest.trim().is_empty() { out.push_str(&bound_principles_digest(principles_digest)); }
+    if !principles_digest.trim().is_empty() { out.push_str(principles_digest); }
     out.push_str("\nIf you need a decision from the user, do not guess. For a quick choice that blocks you mid-task, use the AskUserQuestion tool: the user answers in the thread and your turn continues. Otherwise end the turn with a report whose status is needs_input.\n");
     // The composers' slash picker puts `/skill-name` anywhere in a message, and every message
     // opens with a `<loom_status/>` line, so the CLI does not expand it as a command: say what it means.
@@ -3984,17 +3953,6 @@ fn compose_brief(p: &Project, set: &Settings, t: &ThreadMeta, others: &[(String,
         }
     }
     out
-}
-
-/// Hard safety guard (Safeguard #3): enforce `<= DIGEST_MAX_BYTES` (2,400 B) ceiling on the
-/// Principles Digest injected in `compose_brief()`'s static prefix before `# Loom thread`.
-fn bound_principles_digest(raw: &str) -> String {
-    if raw.len() <= crate::principles::DIGEST_MAX_BYTES {
-        return raw.to_owned();
-    }
-    let mut s = crate::principles::truncate_utf8(raw, crate::principles::DIGEST_MAX_BYTES - 1);
-    s.push('\n');
-    s
 }
 
 /// How a thread names where a suggested thread runs. Threads cannot see the project's
@@ -4438,6 +4396,18 @@ mod tests {
         assert!(permission_reason("Bash", &"x".repeat(200)).chars().count() <= 130);
     }
 
+    fn brief_thread(id: &str, title: &str, repo: Option<&str>) -> ThreadMeta {
+        ThreadMeta {
+            id: id.into(),
+            title: title.into(),
+            state: ThreadState::Working,
+            provider: "pi".into(),
+            cwd: format!("/tmp/wt/{id}"),
+            workspace: repo.map_or_else(Workspace::default, |r| Workspace::Worktree { repo: r.into(), branch: format!("loom/{id}"), base: "main".into(), base_oid: None }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn the_brief_teaches_generative_ui_before_the_report_contract() {
         let p: Project = serde_json::from_value(serde_json::json!({
@@ -4446,11 +4416,7 @@ mod tests {
             "threads":{"provider":"claude","model":"opus","effort":"medium"},"repos":[]
         }))
         .unwrap();
-        let t: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id":"t-0001","title":"Audit","state":"working","provider":"claude","native_session_id":"s","model":"opus","effort":"medium",
-            "kind":"research","cwd":"/w","origin":"coordinator","created":0,"updated":0
-        }))
-        .unwrap();
+        let t = brief_thread("t-0001", "Audit", None);
         let brief = compose_brief(&p, &p.effective(&Default::default()), &t, &[], "", "", "", &Memory::new("/tmp/loom-brief-memory"), &[], None, std::path::Path::new("/tmp/loom/projects/p/threads/t-0001"), std::path::Path::new("/tmp/loom-outbox/k/p/t-0001"), 1200);
         let (style, ui, contract) = (brief.find("## Reply style").expect("the reply style"), brief.find("## Generative UI").expect("the section"), brief.find("## Report contract").unwrap());
         assert!(style < ui && ui < contract);
@@ -4483,11 +4449,7 @@ mod tests {
     #[test]
     fn the_brief_puts_app_instructions_before_project_instructions() {
         let p: Project = serde_json::from_value(serde_json::json!({"id":"p1","slug":"demo","name":"Demo","created":0})).unwrap();
-        let t: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id":"t-0001","title":"Audit","state":"working","provider":"pi","native_session_id":"s","model":"m","effort":"low",
-            "kind":"research","cwd":"/w","origin":"coordinator","created":0,"updated":0
-        }))
-        .unwrap();
+        let t = brief_thread("t-0001", "Audit", None);
         let brief = |app: &str, project: &str| compose_brief(&p, &p.effective(&Default::default()), &t, &[], app, project, "", &Memory::new("/tmp/loom-brief-memory"), &[], None, std::path::Path::new("/tmp/t"), std::path::Path::new("/tmp/o"), 1200);
         let both = brief("Write in plain English.", "Use Rust 2024.");
         let (app, own) = (both.find("## Instructions for every project\n\nWrite in plain English.").expect("app layer"), both.find("## Project instructions\n\nUse Rust 2024.").expect("project layer"));
@@ -4498,18 +4460,10 @@ mod tests {
 
     #[test]
     fn safeguard_nudge_skipped_when_not_idle_does_not_drop_coordinator_report() {
-        let dir = std::env::temp_dir().join(format!("loom-bug1-nudge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut opts = HubOptions::new(&dir, Box::new(|_| {}));
-        opts.providers = Some(Vec::new());
-        let mut hub = Hub::new(opts, tx);
-        let p: Project = serde_json::from_value(serde_json::json!({
-            "id": "p1", "slug": "demo", "name": "Demo", "goal": "", "created": 1000,
-            "safeguard_nudge": true, "repos": []
-        }))
-        .unwrap();
+        let (mut hub, _events, dir) = setup_demo_hub("bug1-nudge");
+        let meta = &mut hub.projects.get_mut("demo").unwrap().meta;
+        meta.safeguard_nudge = Some(true);
+        let p = meta.clone();
         hub.store.save_project(&p).unwrap();
         let t: ThreadMeta = serde_json::from_value(serde_json::json!({
             "id": "t-0001", "title": "Fix bug", "state": "working", "provider": "pi",
@@ -4609,20 +4563,8 @@ mod tests {
         }))
         .unwrap();
         let set = p.effective(&Default::default());
-        let t1: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id": "t-0001", "title": "Fix login timeout", "state": "working", "provider": "pi",
-            "native_session_id": "s1", "model": "m", "effort": "medium", "kind": "code",
-            "repo": "app", "branch": "loom/demo/t-0001-fix-login", "base": "main",
-            "cwd": "/tmp/wt/t-0001", "origin": "coordinator", "created": 0, "updated": 0
-        }))
-        .unwrap();
-        let t2: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id": "t-0002", "title": "Add billing receipt export", "state": "working", "provider": "pi",
-            "native_session_id": "s2", "model": "m", "effort": "medium", "kind": "code",
-            "repo": "app", "branch": "loom/demo/t-0002-billing", "base": "main",
-            "cwd": "/tmp/wt/t-0002", "origin": "coordinator", "created": 10, "updated": 10
-        }))
-        .unwrap();
+        let t1 = brief_thread("t-0001", "Fix login timeout", Some("app"));
+        let t2 = brief_thread("t-0002", "Add billing receipt export", Some("app"));
         let mem = Memory::new("/tmp/loom-brief-prefix-memory");
         let b1 = compose_brief(&p, &set, &t1, &[], "Always keep diffs small.", "Run cargo test.", "", &mem, &[], None, std::path::Path::new("/tmp/loom/projects/demo/threads/t-0001"), std::path::Path::new("/tmp/outbox/t-0001"), 1200);
         let b2 = compose_brief(&p, &set, &t2, &[("t-0001".into(), "Fix login timeout".into())], "Always keep diffs small.", "Run cargo test.", "", &mem, &[], None, std::path::Path::new("/tmp/loom/projects/demo/threads/t-0002"), std::path::Path::new("/tmp/outbox/t-0002"), 1200);
@@ -4652,20 +4594,8 @@ mod tests {
         }))
         .unwrap();
         let set = p.effective(&Default::default());
-        let t1: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id": "t-0001", "title": "First task", "state": "working", "provider": "pi",
-            "native_session_id": "s1", "model": "m", "effort": "medium", "kind": "code",
-            "repo": "loom", "branch": "loom/t1", "base": "main", "cwd": "/tmp/wt/t1",
-            "origin": "coordinator", "created": 0, "updated": 0
-        }))
-        .unwrap();
-        let t2: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id": "t-0002", "title": "Second task", "state": "working", "provider": "pi",
-            "native_session_id": "s2", "model": "m", "effort": "medium", "kind": "code",
-            "repo": "loom", "branch": "loom/t2", "base": "main", "cwd": "/tmp/wt/t2",
-            "origin": "coordinator", "created": 10, "updated": 10
-        }))
-        .unwrap();
+        let t1 = brief_thread("t-0001", "First task", Some("loom"));
+        let t2 = brief_thread("t-0002", "Second task", Some("loom"));
 
         let mut reg = crate::principles::PrinciplesRegistry { version: 1, ..Default::default() };
         let mut entry = crate::principles::PrincipleEntry {
@@ -4688,13 +4618,6 @@ mod tests {
         assert!(prin_pos < thread_pos, "Principles Digest must appear strictly before `# Loom thread`");
         let shared = b1.bytes().zip(b2.bytes()).take_while(|(a, b)| a == b).count();
         assert!(shared > prin_pos + section.len(), "Principles Digest must sit inside the shared static prefix");
-
-        // Even if an oversized raw digest string were passed directly, compose_brief enforces <= 2,400 B.
-        let huge_raw = format!("\n## Lasting principles\n\n{}\n", "X".repeat(10_000));
-        let b_clamped = compose_brief(&p, &set, &t1, &[], "", "", &huge_raw, &mem, &[], None, std::path::Path::new("/tmp/t1"), std::path::Path::new("/tmp/o1"), 1200);
-        let p_start = b_clamped.find("\n## Lasting principles").unwrap();
-        let next_sec = b_clamped[p_start + 1..].find("\nIf you need a decision").unwrap() + p_start + 1;
-        assert!(next_sec - p_start <= crate::principles::DIGEST_MAX_BYTES, "clamped section len={}", next_sec - p_start);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

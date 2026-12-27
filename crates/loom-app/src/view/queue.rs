@@ -2801,7 +2801,7 @@ fn coordinator_line(s: &UiState, k: &Kit, p: &Project) -> El {
     let current = s.screen != Screen::Review && s.open_thread.is_none();
     // Not the status sentence: it is said once, above the coordinator's composer.
     let c = s.effective(p).coordinator;
-    let model = loom_engine::model_display(&c.provider, &c.model);
+    let model = loom_engine::model_display(&c.model);
     let sub = format!("Project conversation · {model}");
     let ink = if current { k.c.text_accent } else { k.c.text_muted };
     let mut head = row().w_full().gap(8.0).center_y().child(rune::icon(&theme::HUB, 12.0).color(ink).a11y_hidden()).child(text("Coordinator").font(k.ty.ui_medium).color(k.c.text_base)).child(spacer());

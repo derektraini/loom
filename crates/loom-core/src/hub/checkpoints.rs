@@ -143,6 +143,27 @@ fn seed_text(items: &[TranscriptItem]) -> String {
     }
 }
 
+/// A checkpoint of `t` as it stands, with no file snapshot yet.
+fn checkpoint_row(t: &ThreadMeta, id: u64, ts: i64, kind: &CheckpointKind, summary: &str, transcript_n: u64) -> Checkpoint {
+    Checkpoint {
+        id,
+        ts,
+        turn: t.turns,
+        kind: kind.clone(),
+        summary: clip(summary.lines().next().unwrap_or("").trim(), 140),
+        files_changed: 0,
+        transcript_n,
+        oid: None,
+        refname: None,
+        native_session_id: t.native_session_id.clone(),
+        session_turns: t.turns,
+        started: t.started,
+        cost_checkpoint_usd: t.cost_checkpoint_usd,
+        state: t.state.clone(),
+        provider: t.provider.clone(),
+    }
+}
+
 fn checkpoint_refname(slug: &str, tid: &str, turn: u32, kind: &CheckpointKind, id: u64) -> String {
     match kind {
         CheckpointKind::BeforeRevert => checkpoint::refname(slug, tid, turn, Some(id)),
@@ -233,7 +254,7 @@ impl Hub {
         if let Some(e) = res.err {
             self.toast(format!("Could not checkpoint the files of \"{}\": {e}", self.title_of(&res.slug, &res.tid)));
         }
-        if !self.has_thread_entry(&res.slug, &res.tid) {
+        if !self.has_thread(&res.slug, &res.tid) {
             return;
         }
         if let Some(tree) = res.tree {
@@ -252,10 +273,6 @@ impl Hub {
             // finishes so the next turn never edits the worktree mid-snapshot.
             self.start_queued();
         }
-    }
-
-    fn has_thread_entry(&self, slug: &str, tid: &str) -> bool {
-        self.projects.get(slug).is_some_and(|p| p.threads.contains_key(tid))
     }
 
     fn wait_checkpoint_barrier(&mut self) {
@@ -326,23 +343,7 @@ impl Hub {
                 let transcript_n = self.rt(slug, tid).and_then(|rt| rt.items.last().map(|i| i.n)).unwrap_or(0);
                 let refname = checkpoint_refname(slug, tid, t.turns, &kind, id);
                 let message = format!("Loom checkpoint: {slug}/{tid} {} (turn {})", kind.as_str(), t.turns);
-                let cp = Checkpoint {
-                    id,
-                    ts: now,
-                    turn: t.turns,
-                    kind: kind.clone(),
-                    summary: clip(summary.lines().next().unwrap_or("").trim(), 140),
-                    files_changed: 0,
-                    transcript_n,
-                    oid: None,
-                    refname: None,
-                    native_session_id: t.native_session_id.clone(),
-                    session_turns: t.turns,
-                    started: t.started,
-                    cost_checkpoint_usd: t.cost_checkpoint_usd,
-                    state: t.state.clone(),
-                    provider: t.provider.clone(),
-                };
+                let cp = checkpoint_row(&t, id, now, &kind, summary, transcript_n);
                 let worker = self.checkpoint_worker.get_or_insert_with(|| CheckpointWorker::spawn(self.tx.clone()));
                 if worker
                     .req_tx
@@ -394,23 +395,7 @@ impl Hub {
             },
             Err(_) => (None, None, 0),
         };
-        let cp = Checkpoint {
-            id,
-            ts: now,
-            turn: t.turns,
-            kind: kind.clone(),
-            summary: clip(summary.lines().next().unwrap_or("").trim(), 140),
-            files_changed,
-            transcript_n,
-            oid,
-            refname,
-            native_session_id: t.native_session_id.clone(),
-            session_turns: t.turns,
-            started: t.started,
-            cost_checkpoint_usd: t.cost_checkpoint_usd,
-            state: t.state.clone(),
-            provider: t.provider.clone(),
-        };
+        let cp = Checkpoint { oid, refname, files_changed, ..checkpoint_row(&t, id, now, &kind, summary, transcript_n) };
         if let Err(e) = self.store.append_jsonl(&self.checkpoints_path(slug, tid), &cp) {
             self.toast(format!("Could not record the checkpoint of \"{}\": {e}", t.title));
             return None;
@@ -516,11 +501,7 @@ impl Hub {
         let facts = self.git_facts(slug, t);
         if let Some(tm) = self.thread_mut(slug, tid) {
             let changed = facts.ahead > 0 || facts.dirty;
-            let keep_landed = tm.state.kind() == StateKind::Resolved && (tm.git.landed || tm.pr.as_ref().is_some_and(|p| p.state == crate::pr::PrState::Merged));
-            tm.git = facts;
-            if keep_landed {
-                tm.git.landed = true;
-            }
+            tm.set_git_facts(facts);
             if let ThreadState::ReadyForReview { why } | ThreadState::Idle { why } = &tm.state
                 && tm.branch().is_some()
             {
@@ -554,7 +535,7 @@ impl Hub {
         let last_of_session = rows.iter().filter(|c| c.native_session_id == cp.native_session_id).map(|c| c.session_turns).max().unwrap_or(cp.session_turns);
         let reuse = cp.session_turns == last_of_session;
         let restored_model = (reuse && !cp.provider.is_empty())
-            .then(|| self.projects.get(slug).and_then(|p| p.threads.get(tid)).map(|t| (t.provider.clone(), crate::handoff::model_for(&cp.provider, &t.model, "opus"), crate::handoff::effort_for(&cp.provider, &t.effort))))
+            .then(|| self.projects.get(slug).and_then(|p| p.threads.get(tid)).map(|t| (t.provider.clone(), crate::handoff::model_for(&t.model, "opus"), crate::handoff::effort_for(&t.effort))))
             .flatten();
         let last_n = target.last().map_or(0, |i| i.n);
         if let Some(t) = self.thread_mut(slug, tid) {

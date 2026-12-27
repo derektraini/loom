@@ -1,4 +1,4 @@
-//! Dream operations, deterministic linting, patch application, and curation logging.
+//! Dream operations, deterministic linting, and curation logging.
 
 use super::format::{
     clean_meta_value, clean_paths, clean_rejected, norm, render_sections, safe_file,
@@ -6,9 +6,9 @@ use super::format::{
 };
 use super::paths::{glob_match, normalize_rel};
 use super::types::{
-    effective_backfill_kind, should_auto_scope, CurationLogEntry, DreamOp, DreamReport,
-    HistoryBatch, MemoryKind, MemoryLintFinding, MemoryLintKind, MemoryPatch, MemoryTier, Section,
-    ARCHIVE_FILE, BACKFILL_FILES, CURATION_LOG, HOOK_MAX_CHARS, MAX_DREAM_OPS,
+    CurationLogEntry, DreamOp, DreamReport,
+    HistoryBatch, MemoryKind, MemoryLintFinding, MemoryLintKind, MemoryTier, Section,
+    ARCHIVE_FILE, CURATION_LOG, HOOK_MAX_CHARS, MAX_DREAM_OPS,
 };
 use super::{is_global_only_file, rollback_files, write_memory_file, Memory};
 use crate::model::clip;
@@ -486,60 +486,6 @@ impl Memory {
         }
         out.sort();
         out
-    }
-
-    /// Apply a batch of [`MemoryPatch`] operations into a shared [`HistoryBatch`].
-    pub fn apply_patches_in_batch(&self, patches: &[MemoryPatch], ts: i64, batch: &mut HistoryBatch) -> Result<usize> {
-        let mut by_file: std::collections::BTreeMap<String, Vec<(String, Vec<String>)>> = std::collections::BTreeMap::new();
-        let known = self.active_files();
-        for patch in patches {
-            match patch {
-                MemoryPatch::AddPaths { file, title, paths } => {
-                    let safe = safe_file(Some(file), None);
-                    if !known.contains(&safe) || !BACKFILL_FILES.contains(&safe.as_str()) {
-                        continue;
-                    }
-                    let cleaned = clean_paths(paths);
-                    if title.trim().is_empty() || cleaned.is_empty() {
-                        continue;
-                    }
-                    by_file.entry(safe).or_default().push((norm(title), cleaned));
-                }
-            }
-        }
-        let mut updated = 0usize;
-        for (file, ops) in by_file {
-            let mut sections = self.sections(&file);
-            let mut file_changed = false;
-            for (target_norm, add_paths) in ops {
-                if let Some(s) = sections.iter_mut().find(|s| norm(&s.title) == target_norm) {
-                    let kind = effective_backfill_kind(&file, &s.kind);
-                    if !should_auto_scope(&kind) {
-                        continue;
-                    }
-                    let before = s.paths.clone();
-                    let mut merged = s.paths.clone();
-                    for p in add_paths {
-                        if !merged.contains(&p) {
-                            merged.push(p);
-                        }
-                    }
-                    s.paths = clean_paths(&merged);
-                    if s.paths != before {
-                        file_changed = true;
-                        updated += 1;
-                    }
-                }
-            }
-            if file_changed {
-                self.snapshot_batch(&file, ts, batch)?;
-                write_atomic(&self.dir.join(&file), render_sections(&file, &sections).as_bytes())?;
-            }
-        }
-        if updated > 0 {
-            self.rebuild_index()?;
-        }
-        Ok(updated)
     }
 }
 

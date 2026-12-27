@@ -182,26 +182,6 @@ impl PrAttentionReason {
             PrAttentionReason::Conflicts => "Merge conflicts on GitHub".to_owned(),
         }
     }
-
-    /// Head-pinned dedup key so consumers notify once per new CI failure or review change at a
-    /// given PR head commit, and reset cleanly when a new head is pushed.
-    pub fn dedup_key(&self, pr_number: u64, head: Option<&str>) -> String {
-        let head_pin = head.map(str::trim).filter(|h| !h.is_empty()).unwrap_or("unknown");
-        match self {
-            PrAttentionReason::ChecksFailing { jobs } => {
-                format!("pr:{pr_number}:head:{head_pin}:checks_failing:{}", jobs.join(","))
-            }
-            PrAttentionReason::ChangesRequested => {
-                format!("pr:{pr_number}:head:{head_pin}:changes_requested")
-            }
-            PrAttentionReason::UnresolvedThreads { count } => {
-                format!("pr:{pr_number}:head:{head_pin}:unresolved_threads:{count}")
-            }
-            PrAttentionReason::Conflicts => {
-                format!("pr:{pr_number}:head:{head_pin}:conflicts")
-            }
-        }
-    }
 }
 
 /// One-time terminal lifecycle notice for a PR that was merged or closed on GitHub.
@@ -261,11 +241,10 @@ pub struct PrAttention {
 /// a [`PullRequest`] against [`PrNoticeState`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrAttentionDelta {
-    /// Newly observed attention reasons (with their head-pinned dedup keys) not yet notified.
-    pub new_reasons: Vec<(PrAttentionReason, String)>,
-    /// One-time terminal notice (with its dedup key) if the PR is merged or closed and has not
-    /// been announced yet.
-    pub terminal: Option<(PrTerminalNotice, String)>,
+    /// Newly observed attention reasons not yet notified.
+    pub new_reasons: Vec<PrAttentionReason>,
+    /// One-time terminal notice if the PR is merged or closed and has not been announced yet.
+    pub terminal: Option<PrTerminalNotice>,
 }
 
 impl PrAttentionDelta {
@@ -278,7 +257,7 @@ impl PrAttentionDelta {
         if self.new_reasons.is_empty() {
             return None;
         }
-        Some(self.new_reasons.iter().map(|(r, _)| r.label()).collect::<Vec<_>>().join(" · "))
+        Some(self.new_reasons.iter().map(PrAttentionReason::label).collect::<Vec<_>>().join(" · "))
     }
 }
 
@@ -330,55 +309,44 @@ impl PrNoticeState {
                 self.max_unresolved_threads = 0;
             }
             let head_pin = self.last_head.as_deref().unwrap_or("unknown");
+            let key = |what: &str| format!("pr:{}:head:{head_pin}:{what}", pr.number);
             // If a prior ChangesRequested cleared (e.g. reviewer approved), clear its key so a
             // subsequent ChangesRequested on the same head notifies once as a new review change.
             if !attn.reasons.contains(&PrAttentionReason::ChangesRequested) {
-                let cr_key = PrAttentionReason::ChangesRequested.dedup_key(pr.number, self.last_head.as_deref());
+                let cr_key = key("changes_requested");
                 self.notified_attention.retain(|k| k != &cr_key);
             }
+            let notified = &mut self.notified_attention;
+            let mut is_new = |what: &str| {
+                let k = key(what);
+                let new = !notified.contains(&k);
+                if new {
+                    notified.push(k);
+                }
+                new
+            };
             for reason in attn.reasons {
-                match reason {
-                    PrAttentionReason::ChecksFailing { jobs } => {
-                        let mut new_jobs = Vec::new();
-                        for job in jobs {
-                            let job_key = format!("pr:{}:head:{head_pin}:checks_failing:{job}", pr.number);
-                            if !self.notified_attention.contains(&job_key) {
-                                self.notified_attention.push(job_key);
-                                new_jobs.push(job);
-                            }
-                        }
-                        if !new_jobs.is_empty() {
-                            let new_reason = PrAttentionReason::ChecksFailing { jobs: new_jobs };
-                            let key = new_reason.dedup_key(pr.number, self.last_head.as_deref());
-                            delta.new_reasons.push((new_reason, key));
-                        }
+                let reason = match reason {
+                    PrAttentionReason::ChecksFailing { mut jobs } => {
+                        jobs.retain(|job| is_new(&format!("checks_failing:{job}")));
+                        (!jobs.is_empty()).then_some(PrAttentionReason::ChecksFailing { jobs })
                     }
                     PrAttentionReason::UnresolvedThreads { count } => {
-                        if count > self.max_unresolved_threads {
-                            self.max_unresolved_threads = count;
-                            let r = PrAttentionReason::UnresolvedThreads { count };
-                            let key = r.dedup_key(pr.number, self.last_head.as_deref());
-                            if !self.notified_attention.contains(&key) {
-                                self.notified_attention.push(key.clone());
-                            }
-                            delta.new_reasons.push((r, key));
-                        }
+                        let more = count > self.max_unresolved_threads;
+                        self.max_unresolved_threads = count.max(self.max_unresolved_threads);
+                        more.then_some(reason)
                     }
-                    other @ (PrAttentionReason::ChangesRequested | PrAttentionReason::Conflicts) => {
-                        let key = other.dedup_key(pr.number, self.last_head.as_deref());
-                        if !self.notified_attention.contains(&key) {
-                            self.notified_attention.push(key.clone());
-                            delta.new_reasons.push((other, key));
-                        }
-                    }
-                }
+                    PrAttentionReason::ChangesRequested => is_new("changes_requested").then_some(reason),
+                    PrAttentionReason::Conflicts => is_new("conflicts").then_some(reason),
+                };
+                delta.new_reasons.extend(reason);
             }
         } else if let Some(notice) = attn.terminal {
             let key = notice.dedup_key(pr.number);
             if !self.notified_terminal.contains(&key) {
-                self.notified_terminal.push(key.clone());
+                self.notified_terminal.push(key);
                 self.pending_worker_notice = Some(notice.worker_notice(pr.number));
-                delta.terminal = Some((notice, key));
+                delta.terminal = Some(notice);
             }
         }
         delta
@@ -610,11 +578,6 @@ pub fn find_gh_with(override_bin: Option<&Path>) -> Result<PathBuf> {
         Some(r) => bail!("The GitHub CLI was not found at {} ({}).", r.path.display(), r.source),
         None => bail!("The GitHub CLI (gh) is not installed. Install it (brew install gh), run gh auth login, then try again."),
     }
-}
-
-/// Locate `gh`, or say plainly that it is missing.
-pub fn find_gh() -> Result<PathBuf> {
-    find_gh_with(None)
 }
 
 fn gh_command(bin: &Path, cwd: &Path, args: &[&str], host: Option<&str>) -> Command {
@@ -3547,21 +3510,19 @@ exit 2
 
     #[test]
     fn head_pinned_attention_dedup_and_one_time_terminal_notice() {
+        let failing = |job: &str| PrAttentionReason::ChecksFailing { jobs: vec![job.into()] };
         let mut state = PrNoticeState::default();
         let mut pr = sample_attention_pr();
 
         let d1 = state.diff_and_record(&pr);
-        assert_eq!(d1.new_reasons.len(), 2);
-        assert_eq!(d1.new_reasons[0].1, "pr:42:head:head-a:checks_failing:clippy");
-        assert_eq!(d1.new_reasons[1].1, "pr:42:head:head-a:changes_requested");
+        assert_eq!(d1.new_reasons, [failing("clippy"), PrAttentionReason::ChangesRequested]);
+        assert_eq!(state.notified_attention, ["pr:42:head:head-a:checks_failing:clippy", "pr:42:head:head-a:changes_requested"]);
         assert_eq!(d1.terminal, None);
         assert!(state.diff_and_record(&pr).is_empty());
 
         pr.failing_checks = vec!["clippy".into(), "test".into()];
         let d2 = state.diff_and_record(&pr);
-        assert_eq!(d2.new_reasons.len(), 1);
-        assert_eq!(d2.new_reasons[0].0, PrAttentionReason::ChecksFailing { jobs: vec!["test".into()] });
-        assert_eq!(d2.new_reasons[0].1, "pr:42:head:head-a:checks_failing:test");
+        assert_eq!(d2.new_reasons, [failing("test")]);
 
         pr.failing_checks = vec!["test".into()];
         assert!(state.diff_and_record(&pr).is_empty());
@@ -3570,31 +3531,27 @@ exit 2
         assert!(state.diff_and_record(&pr).is_empty());
         pr.review = Some("Changes requested".into());
         let d_cr = state.diff_and_record(&pr);
-        assert_eq!(d_cr.new_reasons.len(), 1);
-        assert_eq!(d_cr.new_reasons[0].0, PrAttentionReason::ChangesRequested);
+        assert_eq!(d_cr.new_reasons, [PrAttentionReason::ChangesRequested]);
         assert!(state.diff_and_record(&pr).is_empty());
 
         pr.unresolved_threads = 3;
-        assert_eq!(state.diff_and_record(&pr).new_reasons[0].0, PrAttentionReason::UnresolvedThreads { count: 3 });
+        assert_eq!(state.diff_and_record(&pr).new_reasons, [PrAttentionReason::UnresolvedThreads { count: 3 }]);
         pr.unresolved_threads = 2;
         assert!(state.diff_and_record(&pr).is_empty(), "resolving a thread must not re-notify");
         pr.unresolved_threads = 4;
-        assert_eq!(state.diff_and_record(&pr).new_reasons[0].0, PrAttentionReason::UnresolvedThreads { count: 4 });
+        assert_eq!(state.diff_and_record(&pr).new_reasons, [PrAttentionReason::UnresolvedThreads { count: 4 }]);
 
         pr.head = Some("head-b".into());
         pr.failing_checks = vec!["clippy".into()];
         pr.unresolved_threads = 1;
         let d3 = state.diff_and_record(&pr);
-        assert_eq!(d3.new_reasons.len(), 3);
-        assert_eq!(d3.new_reasons[0].1, "pr:42:head:head-b:checks_failing:clippy");
-        assert_eq!(d3.new_reasons[1].1, "pr:42:head:head-b:changes_requested");
-        assert_eq!(d3.new_reasons[2].1, "pr:42:head:head-b:unresolved_threads:1");
+        assert_eq!(d3.new_reasons, [failing("clippy"), PrAttentionReason::ChangesRequested, PrAttentionReason::UnresolvedThreads { count: 1 }]);
         assert!(state.diff_and_record(&pr).is_empty());
 
         pr.state = PrState::Merged;
         let d4 = state.diff_and_record(&pr);
         assert!(d4.new_reasons.is_empty());
-        assert_eq!(d4.terminal, Some((PrTerminalNotice::Merged, "pr:42:merged".into())));
+        assert_eq!(d4.terminal, Some(PrTerminalNotice::Merged));
         assert!(state.pending_worker_notice.as_deref().is_some_and(|n| n.contains("PR #42") || n.contains("#42")));
         assert!(state.diff_and_record(&pr).is_empty());
 

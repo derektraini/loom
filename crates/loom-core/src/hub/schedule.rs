@@ -909,14 +909,8 @@ mod tests {
                 rt.outbox.clear();
             }
             let live = p.live.entry(tid.to_owned()).or_insert_with(|| Live {
-                session: None, run: 1, pgid: 0, in_turn: true, idle_since: None, stream: StreamBuf::new(MonoInstant::ZERO),
-                rules: HashMap::new(), scopes: HashMap::new(), stderr_tail: VecDeque::new(), preparing: false, pending_turns: 1,
-                gap_since: None, steering: VecDeque::new(), action: "Working".into(), action_since: t0, turn_started: t0,
-                turn_started_mono: Some(MonoInstant::ZERO), last_event: t0, stop_deadline: None, progress_at: t0,
-                api_retry: None, running: Vec::new(), planned_wait: None, read_roots: Vec::new(), write_roots: Vec::new(),
-                requested_effort: None, session_cost_usd: 0.0, tool_started_at: HashMap::new(), loop_guard: Default::default(),
-                denials: Default::default(), pending_writes: HashMap::new(), turn_declared_writes: Vec::new(),
-                turn_declared_omitted: 0, perm_reviews: HashMap::new(), perm_review_seq: 0,
+                pending_turns: 1, action: "Working".into(), action_since: t0, turn_started_mono: Some(MonoInstant::ZERO),
+                ..super::super::threads::new_live(1, MonoInstant::ZERO)
             });
             live.run = 1;
             live.preparing = false;

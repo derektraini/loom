@@ -272,9 +272,6 @@ impl Hub {
         }
     }
 
-    /// Single gated entry point for approving or dismissing a [`RemoteOpRecord`].
-    /// Enforces master switch (`pull_requests`), hard Safeguards gating (zero bypass), Draft PR
-    /// refusal, land-order holds, single-flight per repo, and exact OID pin re-verification.
     fn validate_remote_thread_gates(&mut self, slug: &str, rec: &RemoteOpRecord, repo_meta: &crate::model::Repo) -> bool {
         let Some(tid) = rec.thread.as_deref() else { return false };
         self.flush_checkpoints_for(slug, tid);
@@ -386,6 +383,9 @@ impl Hub {
         });
     }
 
+    /// Single gated entry point for approving or dismissing a [`RemoteOpRecord`].
+    /// Enforces master switch (`pull_requests`), hard Safeguards gating (zero bypass), Draft PR
+    /// refusal, land-order holds, single-flight per repo, and exact OID pin re-verification.
     pub(crate) fn respond_remote(&mut self, slug: &str, op_id: &str, approve: bool) {
         let mut ops = self.store.remote_ops(slug);
         let Some(idx) = ops.iter().position(|o| o.id == op_id) else { return };

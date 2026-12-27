@@ -238,7 +238,7 @@ fn extract_paths_finds_repo_paths_and_skips_urls_numbers_and_skills() {
 #[test]
 fn scoped_paths_and_rejected_alternatives_round_trip_and_sanitize() {
     let m = mem("mem_scoped_rt");
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Path-scoped memory",
         "Entries carry optional paths and rejected_alternatives.",
@@ -249,7 +249,6 @@ fn scoped_paths_and_rejected_alternatives_round_trip_and_sanitize() {
             rejected_alternatives: &["SQLite index, which breaks plain-Markdown undo".into(), "Drop old entries | loses history".into()],
             ..Default::default()
         },
-        None,
         10,
     )
     .unwrap();
@@ -284,7 +283,7 @@ fn brief_index_prioritizes_matching_scoped_entries_and_enforces_8kb_budget() {
     assert!(m.over_budget());
 
     // Add a matching path-scoped pitfall and an unrelated path-scoped pitfall.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Memory index must stay bounded",
         "Use brief_index with INDEX_MAX_CHARS.",
@@ -295,11 +294,10 @@ fn brief_index_prioritizes_matching_scoped_entries_and_enforces_8kb_budget() {
             rejected_alternatives: &["Raise INDEX_MAX_CHARS to 50 KB".into()],
             ..Default::default()
         },
-        None,
         2,
     )
     .unwrap();
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Theme dark mode override",
         "Unrelated UI pitfall.",
@@ -309,7 +307,6 @@ fn brief_index_prioritizes_matching_scoped_entries_and_enforces_8kb_budget() {
             paths: &["crates/loom-app/src/theme.rs".into()],
             ..Default::default()
         },
-        None,
         3,
     )
     .unwrap();
@@ -334,13 +331,12 @@ fn update_block_scoped_never_reports_removed_for_scope_or_budget_dropouts() {
     for i in 0..20 {
         m.remember_with_meta("decisions.md", &format!("Global {i:02}"), "body", MemoryKind::Decision, SectionMeta { hook: Some(&format!("global hook {i:02} padding text")), ..Default::default() }, i + 1).unwrap();
     }
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Scoped Hub Rule",
         "detail",
         MemoryKind::Pitfall,
         SectionMeta { hook: Some("hub threads pitfall"), paths: &["crates/loom-core/src/hub/**".into()], ..Default::default() },
-        None,
         100,
     )
     .unwrap();
@@ -375,13 +371,12 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
     for i in 0..10 {
         m.remember_with_meta("decisions.md", &format!("Global {i:02}"), "body", MemoryKind::Decision, SectionMeta { hook: Some(&format!("global hook {i:02} padding text")), ..Default::default() }, i + 1).unwrap();
     }
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Scoped Hub Rule",
         "detail",
         MemoryKind::Pitfall,
         SectionMeta { hook: Some("initial hub hook"), paths: &["crates/loom-core/src/hub/**".into()], ..Default::default() },
-        None,
         50,
     )
     .unwrap();
@@ -391,7 +386,7 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
     assert!(seen1.contains("Scoped Hub Rule") && seen1.contains("Global 09"), "{seen1}");
 
     // Edit Scoped Hub Rule's hook and rejected_alternatives AND narrow its paths out of scope.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Scoped Hub Rule",
         "detail",
@@ -402,12 +397,11 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
             rejected_alternatives: &["Old approach".into()],
             ..Default::default()
         },
-        None,
         60,
     )
     .unwrap();
     // Also edit a global entry that was previously seen, then push it over budget with a small cap.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Global 09",
         "body",
@@ -417,7 +411,6 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
             rejected_alternatives: &["Rejected global alt".into()],
             ..Default::default()
         },
-        None,
         61,
     )
     .unwrap();
@@ -431,7 +424,7 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
 
     // Over-budget edited entry ("Global 09" under a 250-char budget after adding a matching scoped entry)
     // must NOT emit `removed:` when rewritten again while over budget.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Global 09",
         "body",
@@ -441,7 +434,6 @@ fn update_block_scoped_never_reports_removed_when_out_of_scope_or_over_budget_en
             rejected_alternatives: &["Another rejected alt".into()],
             ..Default::default()
         },
-        None,
         62,
     )
     .unwrap();
@@ -471,13 +463,12 @@ fn assert_all_heavy_buckets_keep_reserved_quota() {
         m2.write_file(file, &body, 1).unwrap();
     }
     for i in 0..40 {
-        m2.remember_with_meta_and_tier(
+        m2.remember_with_meta(
             "reference.md",
             &format!("Scoped {i:02}"),
             "detail",
             MemoryKind::Reference,
             SectionMeta { hook: Some(&format!("scoped entry {i:02} padding text for quota fairness")), paths: &["crates/loom-core/**".into()], ..Default::default() },
-            None,
             100 + i,
         )
         .unwrap();
@@ -501,13 +492,12 @@ fn brief_index_reserves_quotas_and_orders_global_pitfalls_and_decisions_newest_f
         ));
     }
     m.write_file("decisions.md", &big_decisions, 1).unwrap();
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Decision 000 with descriptive title",
         "Body 0.",
         MemoryKind::Decision,
-        SectionMeta { hook: Some("Summary of decision 000 taking up realistic space in the memory index"), ..Default::default() },
-        Some(MemoryTier::Core),
+        SectionMeta { hook: Some("Summary of decision 000 taking up realistic space in the memory index"), tier: Some(MemoryTier::Core), ..Default::default() },
         2,
     )
     .unwrap();
@@ -516,13 +506,12 @@ fn brief_index_reserves_quotas_and_orders_global_pitfalls_and_decisions_newest_f
     for i in 0..10 {
         m.remember_with_meta("pitfalls.md", &format!("Pitfall {i:02}"), "detail", MemoryKind::Pitfall, SectionMeta { hook: Some(&format!("pitfall summary {i:02} with context")), ..Default::default() }, 10 + i).unwrap();
     }
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Scoped Memory Rule",
         "detail",
         MemoryKind::Pitfall,
         SectionMeta { hook: Some("specific to memory.rs"), paths: &["crates/loom-core/src/memory.rs".into()], ..Default::default() },
-        None,
         30,
     )
     .unwrap();
@@ -552,13 +541,12 @@ fn archive_tier_stays_on_disk_but_is_excluded_from_index_and_brief() {
     assert!(!raw_before.contains("tier="), "active entries should omit tier=: {raw_before}");
 
     // Archive the old decision.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Old Historical Choice",
         "Historical context still searchable on disk.",
         MemoryKind::Decision,
-        SectionMeta { hook: Some("superseded choice"), ..Default::default() },
-        Some(MemoryTier::Archive),
+        SectionMeta { hook: Some("superseded choice"), tier: Some(MemoryTier::Archive), ..Default::default() },
         3,
     )
     .unwrap();
@@ -588,15 +576,15 @@ fn archive_tier_stays_on_disk_but_is_excluded_from_index_and_brief() {
 }
 
 #[test]
-fn remember_with_meta_and_tier_preserves_existing_archive_and_core_tiers() {
+fn remember_with_meta_preserves_existing_archive_and_core_tiers() {
     let m = mem("mem_preserve_tier");
-    m.remember_with_meta_and_tier("decisions.md", "Archived Rule", "Original archived body.", MemoryKind::Decision, SectionMeta { hook: Some("old hook"), ..Default::default() }, Some(MemoryTier::Archive), 1).unwrap();
-    m.remember_with_meta_and_tier("decisions.md", "Core Rule", "Original core body.", MemoryKind::Decision, SectionMeta { hook: Some("core hook"), ..Default::default() }, Some(MemoryTier::Core), 3).unwrap();
+    m.remember_with_meta("decisions.md", "Archived Rule", "Original archived body.", MemoryKind::Decision, SectionMeta { hook: Some("old hook"), tier: Some(MemoryTier::Archive), ..Default::default() }, 1).unwrap();
+    m.remember_with_meta("decisions.md", "Core Rule", "Original core body.", MemoryKind::Decision, SectionMeta { hook: Some("core hook"), tier: Some(MemoryTier::Core), ..Default::default() }, 3).unwrap();
 
     // Re-remembering an archived entry updates its hook/content without reviving it to Active.
-    m.remember_with_meta_and_tier("decisions.md", "Archived Rule", "Updated archived body.", MemoryKind::Decision, SectionMeta { hook: Some("updated archived hook"), ..Default::default() }, None, 5).unwrap();
+    m.remember_with_meta("decisions.md", "Archived Rule", "Updated archived body.", MemoryKind::Decision, SectionMeta { hook: Some("updated archived hook"), ..Default::default() }, 5).unwrap();
     // Re-remembering a core entry updates its hook/content without dropping its Core tier.
-    m.remember_with_meta_and_tier("decisions.md", "Core Rule", "Updated core body.", MemoryKind::Decision, SectionMeta { hook: Some("updated core hook"), ..Default::default() }, None, 6).unwrap();
+    m.remember_with_meta("decisions.md", "Core Rule", "Updated core body.", MemoryKind::Decision, SectionMeta { hook: Some("updated core hook"), ..Default::default() }, 6).unwrap();
 
     let secs = m.sections("decisions.md");
     let archived = secs.iter().find(|s| s.title == "Archived Rule").unwrap();
@@ -614,17 +602,16 @@ fn remember_with_meta_and_tier_preserves_existing_archive_and_core_tiers() {
 }
 
 #[test]
-fn remember_with_meta_and_tier_is_a_single_snapshot() {
+fn remember_with_meta_is_a_single_snapshot() {
     let m = mem("mem_single_snap_tier");
     m.remember_with_meta("decisions.md", "Existing", "Initial body.", MemoryKind::Decision, SectionMeta { hook: Some("initial"), ..Default::default() }, 1).unwrap();
     let before_hist = m.history_len();
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Existing",
         "Archived body.",
         MemoryKind::Decision,
-        SectionMeta { hook: Some("archived hook"), ..Default::default() },
-        Some(MemoryTier::Archive),
+        SectionMeta { hook: Some("archived hook"), tier: Some(MemoryTier::Archive), ..Default::default() },
         2,
     )
     .unwrap();
@@ -651,7 +638,7 @@ fn brief_index_pinned_prefix_stays_invariant_when_preferences_overflow_quota() {
     for i in 0..5 {
         m.remember_with_meta("requirements.md", &format!("Requirement {i:02}"), "body", MemoryKind::Requirement, SectionMeta { hook: Some(&format!("requirement {i:02} rule")), ..Default::default() }, 10 + i).unwrap();
     }
-    m.remember_with_meta_and_tier("decisions.md", "Core Anchor", "body", MemoryKind::Decision, SectionMeta { hook: Some("always pinned at end of prefix"), ..Default::default() }, Some(MemoryTier::Core), 20).unwrap();
+    m.remember_with_meta("decisions.md", "Core Anchor", "body", MemoryKind::Decision, SectionMeta { hook: Some("always pinned at end of prefix"), tier: Some(MemoryTier::Core), ..Default::default() }, 20).unwrap();
     // Start with 100 decisions so brief_index is over budget before and after.
     let mut decs = m.read("decisions.md");
     for i in 0..100 {
@@ -713,7 +700,7 @@ fn brief_index_and_memory_index_preserve_cache_stable_prefix_when_new_entries_ar
     let m = mem("mem_cache_prefix");
     m.remember_with_meta("preferences.md", "Use STE100", "Prefer STE100.", MemoryKind::Preference, SectionMeta { hook: Some("short active sentences"), ..Default::default() }, 1).unwrap();
     m.remember_with_meta("requirements.md", "No network in tests", "Keep tests offline.", MemoryKind::Requirement, SectionMeta { hook: Some("tests run offline"), ..Default::default() }, 2).unwrap();
-    m.remember_with_meta_and_tier("decisions.md", "Core Architecture", "Hub owns all state.", MemoryKind::Decision, SectionMeta { hook: Some("hub is single writer"), ..Default::default() }, Some(MemoryTier::Core), 3).unwrap();
+    m.remember_with_meta("decisions.md", "Core Architecture", "Hub owns all state.", MemoryKind::Decision, SectionMeta { hook: Some("hub is single writer"), tier: Some(MemoryTier::Core), ..Default::default() }, 3).unwrap();
     m.remember_with_meta("decisions.md", "Decision 1", "body", MemoryKind::Decision, SectionMeta { hook: Some("first active decision"), ..Default::default() }, 5).unwrap();
 
     let brief_before = m.brief_index(&[], INDEX_MAX_CHARS);
@@ -754,7 +741,7 @@ fn update_block_scoped_is_monotonic_under_recency_eviction_and_archiving() {
     assert!(!b2.contains("removed:"), "recency eviction must never report removed: {b2}");
 
     // Turn 3: archiving Dec 09 excludes it from brief_index but keeps it on disk -> no removed:.
-    m.remember_with_meta_and_tier("decisions.md", "Dec 09", "body", MemoryKind::Decision, SectionMeta { hook: Some("decision hook 09 padding text"), ..Default::default() }, Some(MemoryTier::Archive), 21).unwrap();
+    m.remember_with_meta("decisions.md", "Dec 09", "body", MemoryKind::Decision, SectionMeta { hook: Some("decision hook 09 padding text"), tier: Some(MemoryTier::Archive), ..Default::default() }, 21).unwrap();
     let cur3 = m.brief_index(&[], 420);
     assert!(!cur3.contains("Dec 09"), "archived entry leaves brief_index");
     let (block3, seen3) = m.update_block_scoped(&seen2, &cur3);
@@ -834,13 +821,12 @@ fn brief_index_exact_budget_boundary_includes_all_and_one_byte_less_truncates_cl
     );
 
     // Exact boundary when a non-matching path-scoped entry forces a path-scoped footer.
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Unrelated scoped rule",
         "Body.",
         MemoryKind::Pitfall,
         SectionMeta { hook: Some("only for theme.rs"), paths: &["crates/loom-app/src/theme.rs".into()], ..Default::default() },
-        None,
         10,
     )
     .unwrap();
@@ -970,114 +956,6 @@ fn suggest_candidate_paths_scopes_code_kinds_and_keeps_preferences_and_requireme
         &[],
     );
     assert_eq!(from_text, vec!["crates/loom-app/src/**", "scripts/**"]);
-}
-
-#[test]
-fn apply_patches_in_batch_applies_add_paths_and_skips_preferences_and_requirements() {
-    let m = mem("mem_patches_in_batch");
-    m.remember_with_meta(
-        "decisions.md",
-        "Hub thread reports auto-scope candidates",
-        "Implemented in `crates/loom-core/src/hub/threads.rs` and `crates/loom-core/src/hub/maint.rs`.",
-        MemoryKind::Decision,
-        SectionMeta { hook: Some("auto-scope remember candidates from worktree diff"), ..Default::default() },
-        1,
-    )
-    .unwrap();
-    m.remember_with_meta(
-        "reference.md",
-        "Crate checks module",
-        "Uses `loom_core::checks` (not `std::fs` or `serde::Serialize`) and `view/settings.rs`.",
-        MemoryKind::Reference,
-        SectionMeta { hook: Some("loom_core::checks drives merge safeguards"), ..Default::default() },
-        3,
-    )
-    .unwrap();
-    m.remember_with_meta(
-        "preferences.md",
-        "Short sentences",
-        "Even when editing `crates/loom-core/src/memory.rs`, keep prose short.",
-        MemoryKind::Preference,
-        SectionMeta { hook: Some("write in STE100"), ..Default::default() },
-        4,
-    )
-    .unwrap();
-    m.remember_with_meta(
-        "requirements.md",
-        "Canonical repo only",
-        "Enforced by `scripts/check_repo_hygiene.py`.",
-        MemoryKind::Requirement,
-        SectionMeta { hook: Some("never push to github.com"), ..Default::default() },
-        5,
-    )
-    .unwrap();
-
-    let patches = vec![
-        MemoryPatch::AddPaths {
-            file: "decisions.md".into(),
-            title: "Hub thread reports auto-scope candidates".into(),
-            paths: vec!["crates/loom-core/src/hub/**".into()],
-        },
-        MemoryPatch::AddPaths {
-            file: "reference.md".into(),
-            title: "Crate checks module".into(),
-            paths: vec!["**/view/**".into(), "crates/loom-core/**".into()],
-        },
-        MemoryPatch::AddPaths {
-            file: "preferences.md".into(),
-            title: "Short sentences".into(),
-            paths: vec!["crates/loom-core/src/**".into()],
-        },
-        MemoryPatch::AddPaths {
-            file: "requirements.md".into(),
-            title: "Canonical repo only".into(),
-            paths: vec!["scripts/**".into()],
-        },
-    ];
-
-    // Verify JSON wire format of `add_paths` patch operation.
-    let json = serde_json::to_value(&patches[0]).unwrap();
-    assert_eq!(json["op"], "add_paths");
-    assert_eq!(serde_json::from_value::<MemoryPatch>(json).unwrap(), patches[0]);
-
-    // Applying patches updates only allowed files and ignores any attempt to scope preferences/requirements.
-    let updated = m.apply_patches_in_batch(&patches, 10, &mut HistoryBatch::new()).unwrap();
-    assert_eq!(updated, 2);
-
-    let dec = m.sections("decisions.md");
-    assert_eq!(dec[0].paths, vec!["crates/loom-core/src/hub/**"]);
-    let ref_sec = m.sections("reference.md");
-    assert_eq!(ref_sec[0].paths, vec!["**/view/**", "crates/loom-core/**"]);
-    assert!(m.sections("preferences.md")[0].paths.is_empty(), "preferences.md must stay global");
-    assert!(m.sections("requirements.md")[0].paths.is_empty(), "requirements.md must stay global");
-    assert!(m.index().contains("[paths: crates/loom-core/src/hub/**]"));
-    assert!(m.history_len() >= 1);
-}
-
-#[test]
-fn legacy_unset_kind_entries_inherit_file_category_for_patches() {
-    let m = mem("mem_legacy_unset");
-    // Legacy sections without `<!-- loom: kind=... -->` parse with `MemoryKind::Unset`.
-    m.write_file("decisions.md", "# Decisions\n\n## Legacy hub rule\n\nLives in `crates/loom-core/src/hub/threads.rs`.\n", 1).unwrap();
-    m.write_file("preferences.md", "# Preferences\n\n## Legacy pref\n\nMentions `crates/loom-core/src/hub/threads.rs`.\n", 2).unwrap();
-    assert_eq!(m.sections("decisions.md")[0].kind, MemoryKind::Unset);
-    assert_eq!(m.sections("preferences.md")[0].kind, MemoryKind::Unset);
-
-    let patches = vec![
-        MemoryPatch::AddPaths {
-            file: "decisions.md".into(),
-            title: "Legacy hub rule".into(),
-            paths: vec!["crates/loom-core/src/hub/**".into()],
-        },
-        MemoryPatch::AddPaths {
-            file: "preferences.md".into(),
-            title: "Legacy pref".into(),
-            paths: vec!["crates/loom-core/src/hub/**".into()],
-        },
-    ];
-    assert_eq!(m.apply_patches_in_batch(&patches, 3, &mut HistoryBatch::new()).unwrap(), 1);
-    assert_eq!(m.sections("decisions.md")[0].paths, vec!["crates/loom-core/src/hub/**"]);
-    assert!(m.sections("preferences.md")[0].paths.is_empty(), "legacy preferences stay global");
 }
 
 #[test]
@@ -1238,7 +1116,7 @@ fn forget_never_resurfaces_in_search_while_curation_drops_stay_searchable_and_ed
 #[test]
 fn search_matches_topics_hubs_and_archives_case_insensitively_with_ranking() {
     let m = mem("mem_search");
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Commits are signed once, at Land",
         "Threads auto-push unsigned commits and Loom signs once at Land.",
@@ -1249,7 +1127,6 @@ fn search_matches_topics_hubs_and_archives_case_insensitively_with_ranking() {
             rejected_alternatives: &["Sign every worker commit as it is made".into()],
             ..Default::default()
         },
-        None,
         1,
     )
     .unwrap();
@@ -1433,8 +1310,8 @@ fn infer_candidate_provenance_matches_normalized_title_only() {
 
 fn seed_dream_ops_fixture() -> (Memory, Vec<DreamOp>) {
     let m = mem("mem_dream_all");
-    m.remember_with_meta_and_tier("pitfalls.md", "UTC note A", "Run tests with TZ=UTC.", MemoryKind::Pitfall, SectionMeta { hook: Some("long hook for utc note A"), paths: &["crates/loom-core/src/time.rs".into()], rejected_alternatives: &["Use local timezone".into()], ..Default::default() }, None, 1).unwrap();
-    m.remember_with_meta_and_tier("pitfalls.md", "UTC note B", "Also set TZ=UTC in CI.", MemoryKind::Pitfall, SectionMeta { hook: Some("duplicate utc note"), paths: &["scripts/verify.py".into()], rejected_alternatives: &["Mock clock globally".into()], ..Default::default() }, None, 2).unwrap();
+    m.remember_with_meta("pitfalls.md", "UTC note A", "Run tests with TZ=UTC.", MemoryKind::Pitfall, SectionMeta { hook: Some("long hook for utc note A"), paths: &["crates/loom-core/src/time.rs".into()], rejected_alternatives: &["Use local timezone".into()], ..Default::default() }, 1).unwrap();
+    m.remember_with_meta("pitfalls.md", "UTC note B", "Also set TZ=UTC in CI.", MemoryKind::Pitfall, SectionMeta { hook: Some("duplicate utc note"), paths: &["scripts/verify.py".into()], rejected_alternatives: &["Mock clock globally".into()], ..Default::default() }, 2).unwrap();
     m.remember_with_meta("decisions.md", "Keep plain Markdown", "Store memory in plain Markdown.", MemoryKind::Decision, SectionMeta { hook: Some("very verbose initial hook"), ..Default::default() }, 3).unwrap();
     m.remember_with_meta("decisions.md", "Old 0.1 migration", "Migrated from v0.1.", MemoryKind::Decision, SectionMeta { hook: Some("legacy migration note"), ..Default::default() }, 4).unwrap();
     m.remember_with_meta("reference.md", "Auth refactor (t-0042, pending)", "Waiting on t-0042 to land.", MemoryKind::Reference, SectionMeta { hook: Some("t-0042 auth pending"), ..Default::default() }, 5).unwrap();
@@ -1790,30 +1667,6 @@ fn merge_drops_verified_and_cap_reports_truncation() {
 }
 
 #[test]
-fn flat_archive_is_excluded_from_apply_patches() {
-    let m = mem("mem_archive_excluded");
-    m.remember_with_meta("decisions.md", "Pending item 00", "Waiting on pending work.", MemoryKind::Decision, SectionMeta { hook: Some("pending check"), ..Default::default() }, 1).unwrap();
-    let demote = m.apply_dream_ops_in_batch(
-        &[DreamOp::DemoteArchive { file: "decisions.md".into(), title: "Pending item 00".into(), reason: Some("historical".into()) }],
-        100,
-        &mut HistoryBatch::new(),
-    );
-    assert_eq!(demote.applied, 1, "{:?}", demote.errors);
-    let patched = m
-        .apply_patches_in_batch(
-            &[MemoryPatch::AddPaths {
-                file: ARCHIVE_FILE.into(),
-                title: "Pending item 00".into(),
-                paths: vec!["crates/loom-core/**".into()],
-            }],
-            201,
-            &mut HistoryBatch::new(),
-        )
-        .unwrap();
-    assert_eq!(patched, 0, "apply_patches_in_batch must ignore archive.md");
-}
-
-#[test]
 fn dream_ops_reject_paths_on_global_files_and_strip_inherited_paths() {
     let m = mem("mem_dream_global_guards");
     m.remember_with_meta("preferences.md", "Terse replies", "User prefers terse replies.", MemoryKind::Preference, SectionMeta { hook: Some("keep replies short"), ..Default::default() }, 1).unwrap();
@@ -2050,7 +1903,7 @@ fn lint_detects_dead_path_globs_against_repo_root() {
     fs::write(repo.join("target/generated.rs"), "// ignored build output").unwrap();
 
     let abs_live = repo.join("crates/loom-core/src/memory.rs").to_string_lossy().into_owned();
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Live scoped entry",
         "Covers live files.",
@@ -2067,11 +1920,10 @@ fn lint_detects_dead_path_globs_against_repo_root() {
             ],
             ..Default::default()
         },
-        None,
         1,
     )
     .unwrap();
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "pitfalls.md",
         "Dead scoped entry",
         "Old paths.",
@@ -2084,7 +1936,6 @@ fn lint_detects_dead_path_globs_against_repo_root() {
             ],
             ..Default::default()
         },
-        None,
         2,
     )
     .unwrap();
@@ -2207,7 +2058,7 @@ fn lint_repos_matches_globs_across_multiple_repo_roots_and_avoids_false_dead_pat
     fs::write(repo_a.join("vendor/lib/mod.rs"), "// vendored file").unwrap();
     fs::write(repo_b.join("pkg/api/handler.rs"), "// in repo B").unwrap();
 
-    m.remember_with_meta_and_tier(
+    m.remember_with_meta(
         "decisions.md",
         "Multi-repo entry",
         "Covers both repos.",
@@ -2224,7 +2075,6 @@ fn lint_repos_matches_globs_across_multiple_repo_roots_and_avoids_false_dead_pat
             ],
             ..Default::default()
         },
-        None,
         1,
     )
     .unwrap();

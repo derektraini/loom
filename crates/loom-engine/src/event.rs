@@ -79,8 +79,6 @@ pub enum AgentEvent {
     },
     /// The provider is retrying an upstream API call (e.g. 529/504): NOT forward progress.
     ApiRetry { status: Option<u16> },
-    /// The provider auto-denied a tool call (no prompt channel, or a deny rule).
-    PermissionDenied { tool: String, detail: String },
     /// `usage` is the turn's own token counts; `None` for a turn that did no model work.
     TurnEnded { reason: EndReason, final_text: String, structured: Option<Value>, usage: Option<TurnUsage> },
     /// The provider took a message we sent off its input queue. `mid_turn` means it was folded

@@ -83,7 +83,7 @@ fn receipt_lead_mark(s: &UiState, k: &Kit, rec: &AdvisorRecord, prefix: &str) ->
 fn receipt_meta(rec: &AdvisorRecord) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !rec.model.is_empty() {
-        parts.push(loom_engine::model_display(&rec.provider, &rec.model));
+        parts.push(loom_engine::model_display(&rec.model));
     }
     if let Some(c) = rec.cost_usd {
         parts.push(format!("${c:.2}"));
@@ -226,7 +226,7 @@ fn details(
 
     if rec.findings.is_empty() {
         let short_head: String = rec.head.chars().take(7).collect();
-        let model = loom_engine::model_display(&rec.provider, &rec.model);
+        let model = loom_engine::model_display(&rec.model);
         let note = if short_head.is_empty() {
             format!("Reviewed with {model} ({}). No defects or unproved safeguards found.", rec.effort)
         } else {

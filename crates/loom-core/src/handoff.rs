@@ -202,7 +202,7 @@ fn is_alias(m: &str) -> bool {
 /// engines): aliases and `provider/id` pass through, a bare `claude-` id
 /// gets `anthropic/`, and a Bedrock-style `anthropic.claude-` id becomes its family alias.
 /// Anything else falls back to `fallback`.
-pub fn model_for(_to: &str, model: &str, fallback: &str) -> String {
+pub fn model_for(model: &str, fallback: &str) -> String {
     let m = model.trim();
     if is_alias(m) || m.contains('/') {
         m.to_owned()
@@ -216,7 +216,7 @@ pub fn model_for(_to: &str, model: &str, fallback: &str) -> String {
 }
 
 /// An effort level the receiving provider accepts: any level, with an empty one as `medium`.
-pub fn effort_for(_to: &str, effort: &str) -> String {
+pub fn effort_for(effort: &str) -> String {
     match effort.trim() {
         "" => "medium".to_owned(),
         e => e.to_owned(),
@@ -395,13 +395,13 @@ mod tests {
 
     #[test]
     fn models_and_efforts_are_translated_for_the_receiving_provider() {
-        assert_eq!(model_for("pi", "anthropic.claude-sonnet-5-5", "opus"), "sonnet");
-        assert_eq!(model_for("pi", "gcp:gemini-3.5-flash", "opus"), "opus");
+        assert_eq!(model_for("anthropic.claude-sonnet-5-5", "opus"), "sonnet");
+        assert_eq!(model_for("gcp:gemini-3.5-flash", "opus"), "opus");
         assert_eq!(card_lines("pi", "pi", "").0, "Started fresh");
-        assert_eq!(model_for("pi", "haiku", "opus"), "haiku");
-        assert_eq!(model_for("pi", "claude-opus-5-5", "opus"), "anthropic/claude-opus-5-5");
-        assert_eq!(model_for("pi", "something-else", "sonnet"), "sonnet");
-        assert_eq!(effort_for("pi", "xhigh"), "xhigh");
+        assert_eq!(model_for("haiku", "opus"), "haiku");
+        assert_eq!(model_for("claude-opus-5-5", "opus"), "anthropic/claude-opus-5-5");
+        assert_eq!(model_for("something-else", "sonnet"), "sonnet");
+        assert_eq!(effort_for("xhigh"), "xhigh");
     }
 
     #[test]

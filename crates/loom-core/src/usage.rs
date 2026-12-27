@@ -308,7 +308,7 @@ pub fn windows(rows: &[UsageRow], now: i64) -> Vec<Window> {
             let mut scopes: BTreeMap<String, Totals> = BTreeMap::new();
             for r in rows.iter().filter(|r| len.is_none_or(|len| r.ts >= now - len)) {
                 total.add(r);
-                models.entry(loom_engine::model_display(&r.provider, &r.model)).or_default().add(r);
+                models.entry(loom_engine::model_display(&r.model)).or_default().add(r);
                 scopes.entry(r.scope.to_string()).or_default().add(r);
             }
             let ranked = |m: BTreeMap<String, Totals>| {
