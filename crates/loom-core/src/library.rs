@@ -44,7 +44,7 @@ fn sha256_file(path: &Path) -> Result<(String, u64)> {
 }
 
 /// A relative path with no `..`, no absolute parts and no hidden components.
-fn safe_rel(rel: &Path) -> Option<PathBuf> {
+pub(crate) fn safe_rel(rel: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in rel.components() {
         match c {
@@ -81,17 +81,13 @@ impl Library {
         write_json(&self.dir.join("index.json"), &items)
     }
 
-    fn put(&self, items: &mut Vec<LibItem>, src: &Path, rel: &Path, origin: &str, thread: Option<&str>, ts: i64) -> Result<()> {
-        let dest = self.dir.join(rel);
-        if let Some(p) = dest.parent() {
-            fs::create_dir_all(p)?;
-        }
-        fs::copy(src, &dest).with_context(|| format!("copy {} into the library", src.display()))?;
-        let (sha256, size) = sha256_file(&dest)?;
+    fn put(&self, items: &mut Vec<LibItem>, src: &Path, rel: &Path, ts: i64) -> Result<()> {
+        self.copy_snapshot(src, rel)?;
+        let (sha256, size) = sha256_file(&self.dir.join(rel))?;
         let path = rel.to_string_lossy().into_owned();
         items.retain(|i| i.path != path);
         let id = unique_id(items, &sha256);
-        items.push(LibItem { id, path, origin: origin.to_owned(), thread: thread.map(str::to_owned), size, sha256, added: ts, versions: Vec::new() });
+        items.push(LibItem { id, path, origin: "user".to_owned(), thread: None, size, sha256, added: ts, versions: Vec::new() });
         Ok(())
     }
 
@@ -195,7 +191,7 @@ impl Library {
                 out.clashes.push(shown);
                 continue;
             }
-            self.put(&mut items, &src, &rel, "user", None, ts)?;
+            self.put(&mut items, &src, &rel, ts)?;
             out.added.push(shown);
         }
         self.save(&items)?;
@@ -276,10 +272,6 @@ impl Library {
         }
         self.save(&items)?;
         Ok(true)
-    }
-
-    pub fn abs(&self, item: &LibItem) -> PathBuf {
-        self.dir.join(&item.path)
     }
 }
 

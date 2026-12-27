@@ -27,35 +27,24 @@ impl Hub {
     /// Invalidate any `Open` remote ops for `tid` when the thread lands, resolves, or its PR merges
     /// through another path so stale Land/Merge cards never stay approvable or hold the sidebar amber.
     pub(crate) fn settle_remote_ops_for_thread(&mut self, slug: &str, tid: &str, reason: &str) {
-        let mut ops = self.store.remote_ops(slug);
-        let mut changed = false;
-        let pr_merged = reason.contains("Merged PR #") || reason.contains("merged on GitHub");
-        for op in &mut ops {
-            if op.status == RemoteOpStatus::Open && op.thread.as_deref() == Some(tid) {
-                op.status = RemoteOpStatus::Stale;
-                op.result = Some(reason.to_owned());
-                if pr_merged && let Some(pr) = &mut op.pr { pr.state = PrState::Merged; }
-                changed = true;
-            }
-        }
-        if changed {
-            let _ = self.store.save_remote_ops(slug, &ops);
-            self.emit(super::UiEvent::RemoteOps { slug: slug.to_owned(), ops });
-        }
+        self.settle_ops_where(slug, tid, reason, |_| true);
     }
 
     /// Invalidate only `Open` `MergePr` remote ops for `tid` when a PR is closed without
     /// merging, leaving post-close `Push` / `Land` proposals intact.
     pub(crate) fn settle_merge_pr_ops_for_thread(&mut self, slug: &str, tid: &str, reason: &str) {
+        self.settle_ops_where(slug, tid, reason, |kind| kind == RemoteOpKind::MergePr);
+    }
+
+    fn settle_ops_where(&mut self, slug: &str, tid: &str, reason: &str, wanted: impl Fn(RemoteOpKind) -> bool) {
         let mut ops = self.store.remote_ops(slug);
         let mut changed = false;
+        let pr_merged = reason.contains("Merged PR #") || reason.contains("merged on GitHub");
         for op in &mut ops {
-            if op.status == RemoteOpStatus::Open
-                && op.op == RemoteOpKind::MergePr
-                && op.thread.as_deref() == Some(tid)
-            {
+            if op.status == RemoteOpStatus::Open && wanted(op.op) && op.thread.as_deref() == Some(tid) {
                 op.status = RemoteOpStatus::Stale;
                 op.result = Some(reason.to_owned());
+                if pr_merged && let Some(pr) = &mut op.pr { pr.state = PrState::Merged; }
                 changed = true;
             }
         }

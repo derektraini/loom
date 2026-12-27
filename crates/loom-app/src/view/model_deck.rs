@@ -2117,7 +2117,7 @@ mod tests {
         );
 
         let mut ready = t.clone();
-        ready.autopilot_state.mark_ready("head1".into());
+        ready.autopilot_state.mark_ready("head1".into(), false);
         assert_eq!(autopilot_chip_state(true, AutopilotAdvisorThreshold::MajorAndAbove, &[ready.clone()]), AutopilotChipState::ReadyToSign(1));
 
         let mut active = t.clone();

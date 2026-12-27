@@ -77,18 +77,13 @@ fn assert_create_targets_origin(log: &str) {
 fn open_pr_targets_the_origin_host() {
     let log = open_pr_with_origin("audit-pr-https", "https://github.com/derektraini/loom.git");
     assert_create_targets_origin(&log);
+    assert!(log.lines().any(|l| l.contains("auth status") && l.contains("--hostname github.com")), "auth status is not scoped to the origin host:\n{log}");
 }
 
 #[test]
 fn open_pr_targets_the_origin_host_for_an_ssh_origin() {
     let log = open_pr_with_origin("audit-pr-ssh", "git@github.com:derektraini/loom.git");
     assert_create_targets_origin(&log);
-}
-
-#[test]
-fn the_sign_in_check_asks_the_origin_host() {
-    let log = open_pr_with_origin("audit-pr-auth", "https://github.com/derektraini/loom.git");
-    assert!(log.lines().any(|l| l.contains("auth status") && l.contains("--hostname github.com")), "auth status is not scoped to the origin host:\n{log}");
 }
 
 #[test]
@@ -100,10 +95,10 @@ fn checkout_pr_refuses_wrong_host_or_wrong_repo_url() {
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
 
-    // Cross-host URL (github.com vs github.com) is refused before calling gh.
+    // The same repo on another host is refused before calling gh.
     h.cmd(Command::Pr {
         slug: "demo".into(),
-        op: PrOp::Checkout { repo: None, pr_ref: "https://github.com/someone/loom/pull/42".into(), prompt: None },
+        op: PrOp::Checkout { repo: None, pr_ref: "https://github.example.com/derektraini/loom/pull/42".into(), prompt: None },
     });
     h.wait("cross-host refused", 10.0, |h| h.toasts().iter().any(|t| t.contains("does not match this repository's origin")));
     assert!(h.thread("t-0001").is_none());

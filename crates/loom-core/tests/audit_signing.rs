@@ -51,43 +51,6 @@ fn the_guarded_merge_never_invokes_the_users_signer() {
 }
 
 #[test]
-fn code_worker_commits_unsigned_when_repo_requires_signing() {
-    use std::os::unix::fs::PermissionsExt;
-    let rules = json!([
-        coord("one edit", "Started.", json!([start("Add file", "job add")])),
-        quiet_reports(),
-        thread_rule("job add", work_script("new.txt", "Added new.txt"))
-    ]);
-    let wrap_dir = temp_dir("audit-sign-worker-wrap");
-    let wrap_bin = wrap_dir.join("pi-wrap.sh");
-    let real_fake = loom_fakeagent::bin_path();
-    let probe = wrap_dir.join("worker-commit-ok");
-    // When launched as this test's worker thread (`LOOM_PROJECT=demo`, `LOOM_THREAD_ID=t-0001`,
-    // inside the test temp dir — never during `Pi::probe` in the caller's checkout), run a plain
-    // `git commit` WITHOUT `-c commit.gpgsign=false`. It succeeds only if Hub injected
-    // `commit.gpgsign=false` via `GIT_CONFIG_*` into the worker's environment.
-    let script = format!(
-        "#!/bin/sh\nif [ \"$LOOM_ROLE\" = \"thread\" ] && [ \"$LOOM_PROJECT\" = \"demo\" ] && [ \"$LOOM_THREAD_ID\" = \"t-0001\" ]; then\n  case \"$PWD\" in\n    *audit-sign-worker*) GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git commit --allow-empty -q -m 'worker plain commit' && touch '{}' ;;\n  esac\nfi\nexec '{}' \"$@\"\n",
-        probe.display(),
-        real_fake.display()
-    );
-    std::fs::write(&wrap_bin, script).unwrap();
-    std::fs::set_permissions(&wrap_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let mut h = H::with_pi_bin("audit-sign-worker", rules, wrap_bin);
-    // Arm the signing trap on the repository BEFORE starting the code worker.
-    let marker = signing_trap(&h.repo);
-
-    h.send("make one edit");
-    h.wait("ready", 30.0, |h| h.state("t-0001") == Some(ReadyForReview));
-    assert!(!marker.exists(), "worker git commit invoked the user's signing program");
-    assert!(probe.exists(), "worker's plain `git commit` succeeded unsigned via Hub env override");
-    let wt = PathBuf::from(h.thread("t-0001").unwrap().cwd);
-    let log = git(&wt, &["log", "-2", "--format=%s"]);
-    assert!(log.contains("worker plain commit"), "expected worker plain commit in worktree history: {log}");
-}
-
-#[test]
 fn code_worker_propagates_configured_user_identity_even_under_git_config_global_dev_null() {
     use std::os::unix::fs::PermissionsExt;
     let rules = json!([

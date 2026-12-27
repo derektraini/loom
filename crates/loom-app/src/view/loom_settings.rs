@@ -765,7 +765,7 @@ fn tot_running_footer(s: &UiState, k: &Kit, repo_valid: bool) -> El {
     let rebuild_btn = Button::new("Rebuild & Swap ToT…").variant(ButtonVariant::Contrast).control_size(ControlSize::Regular).disabled(!repo_valid).on_press(|s: &mut UiState| crate::totbuild::request(s, TotAction::BuildTot)).build(k).press_scale(theme::motion::PRESS_SCALE).help(if repo_valid { "Build scripts/bundle.sh from the local checkout and swap /Applications/Loom.app" } else { "Choose a valid local Loom checkout first" }).key("loom-settings-tot-rebuild");
     let mut out = col().w_full().gap(10.0).child(row().w_full().gap(8.0).center_y().child(left).child(rune::spacer()).child(revert_btn).child(rebuild_btn));
     if backup_open && let Some(b) = &s.tot.backup {
-        let size_part = b.size_bytes.map(|n| format!(" · {}", crate::totbuild::format_bytes_short(n))).unwrap_or_default();
+        let size_part = b.size_bytes.map(|n| format!(" · {}", loom_core::words::format_bytes(n))).unwrap_or_default();
         let meta = format!("Loom {} ({}) · backups/Loom.app.prev{size_part}", b.identity.version, b.identity.channel.label());
         let meta_full = format!("Loom {} ({}) · {}{size_part}", b.identity.version, b.identity.channel.label(), b.path.display());
         let restore_btn = Button::new("Restore backup…").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(|s: &mut UiState| crate::totbuild::request(s, TotAction::RestoreBackup)).build(k).press_scale(theme::motion::PRESS_SCALE).key("loom-settings-tot-backup-restore");

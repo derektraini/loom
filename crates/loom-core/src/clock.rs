@@ -98,8 +98,7 @@ struct ManualState {
 /// Fully deterministic manual clock for unit, integration, and `tear-hub-host` MBT tests.
 ///
 /// [`ManualClock::advance`] moves both monotonic time and Unix wall time atomically, accumulating
-/// sub-second remainders into Unix seconds. Wall time can also be set directly (`set_unix`), and
-/// monotonic time can be nudged without moving wall time (`advance_mono`).
+/// sub-second remainders into Unix seconds. Wall time can also be set directly (`set_unix`).
 #[derive(Debug)]
 pub struct ManualClock {
     state: Mutex<ManualState>,
@@ -126,12 +125,6 @@ impl ManualClock {
     /// Advance both monotonic time and Unix wall time by `secs` seconds.
     pub fn advance_secs(&self, secs: u64) {
         self.advance(Duration::from_secs(secs));
-    }
-
-    /// Advance only monotonic time (useful for sub-second debounces or testing wall-clock skew).
-    pub fn advance_mono(&self, delta: Duration) {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.mono = s.mono.saturating_add(delta);
     }
 
     /// Set the Unix wall time without changing monotonic time.
@@ -286,10 +279,5 @@ mod tests {
         c.set_unix(1_900_000_000);
         assert_eq!(c.now_unix(), 1_900_000_000);
         assert_eq!(c.elapsed(t0), Duration::from_millis(1200));
-
-        // Independent monotonic advance leaves wall time intact.
-        c.advance_mono(Duration::from_secs(5));
-        assert_eq!(c.now_unix(), 1_900_000_000);
-        assert_eq!(c.elapsed(t0), Duration::from_millis(6200));
     }
 }

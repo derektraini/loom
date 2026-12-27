@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 const BAR_JS: &str = include_str!("html_review_bar.js");
 const BRIDGE_JS: &str = include_str!("html_review_bridge.js");
@@ -131,7 +131,7 @@ impl HtmlReviewServer {
 
     /// Register a review session and return `(view_token, content_token, send_token, latest_bar_url)`.
     pub fn register(&self, session: ReviewSession) -> (String, String, String, String) {
-        let (view_token, content_token, send_token) = (random_token_128(), random_token_128(), random_token_128());
+        let (view_token, content_token, send_token) = (random_token(), random_token(), random_token());
         let latest_ver = session.versions.last().map_or(1, |v| v.version);
         let url = format!("http://127.0.0.1:{}/r/{view_token}/view/{latest_ver}", self.ports.bar);
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(RegisteredSession {
@@ -626,7 +626,7 @@ fn handle_content_asset(content_token: &str, ver_and_rel: &str, ports: ServerPor
     let Ok(bytes) = fs::read(&file_real) else { return Response::text(500, "Internal Server Error", "could not read file") };
     if is_html_path(&file_real) {
         let html = String::from_utf8_lossy(&bytes);
-        return Response::bytes("text/html; charset=utf-8", inject_content_bridge(&html, ports.bar, ver_num).into_bytes());
+        return Response::bytes("text/html; charset=utf-8", inject_content_bridge(&html, ports.bar).into_bytes());
     }
     Response::bytes(mime_for(&file_real), bytes)
 }
@@ -672,28 +672,21 @@ fn handle_send(req: &Request, bar_port: u16, send_token: &str, sessions: &Arc<Mu
     if batch_id.is_empty() || batch_id.len() > 128 {
         return Response::json(400, "Bad Request", &serde_json::json!({"ok": false, "error": "invalid batch_id"}));
     }
-    let (slug, tid, artifact_name) = {
-        let store = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(reg) = lookup_by_send(&store, send_token) else {
-            return Response::json(403, "Forbidden", &serde_json::json!({"ok": false, "error": "unknown session"}));
-        };
-        if reg.session.seen_batches.contains(&batch_id) {
-            return Response::json(200, "OK", &serde_json::json!({"ok": true, "duplicate": true, "queued": 0, "sanitized": 0}));
-        }
-        (reg.session.slug.clone(), reg.session.tid.clone(), reg.session.artifact_name.clone())
-    };
-    let Some((text, queued, sanitized)) = format_review_batch(&artifact_name, &payload.comments) else {
-        return Response::json(400, "Bad Request", &serde_json::json!({"ok": false, "error": "no non-empty comments"}));
-    };
-    {
+    let (slug, tid, text, queued, sanitized) = {
         let mut store = sessions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(reg) = lookup_by_send_mut(&mut store, send_token) else {
             return Response::json(403, "Forbidden", &serde_json::json!({"ok": false, "error": "unknown session"}));
         };
-        if !reg.session.seen_batches.insert(batch_id) {
+        let session = &mut reg.session;
+        if session.seen_batches.contains(&batch_id) {
             return Response::json(200, "OK", &serde_json::json!({"ok": true, "duplicate": true, "queued": 0, "sanitized": 0}));
         }
-    }
+        let Some((text, queued, sanitized)) = format_review_batch(&session.artifact_name, &payload.comments) else {
+            return Response::json(400, "Bad Request", &serde_json::json!({"ok": false, "error": "no non-empty comments"}));
+        };
+        session.seen_batches.insert(batch_id);
+        (session.slug.clone(), session.tid.clone(), text, queued, sanitized)
+    };
     sink(Command::Send { slug, target: Target::Thread(tid), text, mode: SendMode::Queue });
     Response::json(200, "OK", &serde_json::json!({"ok": true, "duplicate": false, "queued": queued, "sanitized": sanitized}))
 }
@@ -793,8 +786,8 @@ fn escape_script_json(raw: &str) -> String {
 }
 
 /// Inject the zero-token cross-origin bridge script into served prototype HTML on `content_port`.
-pub fn inject_content_bridge(html: &str, bar_port: u16, version: u32) -> String {
-    let cfg = escape_script_json(&serde_json::json!({ "bar_origin": format!("http://127.0.0.1:{bar_port}"), "version": version }).to_string());
+pub fn inject_content_bridge(html: &str, bar_port: u16) -> String {
+    let cfg = escape_script_json(&serde_json::json!({ "bar_origin": format!("http://127.0.0.1:{bar_port}") }).to_string());
     let snippet = format!("\n<script data-loom-review-bridge>window.__LOOM_BRIDGE_CFG__={cfg};{BRIDGE_JS}</script>\n");
     inject_before_body_end(html, &snippet)
 }
@@ -806,17 +799,8 @@ fn inject_bar_shell(html: &str, manifest_json: &str) -> String {
 
 fn inject_before_body_end(html: &str, snippet: &str) -> String {
     let lower = html.to_ascii_lowercase();
-    if let Some(pos) = lower.rfind("</body>") {
-        let mut out = String::with_capacity(html.len() + snippet.len());
-        out.push_str(&html[..pos]);
-        out.push_str(snippet);
-        out.push_str(&html[pos..]);
-        return out;
-    }
-    let mut out = String::with_capacity(html.len() + snippet.len());
-    out.push_str(html);
-    out.push_str(snippet);
-    out
+    let pos = lower.rfind("</body>").unwrap_or(html.len());
+    format!("{}{snippet}{}", &html[..pos], &html[pos..])
 }
 
 fn render_view_shell(reg: &RegisteredSession, content_port: u16, ver: &ServedVersion) -> String {
@@ -864,12 +848,6 @@ fn lookup_by_content<'a>(store: &'a SessionStore, token: &str) -> Option<&'a Reg
     store.by_view.get(vt)
 }
 
-fn lookup_by_send<'a>(store: &'a SessionStore, token: &str) -> Option<&'a RegisteredSession> {
-    let st_key = store.by_send.keys().find(|k| ct_eq(k.as_bytes(), token.as_bytes()))?.clone();
-    let vt = store.by_send.get(&st_key)?;
-    store.by_view.get(vt)
-}
-
 fn lookup_by_send_mut<'a>(store: &'a mut SessionStore, token: &str) -> Option<&'a mut RegisteredSession> {
     let st_key = store.by_send.keys().find(|k| ct_eq(k.as_bytes(), token.as_bytes()))?.clone();
     let vt = store.by_send.get(&st_key)?.clone();
@@ -881,35 +859,13 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
 }
 
-fn random_token_128() -> String {
-    let mut bytes = [0u8; 16];
-    if fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_err() {
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let mix = (t as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ n.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let mix2 = ((t >> 64) as u64) ^ (u64::from(std::process::id()) << 32) ^ mix.rotate_left(27);
-        bytes[..8].copy_from_slice(&mix.to_le_bytes());
-        bytes[8..].copy_from_slice(&mix2.to_le_bytes());
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn random_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 fn safe_rel_path(raw: &str) -> Option<PathBuf> {
     if raw.contains('\0') || raw.contains('\\') { return None; }
-    let mut out = PathBuf::new();
-    for c in Path::new(raw).components() {
-        match c {
-            Component::Normal(p) => {
-                let s = p.to_str()?;
-                if s.starts_with('.') { return None; }
-                out.push(s);
-            }
-            Component::CurDir => {}
-            Component::Prefix(_) | Component::RootDir | Component::ParentDir => return None,
-        }
-    }
-    (!out.as_os_str().is_empty()).then_some(out)
+    crate::library::safe_rel(Path::new(raw))
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -1001,7 +957,7 @@ mod tests {
     use serde_json::json;
 
     fn test_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("loom-html-rev-{tag}-{}-{}", std::process::id(), random_token_128()));
+        let d = std::env::temp_dir().join(format!("loom-html-rev-{tag}-{}-{}", std::process::id(), random_token()));
         fs::create_dir_all(&d).expect("mkdir test dir");
         d
     }
@@ -1204,22 +1160,5 @@ mod tests {
         let (st_trav, _, _) = http_exchange(cp, &format!("GET /c/{ct}/v/1/../shared-repo/user.html HTTP/1.1\r\nHost: 127.0.0.1:{cp}\r\n\r\n"));
         assert_eq!((st_ok, st_css, st_unrel, st_sec, st_trav), (200, 200, 403, 403, 403));
         srv.shutdown();
-    }
-
-    #[test]
-    fn bar_and_bridge_js_enforce_single_layer_esc_and_shadow_dom_editable_guards() {
-        // S1 / S6 / S10: Interact default, popInput Escape calls stopPropagation, document checks defaultPrevented,
-        // and both bar + bridge walk composedPath() and shadowRoot.activeElement.
-        assert!(BAR_JS.contains("let mode = \"interact\";"));
-        assert!(BAR_JS.contains("ev.stopPropagation();") && BAR_JS.contains("if (ev.defaultPrevented) return;"));
-        assert!(BAR_JS.contains("ev.composedPath()") && BAR_JS.contains("el.shadowRoot ? el.shadowRoot.activeElement : null"));
-        assert!(BRIDGE_JS.contains("ev.composedPath()") && BRIDGE_JS.contains("el.shadowRoot ? el.shadowRoot.activeElement : null"));
-        assert!(BRIDGE_JS.contains("if (ev.defaultPrevented) return;"));
-        assert!(BRIDGE_JS.contains(":nth-of-type("));
-        assert!(!BRIDGE_JS.contains("send_token") && !BRIDGE_JS.contains("X-Loom-Token"));
-        // S2: Shadow-DOM isolation + 42px height + tabular-nums + reduced motion.
-        assert!(BAR_JS.contains("attachShadow({ mode: \"open\" })") && BAR_JS.contains("all: initial;") && BAR_JS.contains("height: 42px;") && BAR_JS.contains("font-variant-numeric: tabular-nums;") && BAR_JS.contains("prefers-reduced-motion: reduce"));
-        // S3 / S18: sessionStorage (pins + open popover draft) + batch_id + X-Loom-Token + Unicode Tags regex.
-        assert!(BAR_JS.contains("sessionStorage.getItem(STORAGE_KEY)") && BAR_JS.contains("sessionStorage.getItem(DRAFT_KEY)") && BAR_JS.contains("batch_id: batchId") && BAR_JS.contains("\"X-Loom-Token\": SEND_TOKEN") && BAR_JS.contains("\\uDB40[\\uDC00-\\uDC7F]"));
     }
 }

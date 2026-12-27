@@ -6,7 +6,7 @@
 //! The idea (print the merged config, defaults, and what is discovered) comes from `egin info`.
 
 use loom_core::coordinator::prompt::{
-    Event, Packet, PromptBreakdown, PromptSnapshot, assemble_with_breakdown, worker_brief_breakdown,
+    Event, Packet, PromptBreakdown, PromptSnapshot, assemble_turn, worker_brief_breakdown,
 };
 use loom_core::model::{Config, Overridable, Project, ThreadMeta};
 use loom_core::store::Store;
@@ -132,7 +132,7 @@ fn coordinator_breakdown(store: &Store, cfg: &Config, p: &Project, threads: &[Th
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |dur| dur.as_secs() as i64);
     let ev = Event::UserMessage { id: String::new(), text: String::new(), attachments: vec![] };
     let advisors = std::collections::BTreeMap::new();
-    let (_, breakdown) = assemble_with_breakdown(&Packet {
+    assemble_turn(&Packet {
         project: p,
         other_projects: &[],
         settings: &settings,
@@ -151,8 +151,8 @@ fn coordinator_breakdown(store: &Store, cfg: &Config, p: &Project, threads: &[Th
         conversation: &conversation,
         now,
         event: &ev,
-    });
-    breakdown
+    })
+    .breakdown
 }
 
 fn thread_prompt_entry(store: &Store, slug: &str, t: &ThreadMeta) -> Value {

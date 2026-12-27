@@ -87,16 +87,21 @@ pub fn refusal(worktree: &Path, name: &str) -> Option<String> {
     if !std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.file_type().is_file()) {
         return Some("the folder is not a linked git worktree".into());
     }
-    if !is_real_dir(&worktree.join(name)) {
+    tracked_or_unignored(worktree, name)
+}
+
+/// Why `name` in `dir` is not a real folder that git ignores and that holds no tracked file.
+fn tracked_or_unignored(dir: &Path, name: &str) -> Option<String> {
+    if !is_real_dir(&dir.join(name)) {
         return Some(format!("{name} is not a folder"));
     }
-    match crate::git::git(worktree, &["ls-files", "-z", "--", name]) {
+    match crate::git::git(dir, &["ls-files", "-z", "--", name]) {
         Ok(o) if o.ok && o.stdout.is_empty() => {}
         Ok(o) if o.ok => return Some(format!("{name} holds tracked files")),
         Ok(o) => return Some(format!("git ls-files failed: {}", o.stderr.trim())),
         Err(e) => return Some(format!("git ls-files failed: {e:#}")),
     }
-    match crate::git::git(worktree, &["check-ignore", "-q", "--", name]) {
+    match crate::git::git(dir, &["check-ignore", "-q", "--", name]) {
         Ok(o) if o.ok => None,
         Ok(_) => Some(format!("git does not ignore {name}")),
         Err(e) => Some(format!("git check-ignore failed: {e:#}")),
@@ -110,31 +115,7 @@ pub fn refusal_in_research_clone(repo_dir: &Path, work_root: &Path, name: &str) 
     if !repo_dir.starts_with(work_root) || !repo_dir.join(".git").exists() {
         return Some("the folder is not a git clone inside thread work".into());
     }
-    if !is_real_dir(&repo_dir.join(name)) {
-        return Some(format!("{name} is not a folder"));
-    }
-    match crate::git::git(repo_dir, &["ls-files", "-z", "--", name]) {
-        Ok(o) if o.ok && o.stdout.is_empty() => {}
-        Ok(o) if o.ok => return Some(format!("{name} holds tracked files")),
-        Ok(o) => return Some(format!("git ls-files failed: {}", o.stderr.trim())),
-        Err(e) => return Some(format!("git ls-files failed: {e:#}")),
-    }
-    match crate::git::git(repo_dir, &["check-ignore", "-q", "--", name]) {
-        Ok(o) if o.ok => None,
-        Ok(_) => Some(format!("git does not ignore {name}")),
-        Err(e) => Some(format!("git check-ignore failed: {e:#}")),
-    }
-}
-
-/// The executable of every running process, or `None` when they cannot be listed.
-pub fn running_executables() -> Option<Vec<PathBuf>> {
-    crate::procs::ProcessTable::capture().map(|t| t.executables())
-}
-
-/// The first running program that comes from inside `dir`.
-pub fn runs_from<'a>(exes: &'a [PathBuf], dir: &Path) -> Option<&'a PathBuf> {
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    exes.iter().find(|e| e.starts_with(&dir))
+    tracked_or_unignored(repo_dir, name)
 }
 
 /// Cargo's lock files in a build folder: `.cargo*lock` in each profile folder, and one level
@@ -770,19 +751,6 @@ mod tests {
         let _guard = CargoLock(f);
         let err = lock_cargo(&target).unwrap_err();
         assert!(err.contains("a build is running") && err.contains(".cargo-lock"), "{err}");
-    }
-
-    #[test]
-    fn a_running_program_is_found_by_its_folder() {
-        let exes = vec![PathBuf::from("/w/t-0001/target/Loom Dev.app/Contents/MacOS/loom-dev"), PathBuf::from("/usr/bin/git")];
-        assert!(runs_from(&exes, Path::new("/w/t-0001/target")).is_some());
-        assert!(runs_from(&exes, Path::new("/w/t-0001/targets")).is_none(), "a path prefix is not a folder");
-        assert!(runs_from(&exes, Path::new("/w/t-0002/target")).is_none());
-        // This test's own process shows up when the list can be read.
-        if let Some(all) = running_executables() {
-            let me = std::env::current_exe().unwrap().canonicalize().unwrap();
-            assert!(all.contains(&me), "{me:?} not among {} programs", all.len());
-        }
     }
 
     #[test]

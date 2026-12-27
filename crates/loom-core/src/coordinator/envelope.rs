@@ -286,7 +286,6 @@ pub fn parse(v: &Value) -> Option<Envelope> {
 /// serde field names like ``missing field `content` `` into the user's conversation).
 fn invalid_action_note(ty: &str) -> String {
     match ty {
-        "suggest_fanout" => "Skipped an unsupported fan-out action.".into(),
         "remember" => "The coordinator's save-memory action was incomplete and was skipped.".into(),
         "forget" => "The coordinator's forget-memory action was incomplete and was skipped.".into(),
         "start_thread" => "The coordinator tried to start a thread with missing details; it was skipped.".into(),
@@ -567,17 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stray_fan_out_action_from_the_removed_feature_is_ignored_in_words() {
-        let e = parse(&json!({"say": "Trying a few ways.", "actions": [
-            {"type": "suggest_fanout", "title": "Speed up the parser", "prompt": "Make it faster.", "repo": "demo", "count": 3},
-            {"type": "remember", "title": "Parser", "content": "The parser is slow."}
-        ]})).unwrap();
-        assert_eq!(e.actions.len(), 1, "the other actions still run: {:?}", e.actions);
-        assert_eq!(e.notes.len(), 1);
-        assert!(e.notes[0].contains("fan-out") && !e.notes[0].contains("missing field"), "{:?}", e.notes);
-    }
-
-    #[test]
     fn the_schema_has_no_ui_and_a_ui_key_is_ignored() {
         let v: Value = serde_json::from_str(SCHEMA).unwrap();
         assert!(v["properties"].get("ui").is_none(), "cards are openui fences in say");
@@ -697,19 +685,6 @@ mod tests {
         assert_eq!(props["after"]["type"], json!(["array", "null"]));
         assert_eq!(props["items"]["items"]["properties"]["base"]["type"], json!(["string", "null"]));
         assert_eq!(props["items"]["items"]["properties"]["after"]["type"], json!(["array", "null"]));
-    }
-
-    #[test]
-    fn removed_search_memory_and_model_switch_actions_are_skipped_in_words() {
-        let e = parse(&json!({"say": "", "actions": [
-            {"type": "search_memory", "query": "sign at land", "limit": null},
-            {"type": "suggest_model_switch", "thread": "t-0002", "model": "google/gemini-4-argon"},
-            {"type": "stop_thread", "thread": "t-0001"}
-        ]}))
-        .unwrap();
-        assert_eq!(e.actions, vec![Action::StopThread { thread: "t-0001".into() }]);
-        assert_eq!(e.notes.len(), 2);
-        assert!(e.notes.iter().all(|n| !n.contains("missing field")), "{:?}", e.notes);
     }
 
     #[test]

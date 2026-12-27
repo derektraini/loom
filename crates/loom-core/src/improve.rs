@@ -6,7 +6,8 @@
 //! `dispatch.jsonl`, or any thread transcript.
 
 use crate::coordinator::envelope::json_from_text;
-use crate::model::{Item, Project, Settings, ThreadMeta, TranscriptItem};
+use crate::coordinator::prompt::attr;
+use crate::model::{Item, Project, Settings, ThreadMeta, TranscriptItem, clip};
 use serde_json::Value;
 
 /// Maximum read-only tool-use turns for a prompt-improvement run when confined to one root.
@@ -199,12 +200,7 @@ pub fn tool_detail(tool: &str, input: &Value) -> String {
     } else {
         raw
     };
-    if short.chars().count() > 32 {
-        let head: String = short.chars().take(31).collect();
-        format!("{head}…")
-    } else {
-        short.to_owned()
-    }
+    clip(short, 32)
 }
 
 /// Short lowercase tool label for Depth Slip receipts (`read`, `grep`, `find`, `ls`).
@@ -225,27 +221,27 @@ pub fn assemble_thread_body(
     draft: &str,
 ) -> String {
     let mut out = String::with_capacity(4_096);
-    out.push_str(&format!("<project name=\"{}\" goal=\"{}\"/>\n", esc_attr(&project.name), esc_attr(&project.goal)));
+    out.push_str(&format!("<project name=\"{}\" goal=\"{}\"/>\n", attr(&project.name), attr(&project.goal)));
     if !instructions.trim().is_empty() {
         out.push_str(&format!("<instructions>\n{}\n</instructions>\n", instructions.trim()));
     }
     out.push_str(&format!(
         "<thread id=\"{}\" title=\"{}\" state=\"{}\" cwd=\"{}\"/>\n",
-        esc_attr(&thread.id),
-        esc_attr(&thread.title),
-        esc_attr(thread.display_state().label()),
-        esc_attr(&thread.cwd),
+        attr(&thread.id),
+        attr(&thread.title),
+        attr(thread.display_state().label()),
+        attr(&thread.cwd),
     ));
     out.push_str("<recent_transcript>\n");
     let mut lines: Vec<String> = Vec::new();
     let mut budget = 6_000usize;
     for item in transcript.iter().rev().take(24) {
         let line = match &item.body {
-            Item::User { text, .. } => format!("user: {}", clip_line(text, 600)),
-            Item::Assistant { text } => format!("assistant: {}", clip_line(text, 600)),
-            Item::Tool(tc) => format!("[tool {}: {}]", tc.tool, clip_line(&tc.detail, 120)),
-            Item::Report(r) => format!("[report {:?}: {}]", r.status, clip_line(&r.text, 300)),
-            Item::System { text, .. } => format!("[system: {}]", clip_line(text, 240)),
+            Item::User { text, .. } => format!("user: {}", clip(text.trim(), 600)),
+            Item::Assistant { text } => format!("assistant: {}", clip(text.trim(), 600)),
+            Item::Tool(tc) => format!("[tool {}: {}]", tc.tool, clip(tc.detail.trim(), 120)),
+            Item::Report(r) => format!("[report {:?}: {}]", r.status, clip(r.text.trim(), 300)),
+            Item::System { text, .. } => format!("[system: {}]", clip(text.trim(), 240)),
             Item::Permission(_) | Item::Handoff { .. } | Item::Local { .. } | Item::Unknown(_) => continue,
         };
         if !lines.is_empty() && line.len() > budget {
@@ -262,20 +258,6 @@ pub fn assemble_thread_body(
     let task = if draft.trim().is_empty() { ACTIVE_TASK_FALLBACK } else { draft.trim() };
     out.push_str(&format!("<prompt_to_improve>\n{task}\n</prompt_to_improve>\n"));
     out
-}
-
-fn esc_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-fn clip_line(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_owned()
-    } else {
-        let head: String = trimmed.chars().take(max_chars).collect();
-        format!("{head}…")
-    }
 }
 
 #[cfg(test)]

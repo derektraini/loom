@@ -12,14 +12,13 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use curation::extract_thread_refs;
 pub use format::{
-    hash, index_diff, infer_candidate_provenance, norm_title, parse_sections, safe_file,
-    safe_hub_file, update_block,
+    hash, infer_candidate_provenance, norm as norm_title, parse_sections, safe_file, safe_hub_file,
 };
 pub(crate) use index::allocate_pinned_then_rest;
+pub(crate) use paths::segment_match;
 pub use paths::{
-    extract_backfill_globs, extract_backfill_globs_for_crates, extract_paths, glob_match,
+    extract_backfill_globs, extract_paths, glob_match,
     suggest_candidate_paths, suggest_path_globs,
 };
 pub use types::{
@@ -34,7 +33,7 @@ pub use types::{
 };
 
 use format::{
-    clean_cue, clean_evidence, clean_paths, clean_rejected, clean_source, clean_verified, norm,
+    clean_cue, clean_evidence, clean_paths, clean_rejected, clean_meta_token, clean_verified, norm,
     render_sections,
 };
 use types::{Tombstone, BATCH_TOMBSTONES_FILE};
@@ -112,6 +111,20 @@ fn next_history_seq(hist: &std::path::Path) -> usize {
 }
 
 impl HistoryBatch {
+    /// This batch's directory under `dir/.history/`, made on first use.
+    fn ensure_dir(&mut self, dir: &std::path::Path, ts: i64) -> Result<PathBuf> {
+        if let Some(d) = &self.dir {
+            return Ok(d.clone());
+        }
+        let hist = dir.join(".history");
+        fs::create_dir_all(&hist)?;
+        let n = next_history_seq(&hist);
+        let d = hist.join(format!("{ts:012}-{n:05}-batch"));
+        fs::create_dir_all(&d)?;
+        self.dir = Some(d.clone());
+        Ok(d)
+    }
+
     /// Snapshot `file` (relative to `dir`) once into `dir/.history/<ts>-<seq>-batch/`, recording
     /// a `.absent` marker when the file does not exist yet so [`HistoryBatch::undo_in_dir`] removes
     /// it cleanly.
@@ -119,18 +132,7 @@ impl HistoryBatch {
         if !self.snapshotted.insert(file.to_owned()) {
             return Ok(());
         }
-        let batch_dir = match &self.dir {
-            Some(d) => d.clone(),
-            None => {
-                let hist = dir.join(".history");
-                fs::create_dir_all(&hist)?;
-                let n = next_history_seq(&hist);
-                let d = hist.join(format!("{ts:012}-{n:05}-batch"));
-                fs::create_dir_all(&d)?;
-                self.dir = Some(d.clone());
-                d
-            }
-        };
+        let batch_dir = self.ensure_dir(dir, ts)?;
         let src = dir.join(file);
         let hist_name = encode_history_name(file);
         if src.exists() {
@@ -209,6 +211,18 @@ impl HistoryBatch {
     }
 }
 
+/// The visible `.md` files directly in `dir`, by name.
+fn md_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flat_map(|rd| rd.flatten())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".md") && !n.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
 impl Memory {
     pub fn new(dir: impl Into<PathBuf>) -> Memory {
         Memory { dir: dir.into() }
@@ -224,30 +238,15 @@ impl Memory {
 
     /// Topic files (not the index), fixed files first.
     pub fn files(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.dir)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".md") && n != INDEX && !n.starts_with('.'))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut names = md_files(&self.dir);
+        names.retain(|n| n != INDEX);
         names.sort_by_key(|n| (FIXED_FILES.iter().position(|f| f == n).unwrap_or(usize::MAX), n.clone()));
         names
     }
 
     /// Optional subsystem synthesis hub files under `memory/hubs/*.md`, sorted alphabetically.
     pub fn hub_files(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.dir.join(HUBS_DIR))
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".md") && !n.starts_with('.'))
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
+        md_files(&self.dir.join(HUBS_DIR))
     }
 
     /// Read active subsystem hub files enforcing [`HUBS_MAX_FILES`], [`HUB_MAX_CHARS`], and
@@ -278,16 +277,7 @@ impl Memory {
 
     /// Optional archived memory files under `memory/archive/*.md`, sorted alphabetically.
     pub fn archive_files(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.dir.join(ARCHIVE_DIR))
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".md") && !n.starts_with('.'))
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
+        md_files(&self.dir.join(ARCHIVE_DIR))
     }
 
     /// All user-editable memory files for Settings > Memory: topic files, all subsystem hub files
@@ -420,43 +410,17 @@ impl Memory {
         Ok(())
     }
 
-    fn ensure_batch_dir(&self, ts: i64, batch: &mut HistoryBatch) -> Result<PathBuf> {
-        match &batch.dir {
-            Some(d) => Ok(d.clone()),
-            None => {
-                let hist = self.dir.join(".history");
-                fs::create_dir_all(&hist)?;
-                let n = next_history_seq(&hist);
-                let d = hist.join(format!("{ts:012}-{n:05}-batch"));
-                fs::create_dir_all(&d)?;
-                batch.dir = Some(d.clone());
-                Ok(d)
-            }
-        }
-    }
-
     /// Snapshot `file` once into an atomic multi-file `.history/<ts>-<seq>-batch/` directory so
     /// one `undo()` restores every file touched by a dreaming pass or cross-file operation
     /// (including removing files created for the first time, via a `.absent` marker).
     fn snapshot_batch(&self, file: &str, ts: i64, batch: &mut HistoryBatch) -> Result<()> {
-        if !batch.snapshotted.insert(file.to_owned()) {
-            return Ok(());
-        }
-        let batch_dir = self.ensure_batch_dir(ts, batch)?;
-        let src = self.dir.join(file);
-        let hist_name = encode_history_name(file);
-        if src.exists() {
-            fs::copy(&src, batch_dir.join(&hist_name)).with_context(|| format!("snapshot {file}"))?;
-        } else {
-            fs::write(batch_dir.join(format!("{hist_name}.absent")), b"").with_context(|| format!("snapshot absent {file}"))?;
-        }
-        Ok(())
+        batch.snapshot_file(&self.dir, file, ts)
     }
 
     /// Record a tombstone added by this batch so `undo()` removes only the batch's own tombstone
     /// entries without clobbering tombstones added or cleared after the batch.
     fn record_batch_tombstone(&self, tomb: &Tombstone, ts: i64, batch: &mut HistoryBatch) -> Result<()> {
-        let batch_dir = self.ensure_batch_dir(ts, batch)?;
+        let batch_dir = batch.ensure_dir(&self.dir, ts)?;
         append_jsonl(&batch_dir.join(BATCH_TOMBSTONES_FILE), tomb)
     }
 
@@ -564,7 +528,7 @@ impl Memory {
             tier: tier.unwrap_or(existing_tier),
             paths: clean_paths(meta.paths),
             rejected_alternatives: clean_rejected(meta.rejected_alternatives),
-            source: clean_source(meta.source),
+            source: clean_meta_token(meta.source),
             source_turn: meta.source_turn.filter(|&n| n > 0),
             cue: clean_cue(meta.cue),
             evidence: clean_evidence(meta.evidence),
@@ -574,21 +538,11 @@ impl Memory {
         };
         match sections.iter_mut().find(|s| norm(&s.title) == norm(title)) {
             Some(s) => {
-                if entry.source.is_none() {
-                    entry.source = s.source.clone();
-                }
-                if entry.source_turn.is_none() {
-                    entry.source_turn = s.source_turn;
-                }
-                if entry.cue.is_none() {
-                    entry.cue = s.cue.clone();
-                }
-                if entry.evidence.is_none() {
-                    entry.evidence = s.evidence.clone();
-                }
-                if entry.confidence.is_none() {
-                    entry.confidence = s.confidence;
-                }
+                entry.source = entry.source.or_else(|| s.source.clone());
+                entry.source_turn = entry.source_turn.or(s.source_turn);
+                entry.cue = entry.cue.or_else(|| s.cue.clone());
+                entry.evidence = entry.evidence.or_else(|| s.evidence.clone());
+                entry.confidence = entry.confidence.or(s.confidence);
                 *s = entry;
             }
             None => sections.push(entry),

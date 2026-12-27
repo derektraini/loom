@@ -39,6 +39,15 @@ fn ready(name: &str, extra: serde_json::Value) -> H {
     h
 }
 
+#[cfg(test)]
+/// [`ready`] with the safeguard nudge off, so the test drives each follow-up turn itself.
+fn ready_no_nudge(name: &str, extra: serde_json::Value) -> H {
+    let mut h = ready(name, extra);
+    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
+    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
+    h
+}
+
 #[test]
 fn checks_are_added_checked_edited_and_deleted_per_thread_and_survive_a_restart() {
     let mut h = ready("q4-checks", json!([]));
@@ -297,15 +306,12 @@ fn done_when_on_a_started_or_suggested_thread_adds_safeguards_directly() {
 
 #[test]
 fn a_thread_is_shown_its_own_merge_checks_in_brief_and_on_updates() {
-    let mut h = ready(
+    let mut h = ready_no_nudge(
         "q4-thread-sees-checks",
         json!([
             thread_rule("follow up", json!([{"report": {"summary": "Handled.", "status": "done"}}])),
         ]),
     );
-    // Disable auto-nudge here so each follow-up turn is driven explicitly by the test.
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
-    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
     // No safeguards at start: the brief still carries the rules, and says there are none.
     let brief_path = h.store.thread_dir("demo", "t-0001").join("brief.md");
     let brief = std::fs::read_to_string(&brief_path).unwrap();
@@ -366,7 +372,7 @@ fn a_thread_is_shown_its_own_merge_checks_in_brief_and_on_updates() {
 #[test]
 fn a_turn_adds_and_verifies_safeguards_pinned_to_its_head_and_a_commit_makes_them_stale() {
     use loom_core::checks::{Origin, ReceiptKind, Seen, Status};
-    let mut h = ready(
+    let mut h = ready_no_nudge(
         "safeguards-turn",
         json!([
             thread_rule("prove it", json!([
@@ -383,9 +389,6 @@ fn a_turn_adds_and_verifies_safeguards_pinned_to_its_head_and_a_commit_makes_the
             thread_rule("look again", json!([{"report": {"summary": "Looked.", "status": "done"}}])),
         ]),
     );
-    // Disable auto-nudge here so the manual turn sequence tests `<safeguards>` staleness updates.
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
-    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "The login test passes".into() });
     h.wait("one safeguard", 5.0, |h| checks(h).len() == 1);
     h.send_thread("t-0001", "prove it");
@@ -430,7 +433,7 @@ fn a_turn_adds_and_verifies_safeguards_pinned_to_its_head_and_a_commit_makes_the
 
 #[test]
 fn stale_failed_and_needs_you_safeguards_hard_gate_merge() {
-    let mut h = ready(
+    let mut h = ready_no_nudge(
         "safeguards-hard-gate",
         json!([
             thread_rule("verify one", json!([
@@ -449,8 +452,6 @@ fn stale_failed_and_needs_you_safeguards_hard_gate_merge() {
             ])),
         ]),
     );
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
-    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
     let base_before = git(&h.repo, &["rev-parse", "main"]);
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "Login test passes".into() });
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "Works on device".into() });
@@ -593,7 +594,7 @@ fn undo_safeguards_does_not_delete_unrelated_check_that_reused_id() {
 
 #[test]
 fn turn_end_safeguard_report_does_not_hide_newly_stale_or_mid_turn_safeguards() {
-    let mut h = ready(
+    let mut h = ready_no_nudge(
         "safeguards-checks-seen",
         json!([
             thread_rule("verify one", json!([
@@ -614,8 +615,6 @@ fn turn_end_safeguard_report_does_not_hide_newly_stale_or_mid_turn_safeguards() 
             thread_rule("next turn", json!([{"report": {"status": "done", "summary": "Saw them."}}])),
         ]),
     );
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
-    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "Login test passes".into() });
     h.wait("check 1", 5.0, |h| checks(h).len() == 1);
 
@@ -641,7 +640,7 @@ fn turn_end_safeguard_report_does_not_hide_newly_stale_or_mid_turn_safeguards() 
 
 #[test]
 fn cached_git_head_stays_in_sync_on_load_open_and_merge_refusal() {
-    let mut h = ready(
+    let mut h = ready_no_nudge(
         "safeguards-head-sync",
         json!([
             thread_rule("verify one", json!([
@@ -652,8 +651,6 @@ fn cached_git_head_stays_in_sync_on_load_open_and_merge_refusal() {
             ])),
         ]),
     );
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::SafeguardNudge(false) });
-    h.wait("nudge off", 5.0, |h| !h.eff().safeguard_nudge);
     h.cmd(Command::AddCheck { slug: "demo".into(), tid: "t-0001".into(), text: "Login test passes".into() });
     h.wait("check 1", 5.0, |h| checks(h).len() == 1);
 
@@ -1115,7 +1112,6 @@ fn whitespace_only_change_invalidates_safeguards_and_reruns_auto_advisor() {
 #[test]
 fn modified_existing_tests_surface_in_pre_land_advisor_packet_and_review_event() {
     use loom_core::advisor::ReviewStatus;
-    use loom_core::model::AdvisorReview;
 
     let rules = json!([
         coord("edit tests", "Starting.", json!([{
@@ -1139,11 +1135,7 @@ fn modified_existing_tests_surface_in_pre_land_advisor_packet_and_review_event()
         }
     ]);
 
-    let mut h = H::with_config("advisor-modified-tests", rules, |c| {
-        c.default_threads.model = "google/gemini-4-argon".into();
-        c.default_advisor.model = "anthropic/claude-opus-5-5".into();
-        c.default_advisor_review = AdvisorReview::CrossModel;
-    });
+    let mut h = cross_model_advisor_hub("advisor-modified-tests", rules, true);
     // Seed an existing test file on main before starting the thread.
     std::fs::create_dir_all(h.repo.join("tests")).unwrap();
     std::fs::write(h.repo.join("tests/parser_test.rs"), "#[test]\nfn parses() {\n    assert_eq!(2 + 2, 4);\n}\n").unwrap();

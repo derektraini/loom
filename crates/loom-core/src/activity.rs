@@ -337,12 +337,6 @@ impl Tag {
             Tag::Running => Tone::Accent,
         }
     }
-
-    /// A failure the words name: failed tests or a failed call.
-    #[cfg(test)]
-    pub fn is_failure(&self) -> bool {
-        self.tone() == Tone::Danger
-    }
 }
 
 /// One tool call as a sentence: verb, object, result. "Edited view/thread.rs +12 −3",
@@ -767,7 +761,7 @@ mod tests {
         assert_eq!(sentence("bash", "false", "").tag(ToolStatus::Error), Some(Tag::Failed("failed".into())));
         assert_eq!(sentence("bash", "sleep 9", "").tag(ToolStatus::Interrupted), Some(Tag::Interrupted));
         // Every failure tag is worded and Danger; a pass or a diff is not a failure.
-        assert!(Tag::Failed("failed".into()).is_failure() && !Tag::Diff(Diff::default()).is_failure());
+        assert!(Tag::Failed("failed".into()).tone() == Tone::Danger && Tag::Diff(Diff::default()).tone() != Tone::Danger);
     }
 
     #[test]

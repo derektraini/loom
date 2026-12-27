@@ -157,6 +157,15 @@ fn legacy_tile_symbol(name: &str) -> Option<Symbol> {
     find_symbol(mapped)
 }
 
+/// The icon a known legacy `"letter-*"` / `"tile-*"` id stands for.
+fn resolve_legacy(id: &str) -> Option<ResolvedIcon> {
+    if let Some(color) = id.strip_prefix("letter-") {
+        return Some(ResolvedIcon { symbol: default_symbol(), color: legacy_letter_tint(color)? });
+    }
+    let symbol = legacy_tile_symbol(id.strip_prefix("tile-")?)?;
+    Some(ResolvedIcon { symbol, color: default_tint() })
+}
+
 /// Resolve any stored `Project.icon` string (`"glyph-<sym>:<col>"`, legacy `"letter-<color>"`,
 /// legacy `"tile-<pattern>"`, or empty/unknown) into a valid [`ResolvedIcon`].
 pub fn resolve(id: &str) -> ResolvedIcon {
@@ -169,17 +178,7 @@ pub fn resolve(id: &str) -> ResolvedIcon {
             color: find_tint(col).unwrap_or_else(default_tint),
         };
     }
-    if let Some(color) = id.strip_prefix("letter-")
-        && let Some(tint) = legacy_letter_tint(color)
-    {
-        return ResolvedIcon { symbol: default_symbol(), color: tint };
-    }
-    if let Some(tile) = id.strip_prefix("tile-")
-        && let Some(symbol) = legacy_tile_symbol(tile)
-    {
-        return ResolvedIcon { symbol, color: default_tint() };
-    }
-    ResolvedIcon { symbol: default_symbol(), color: default_tint() }
+    resolve_legacy(id).unwrap_or(ResolvedIcon { symbol: default_symbol(), color: default_tint() })
 }
 
 /// What the hub stores for a requested id: a valid `"glyph-<sym>:<col>"` as is, a known legacy
@@ -194,17 +193,7 @@ pub fn validate(id: &str) -> String {
     {
         return format!("glyph-{sym}:{col}");
     }
-    if let Some(color) = id.strip_prefix("letter-")
-        && let Some(tint) = legacy_letter_tint(color)
-    {
-        return ResolvedIcon { symbol: default_symbol(), color: tint }.id();
-    }
-    if let Some(tile) = id.strip_prefix("tile-")
-        && let Some(symbol) = legacy_tile_symbol(tile)
-    {
-        return ResolvedIcon { symbol, color: default_tint() }.id();
-    }
-    String::new()
+    resolve_legacy(id).map_or_else(String::new, |icon| icon.id())
 }
 
 #[cfg(test)]

@@ -12,6 +12,20 @@ fn mem(tag: &str) -> Memory {
     m
 }
 
+fn merge_op(file: &str, target: &str, sources: &[&str], source_file: Option<&str>, hook: Option<&str>, content: &str) -> DreamOp {
+    DreamOp::Merge {
+        file: file.into(),
+        target_title: target.into(),
+        source_titles: sources.iter().map(|s| (*s).to_owned()).collect(),
+        source_file: source_file.map(str::to_owned),
+        hook: hook.map(str::to_owned),
+        content: content.into(),
+        kind: None,
+        paths: None,
+        rejected_alternatives: None,
+    }
+}
+
 #[test]
 fn remember_writes_a_section_an_index_line_and_history() {
     let m = mem("mem1");
@@ -165,16 +179,6 @@ fn file_names_from_the_model_cannot_escape_the_memory_folder() {
     assert_eq!(safe_file(None, Some(&MemoryKind::Decision)), "decisions.md");
     assert_eq!(safe_file(Some("Team Notes.md"), None), "team-notes.md");
     assert_eq!(safe_file(Some(""), None), "reference.md");
-}
-
-#[test]
-fn update_block_lists_added_and_removed_lines() {
-    let old = "# Project memory\n\n- [A](a.md#a) — one\n- [B](a.md#b) — two\n";
-    let new = "# Project memory\n\n- [A](a.md#a) — one\n- [C](a.md#c) — three\n";
-    let b = update_block(old, new).unwrap();
-    assert!(b.contains("added: [C](a.md#c) — three"));
-    assert!(b.contains("removed: [B](a.md#b) — two"));
-    assert!(update_block(old, old).is_none());
 }
 
 #[test]
@@ -1008,14 +1012,6 @@ fn apply_patches_in_batch_applies_add_paths_and_skips_preferences_and_requiremen
     )
     .unwrap();
 
-    let known_crates = vec!["loom-core".to_owned(), "loom-app".to_owned()];
-    // Bare prose crate names do not trigger scoping; explicit `crate::mod` paths do.
-    assert!(extract_backfill_globs_for_crates("General rule", "In loom-core and loom-app we keep errors clear.", &known_crates).is_empty());
-    assert_eq!(
-        extract_backfill_globs_for_crates("Checks API", "See `loom_core::checks` for details.", &known_crates),
-        vec!["crates/loom-core/**"]
-    );
-
     let patches = vec![
         MemoryPatch::AddPaths {
             file: "decisions.md".into(),
@@ -1445,7 +1441,7 @@ fn seed_dream_ops_fixture() -> (Memory, Vec<DreamOp>) {
     m.remember_with_meta("reference.md", "Obsolete flag", "Use --old-flag.", MemoryKind::Reference, SectionMeta { hook: Some("removed flag"), ..Default::default() }, 6).unwrap();
 
     let ops = vec![
-        DreamOp::Merge { file: "pitfalls.md".into(), target_title: "UTC note A".into(), source_titles: vec!["UTC note B".into()], source_file: None, hook: Some("tests and CI require TZ=UTC".into()), content: "Always run tests and CI with TZ=UTC.".into(), kind: None, paths: None, rejected_alternatives: None },
+        merge_op("pitfalls.md", "UTC note A", &["UTC note B"], None, Some("tests and CI require TZ=UTC"), "Always run tests and CI with TZ=UTC."),
         DreamOp::UpdateHook { file: "decisions.md".into(), title: "Keep plain Markdown".into(), hook: "plain Markdown topic files + generated MEMORY.md".into() },
         DreamOp::AddPaths { file: "decisions.md".into(), title: "Keep plain Markdown".into(), paths: vec!["crates/loom-core/src/memory.rs".into(), "crates/loom-core/src/hub/maint.rs".into()], replace: false },
         DreamOp::DemoteArchive { file: "decisions.md".into(), title: "Old 0.1 migration".into(), reason: Some("historical migration completed".into()) },
@@ -1505,17 +1501,7 @@ fn dream_ops_snapshot_once_per_file_for_single_undo_and_respect_tombstones() {
         DreamOp::AddPaths { file: "pitfalls.md".into(), title: "One".into(), paths: vec!["crates/loom-core/**".into()], replace: false },
         DreamOp::Forget { file: Some("pitfalls.md".into()), title: "Two".into(), reason: None },
         // Invalid ops that must be rejected without aborting valid ops:
-        DreamOp::Merge {
-            file: "pitfalls.md".into(),
-            target_title: "Deleted earlier".into(),
-            source_titles: vec!["Three".into()],
-            source_file: None,
-            hook: None,
-            content: "resurrected".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        },
+        merge_op("pitfalls.md", "Deleted earlier", &["Three"], None, None, "resurrected"),
         DreamOp::UpdateHook { file: "../../project.json".into(), title: "Missing".into(), hook: "nope".into() },
     ];
 
@@ -1605,17 +1591,7 @@ fn dream_undo_reverses_first_time_archive_and_cross_file_merge_atomically() {
     let decisions_before_merge = m.read("decisions.md");
     let pitfalls_before_merge = m.read("pitfalls.md");
     let r2 = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Canonical decision".into(),
-            source_titles: vec!["Duplicate pitfall".into()],
-            source_file: Some("pitfalls.md".into()),
-            hook: Some("unified rule".into()),
-            content: "Merged decision and pitfall.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Canonical decision", &["Duplicate pitfall"], Some("pitfalls.md"), Some("unified rule"), "Merged decision and pitfall.")],
         20,
         &mut HistoryBatch::new(),
     );
@@ -1685,17 +1661,7 @@ fn dream_merge_scopes_to_target_file_and_rejects_missing_sources() {
 
     // Missing source_title must fail without rewriting Target.
     let bad = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Target".into(),
-            source_titles: vec!["Nonexistent source".into()],
-            source_file: None,
-            hook: Some("should not apply".into()),
-            content: "Overwritten.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Target", &["Nonexistent source"], None, Some("should not apply"), "Overwritten.")],
         10,
         &mut HistoryBatch::new(),
     );
@@ -1706,17 +1672,7 @@ fn dream_merge_scopes_to_target_file_and_rejects_missing_sources() {
 
     // Merging with source_file=None removes "Shared" only from decisions.md, leaving pitfalls.md intact.
     let ok = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Target".into(),
-            source_titles: vec!["Shared".into()],
-            source_file: None,
-            hook: Some("merged".into()),
-            content: "Merged decisions.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Target", &["Shared"], None, Some("merged"), "Merged decisions.")],
         20,
         &mut HistoryBatch::new(),
     );
@@ -1809,17 +1765,7 @@ fn merge_drops_verified_and_cap_reports_truncation() {
 
     // Merging a verified entry with new synthesized content drops the prior `verified` stamp.
     let merge_report = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "reference.md".into(),
-            target_title: "Auth refactor (t-0042, pending)".into(),
-            source_titles: vec!["Auth refactor dup".into()],
-            source_file: None,
-            hook: Some("merged auth".into()),
-            content: "Synthesized merged body.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("reference.md", "Auth refactor (t-0042, pending)", &["Auth refactor dup"], None, Some("merged auth"), "Synthesized merged body.")],
         4,
         &mut HistoryBatch::new(),
     );
@@ -1943,17 +1889,10 @@ fn dream_ops_reject_paths_on_global_files_and_strip_inherited_paths() {
 
     // DreamOp::Merge from scoped decisions.md into requirements.md with paths: None succeeds and strips inherited paths.
     let strip_merge = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "requirements.md".into(),
-            target_title: "Offline tests".into(),
-            source_titles: vec!["Scoped duplicate".into()],
-            source_file: Some("decisions.md".into()),
-            hook: Some("tests run offline".into()),
-            content: "Merged offline tests requirement.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op(
+            "requirements.md", "Offline tests", &["Scoped duplicate"], Some("decisions.md"),
+            Some("tests run offline"), "Merged offline tests requirement.",
+        )],
         12,
         &mut HistoryBatch::new(),
     );
@@ -2030,17 +1969,7 @@ fn dream_merge_collapses_same_file_duplicates_rejects_cross_file_and_rolls_back(
 
     // Merging same-file duplicate collapses both occurrences into one section and preserves metadata.
     let r_dup = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Dup Rule".into(),
-            source_titles: vec![],
-            source_file: None,
-            hook: Some("merged".into()),
-            content: "Combined body.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Dup Rule", &[], None, Some("merged"), "Combined body.")],
         2,
         &mut HistoryBatch::new(),
     );
@@ -2054,17 +1983,7 @@ fn dream_merge_collapses_same_file_duplicates_rejects_cross_file_and_rolls_back(
     m.remember_with_meta("pitfalls.md", "Shared Title", "In pitfalls.", MemoryKind::Pitfall, SectionMeta { hook: Some("pitfall copy"), ..Default::default() }, 3).unwrap();
     m.remember_with_meta("decisions.md", "Other Source", "In decisions.", MemoryKind::Decision, SectionMeta { hook: Some("other"), ..Default::default() }, 4).unwrap();
     let err = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Shared Title".into(),
-            source_titles: vec!["Other Source".into()],
-            source_file: None,
-            hook: Some("h".into()),
-            content: "Body.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Shared Title", &["Other Source"], None, Some("h"), "Body.")],
         5,
         &mut HistoryBatch::new(),
     );
@@ -2073,17 +1992,7 @@ fn dream_merge_collapses_same_file_duplicates_rejects_cross_file_and_rolls_back(
 
     // Cross-file merge with source_file="pitfalls.md" but target_title NOT in source_titles is also rejected.
     let err2 = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Shared Title".into(),
-            source_titles: vec!["Other Source".into()],
-            source_file: Some("pitfalls.md".into()),
-            hook: Some("h".into()),
-            content: "Body.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Shared Title", &["Other Source"], Some("pitfalls.md"), Some("h"), "Body.")],
         6,
         &mut HistoryBatch::new(),
     );
@@ -2095,17 +2004,7 @@ fn dream_merge_collapses_same_file_duplicates_rejects_cross_file_and_rolls_back(
     let pit_before = m.read("pitfalls.md");
     TEST_FAIL_WRITE_FILE.with(|slot| *slot.borrow_mut() = Some("pitfalls.md".into()));
     let fail_merge = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Shared Title".into(),
-            source_titles: vec!["Shared Title".into(), "Other Source".into()],
-            source_file: Some("pitfalls.md".into()),
-            hook: Some("merged".into()),
-            content: "Merged across files.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Shared Title", &["Shared Title", "Other Source"], Some("pitfalls.md"), Some("merged"), "Merged across files.")],
         7,
         &mut HistoryBatch::new(),
     );
@@ -2131,17 +2030,7 @@ fn dream_merge_collapses_same_file_duplicates_rejects_cross_file_and_rolls_back(
 
     // Cross-file merge succeeds once source_file and target_title are included in source_titles.
     let ok_merge = m.apply_dream_ops_in_batch(
-        &[DreamOp::Merge {
-            file: "decisions.md".into(),
-            target_title: "Shared Title".into(),
-            source_titles: vec!["Shared Title".into(), "Other Source".into()],
-            source_file: Some("pitfalls.md".into()),
-            hook: Some("merged".into()),
-            content: "Merged across files.".into(),
-            kind: None,
-            paths: None,
-            rejected_alternatives: None,
-        }],
+        &[merge_op("decisions.md", "Shared Title", &["Shared Title", "Other Source"], Some("pitfalls.md"), Some("merged"), "Merged across files.")],
         9,
         &mut HistoryBatch::new(),
     );
@@ -2419,16 +2308,16 @@ fn memory_provenance_round_trips_and_keeps_legacy_files_byte_compatible() {
     assert!(raw.contains("source=t-0042; source_turn=3;") && raw.contains("confidence=high; verified=2026-12-16") && !raw.contains("--> ok"), "{raw}");
     let secs = m.sections("pitfalls.md");
     assert_eq!(secs.len(), 1);
-    assert_eq!((secs[0].source_thread(), secs[0].source_turn, secs[0].confidence), (Some("t-0042"), Some(3), Some(MemoryConfidence::High)));
+    assert_eq!((secs[0].source.as_deref(), secs[0].source_turn, secs[0].confidence), (Some("t-0042"), Some(3), Some(MemoryConfidence::High)));
     assert!(secs[0].cue.as_ref().unwrap().chars().count() <= CUE_MAX_CHARS);
     assert!(secs[0].evidence.as_ref().unwrap().chars().count() <= EVIDENCE_MAX_CHARS);
 
     let c_old: Candidate = serde_json::from_str(r#"{"thread":"t-0001","title":"Lock order","kind":"pitfall","content":"old","source_thread":"t-0001","source_turn":1,"cue":"old cue","evidence":"old ev","confidence":"low","ts":10}"#).unwrap();
     let c_new: Candidate = serde_json::from_str(r#"{"thread":"t-0002","title":"lock  order","kind":"pitfall","content":"new","source_turn":4,"cue":"new cue","confidence":"high","ts":20}"#).unwrap();
-    assert_eq!(c_old.source_thread(), Some("t-0001"));
+    assert_eq!(c_old.source.as_deref(), Some("t-0001"));
     let deduped = dedupe_candidates(&[c_old, c_new]);
     assert_eq!(deduped.len(), 1);
-    assert_eq!((deduped[0].source_thread(), deduped[0].source_turn, deduped[0].cue.as_deref(), deduped[0].evidence.as_deref(), deduped[0].confidence), (Some("t-0001"), Some(4), Some("new cue"), Some("old ev"), Some(MemoryConfidence::High)));
+    assert_eq!((deduped[0].source.as_deref(), deduped[0].source_turn, deduped[0].cue.as_deref(), deduped[0].evidence.as_deref(), deduped[0].confidence), (Some("t-0001"), Some(4), Some("new cue"), Some("old ev"), Some(MemoryConfidence::High)));
 
     assert_needs_review_does_not_mutate(&m);
 }

@@ -225,13 +225,6 @@ pub struct Section {
     pub content: String,
 }
 
-impl Section {
-    /// Compat alias for [`Section::source`]: provenance thread id (e.g. `t-0211`).
-    pub fn source_thread(&self) -> Option<&str> {
-        self.source.as_deref()
-    }
-}
-
 /// Optional metadata passed to [`Memory::remember_with_meta`].
 #[derive(Clone, Debug, Default)]
 pub struct SectionMeta<'a> {
@@ -435,22 +428,12 @@ impl Candidate {
     pub fn is_urgent(&self) -> bool {
         self.kind == MemoryKind::Pitfall
     }
-
-    /// Compat alias for [`Candidate::source`]: provenance thread id.
-    pub fn source_thread(&self) -> Option<&str> {
-        self.source.as_deref()
-    }
 }
 
 fn non_empty_str(s: &Option<String>) -> bool {
     s.as_deref().is_some_and(|v| !v.trim().is_empty())
 }
 
-/// Deduplicate overlapping memory candidates (for example from parallel threads) by normalized
-/// title, preserving first-seen order. When multiple candidates share a normalized title, the
-/// newer timestamp's title, content, and non-empty provenance fields win (keeping a non-`Unset`
-/// kind), while `thread` provenance, `paths`, and `rejected_alternatives` are merged without
-/// duplicates.
 fn merge_candidate_provenance(slot: &mut Candidate, c: &Candidate, newer_wins: bool) {
     let take_str = |dst: &mut Option<String>, src: &Option<String>| {
         if non_empty_str(src) && (newer_wins || !non_empty_str(dst)) {
@@ -499,6 +482,11 @@ fn merge_candidate_into(slot: &mut Candidate, c: &Candidate) {
     slot.rejected_alternatives = clean_rejected(&merged_rejected);
 }
 
+/// Deduplicate overlapping memory candidates (for example from parallel threads) by normalized
+/// title, preserving first-seen order. When multiple candidates share a normalized title, the
+/// newer timestamp's title, content, and non-empty provenance fields win (keeping a non-`Unset`
+/// kind), while `thread` provenance, `paths`, and `rejected_alternatives` are merged without
+/// duplicates.
 pub fn dedupe_candidates(candidates: &[Candidate]) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();

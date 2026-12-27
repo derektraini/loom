@@ -41,11 +41,9 @@ impl Hub {
                     &RoutingLogEntry {
                         ts: now,
                         event: "catalog_model_debut".into(),
-                        trigger: None,
                         partition: Some(key),
-                        archetype: None,
-                        thread: None,
                         detail: Some("14-day CatalogDebut exploration grace window started".into()),
+                        ..Default::default()
                     },
                 );
             }
@@ -154,9 +152,8 @@ impl Hub {
             event: "proposal_emitted".into(),
             trigger: Some(trigger),
             partition: stats.active_partition.clone(),
-            archetype: None,
-            thread: None,
             detail: Some(cand.rule_key.clone()),
+            ..Default::default()
         });
         Some(cand)
     }
@@ -192,9 +189,8 @@ impl Hub {
                 event: "harvest".into(),
                 trigger: Some(trigger),
                 partition: stats.active_partition.clone(),
-                archetype: None,
-                thread: None,
                 detail: Some(format!("harvested={harvested_now} partition_changed={partition_changed}")),
+                ..Default::default()
             });
             for entry in &logs {
                 let _ = self.store.append_routing_log(slug, entry);
@@ -247,11 +243,8 @@ impl Hub {
                         &RoutingLogEntry {
                             ts: now,
                             event: "proposal_applied".into(),
-                            trigger: None,
-                            partition: None,
-                            archetype: None,
-                            thread: None,
                             detail: Some(rule_key),
+                            ..Default::default()
                         },
                     );
                 }
@@ -270,11 +263,8 @@ impl Hub {
                 &RoutingLogEntry {
                     ts: now,
                     event: "proposal_dismissed".into(),
-                    trigger: None,
-                    partition: None,
-                    archetype: None,
-                    thread: None,
                     detail: Some(format!("{rule_key} (30d cooldown)")),
+                    ..Default::default()
                 },
             );
             self.set_card(slug, entry, CardStatus::Dismissed);
@@ -305,7 +295,7 @@ impl Hub {
                     }
                     let _ = self.store.save_routing_stats(slug, &stats);
                 }
-                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "rules_undone".into(), trigger: None, partition: None, archetype: None, thread: None, detail: None });
+                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "rules_undone".into(), ..Default::default() });
                 self.emit_routing(slug);
                 self.toast("Restored routing/rules.md");
             }
@@ -340,7 +330,7 @@ impl Hub {
         let mut stats = self.store.routing_stats(slug);
         stats.dismiss_proposal(&rule_key, now);
         let _ = self.store.save_routing_stats(slug, &stats);
-        let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "proposal_undone".into(), trigger: None, partition: None, archetype: None, thread: None, detail: Some(rule_key) });
+        let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "proposal_undone".into(), detail: Some(rule_key), ..Default::default() });
         self.emit_routing(slug);
         self.toast("Removed rule from routing/rules.md");
     }
@@ -356,7 +346,7 @@ impl Hub {
                 stats.cached_brief = routing::format_calibration_brief(&stats, &eff_threads.provider, &eff_threads.model, now);
                 let _ = self.store.save_routing_stats(slug, &stats);
                 let event = if paused { "calibration_paused" } else { "calibration_resumed" };
-                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: event.into(), trigger: None, partition: stats.active_partition.clone(), archetype: None, thread: None, detail: None });
+                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: event.into(), partition: stats.active_partition.clone(), ..Default::default() });
                 if let Some(p) = self.projects.get_mut(slug) {
                     p.routing_calibration = stats.cached_brief.clone();
                 }
@@ -368,7 +358,7 @@ impl Hub {
                 stats.cached_brief = routing::format_calibration_brief(&stats, &eff_threads.provider, &eff_threads.model, now);
                 let _ = self.store.save_routing_stats(slug, &stats);
                 let pkey = routing::partition_key(&canonical_provider(&provider), &canonical_model_id(&model));
-                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "model_reset".into(), trigger: None, partition: Some(pkey), archetype: None, thread: None, detail: None });
+                let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "model_reset".into(), partition: Some(pkey), ..Default::default() });
                 if let Some(p) = self.projects.get_mut(slug) {
                     p.routing_calibration = stats.cached_brief.clone();
                 }
@@ -381,7 +371,7 @@ impl Hub {
                     if let Some(p) = self.projects.get_mut(slug) {
                         p.routing_rules = text;
                     }
-                    let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "rules_saved".into(), trigger: None, partition: None, archetype: None, thread: None, detail: None });
+                    let _ = self.store.append_routing_log(slug, &RoutingLogEntry { ts: now, event: "rules_saved".into(), ..Default::default() });
                     self.emit_routing(slug);
                 } else if let Err(e) = &r {
                     self.toast(e.clone());
@@ -762,29 +752,7 @@ mod tests {
                 )
                 .unwrap();
             hub.set_thread_model("demo", &tid, "anthropic/claude-opus-5-5".into(), "medium".into());
-            hub.store
-                .append_usage(
-                    "demo",
-                    &UsageRow {
-                        ts: clock.now_unix(),
-                        scope: "thread".into(),
-                        thread: Some(tid.clone()),
-                        provider: "pi".into(),
-                        model: "anthropic/claude-opus-5-5".into(),
-                        input: 150,
-                        output: 90,
-                        cache_read: 0,
-                        cache_write: 0,
-                        cost_usd: Some(0.15),
-                        effort: Some("medium".into()),
-                        duration_ms: Some(25_000),
-                        routed_by: Some(RoutedBy::User),
-                        context_tokens: None,
-                        context_window: None,
-                        phase: None,
-                    },
-                )
-                .unwrap();
+            append_thread_usage(&mut hub, &clock, &tid, "anthropic/claude-opus-5-5", "medium", RoutedBy::User);
             hub.thread_mut("demo", &tid).unwrap().turns = 1;
             hub.set_state("demo", &tid, &Ev::Resolve("done".into()));
             clock.advance(Duration::from_secs(60));

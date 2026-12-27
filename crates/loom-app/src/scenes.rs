@@ -914,7 +914,7 @@ fn stall_card(s: &mut UiState) {
         "t-0002".into(),
         loom_core::stall::Stall {
             tid: "t-0002".into(),
-            kind: loom_core::stall::StallKind::RetryingApi { status: Some(529), provider: "pi".into() },
+            kind: loom_core::stall::StallKind::RetryingApi { status: Some(529) },
             since: NOW - 25 * 60,
         },
     );
@@ -936,9 +936,9 @@ fn transient_retry(s: &mut UiState) {
     base(s);
     let v = scene_view(s);
     let retry_at = NOW + 60;
-    let reason = loom_core::transient::scheduled_text(loom_core::transient::Kind::Overloaded, "pi", retry_at);
+    let reason = loom_core::transient::scheduled_text(loom_core::transient::Kind::Overloaded, retry_at);
     let mut t = thread("t-0002", "Add Apple Pay button to cart", StateKind::Failed, "", "", 30, 1);
-    t.state = ThreadState::Failed { why: reason, retry: Some(Retry { at: retry_at, cause: loom_core::transient::Kind::Overloaded.cause_for("pi"), stopped_at: NOW }) };
+    t.state = ThreadState::Failed { why: reason, retry: Some(Retry { at: retry_at, cause: loom_core::transient::Kind::Overloaded.cause().into(), stopped_at: NOW }) };
     v.threads[1] = t;
     v.transcripts.insert("t-0002".into(), vec![
         user(1, "Add the Apple Pay button to the cart page, following library/files/cart-spec.md.", Delivery::Sent),
@@ -3035,7 +3035,6 @@ fn demo_constellation_ideas() -> Vec<ProactiveIdea> {
             id: "idea-1".into(),
             title: "Bring Quiet Core 4-slot rhythm to Review & Settings".into(),
             lens: IdeaLens::NextLeap,
-            source: "Next Leap".into(),
             hook: "Unify Review's top strip with the floating ⌃⌘I details popover.".into(),
             why_now: "The 40 pt Quiet Core thread strip solved header crowding cleanly. Applying the same 4-slot grammar to Review stops narrow wrapping while keeping the single Contrast Sign & Merge CTA pinned.".into(),
             prompt: "Audit crates/loom-app/src/view/review.rs against Quiet Core (view/thread.rs). Consolidate secondary Review strip pills into a 356 pt floating details popover while preserving the single Contrast Sign & Merge CTA.".into(),
@@ -3046,7 +3045,6 @@ fn demo_constellation_ideas() -> Vec<ProactiveIdea> {
             id: "idea-2".into(),
             title: "Auto-quarantine flaky UI suites behind the solo gate lock".into(),
             lens: IdeaLens::FrictionKiller,
-            source: "Friction Killer".into(),
             hook: "Stop concurrent worktrees from triggering $0.83 verification_fix churn.".into(),
             why_now: "friction.jsonl caught sibling worktrees colliding on ui_phase3b (failed under load, passed 38/38 solo). Routing flaky.json UI suites through loom-gate-solo.lock eliminates false Auto-pilot loops.".into(),
             prompt: "Inspect scripts/verify.py, scripts/flaky.json, and bin/agent-cli's 2-slot semaphore + solo lock. Serialize flaky.json UI suites behind loom-gate-solo.lock.".into(),
@@ -3057,7 +3055,6 @@ fn demo_constellation_ideas() -> Vec<ProactiveIdea> {
             id: "idea-3".into(),
             title: "Time-Travel Release Storyboard from Landed Threads + Memory".into(),
             lens: IdeaLens::WildCard,
-            source: "Wild Card".into(),
             hook: "Auto-draft What's New visual cards & CHANGELOG from landed arcs.".into(),
             why_now: "Because Loom owns every landed thread, Memory decision, and loom-playground scene, a 1-click Draft Release Story can cluster landed work since the last tag into 3 visual highlights.".into(),
             prompt: "Build a release-story synthesizer reading threads landed since the latest git tag plus new Memory decisions, drafting view/whats_new.rs Highlights and CHANGELOG entries.".into(),
@@ -3068,7 +3065,6 @@ fn demo_constellation_ideas() -> Vec<ProactiveIdea> {
             id: "idea-4".into(),
             title: "Fix dark-mode SegmentedControl surface inversion".into(),
             lens: IdeaLens::Unfinished,
-            source: "Unfinished".into(),
             hook: "Resolve the pitfalls.md quirk once in theme::segmented_kit.".into(),
             why_now: "pitfalls.md records that theme::segmented_kit short-circuits dark mode, inverting the recessed groove and active thumb relative to Light mode. Fixing it once upgrades every tab strip.".into(),
             prompt: "Update theme::segmented_kit in crates/loom-app/src/theme.rs so dark mode uses a recessed groove and lifted active thumb matching Light mode.".into(),

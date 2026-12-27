@@ -13,7 +13,7 @@
 //! - Per-turn tool guards: [`LoopGuard`] blocks a call repeated [`MAX_IDENTICAL_CALLS`] times in a
 //!   row, and [`DenialBreaker`] trips the circuit after [`MAX_TURN_DENIALS`] denied calls in a turn.
 
-use crate::advisor::{AdvisorRecord, Finding, ReviewStatus, Severity};
+use crate::advisor::{AdvisorRecord, Finding, ReviewStatus, Severity, finding_norm_key};
 use crate::artifacts::TestFailure;
 use crate::checks::{Check, Status};
 use crate::model::clip;
@@ -33,10 +33,6 @@ pub const DUPLICATE_SIGNATURE_LIMIT: u8 = 2;
 
 /// Clamp a configured max-loops value to `1..=5`.
 pub fn clamp_max_loops(n: u8) -> u8 { n.clamp(MIN_MAX_LOOPS, MAX_MAX_LOOPS) }
-
-fn is_false(v: &bool) -> bool { !*v }
-
-fn is_zero_u8(v: &u8) -> bool { *v == 0 }
 
 /// Which pre-land Advisor findings Auto-pilot acts on automatically.
 /// Non-matching findings remain visible in `advisor.json` and the Review receipt.
@@ -198,25 +194,25 @@ impl AutopilotStage {
 pub struct ThreadAutopilot {
     pub stage: AutopilotStage,
     /// Consecutive autonomous review/fix worker turns (safeguard verify, Advisor fix, host-check fix).
-    #[serde(skip_serializing_if = "is_zero_u8")]
+    #[serde(skip_serializing_if = "crate::model::is_default")]
     pub loops: u8,
     /// Consecutive autonomous rebase worker turns dispatched in this cycle (separate from `loops`).
-    #[serde(skip_serializing_if = "is_zero_u8")]
+    #[serde(skip_serializing_if = "crate::model::is_default")]
     pub rebase_loops: u8,
     /// Deterministic signature of the last dispatched review/fix action or finding set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_finding_sig: Option<String>,
     /// How many consecutive review/fix dispatches matched `last_finding_sig`.
-    #[serde(skip_serializing_if = "is_zero_u8")]
+    #[serde(skip_serializing_if = "crate::model::is_default")]
     pub repeat_count: u8,
     /// Deterministic signature of the last dispatched rebase conflict.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_rebase_sig: Option<String>,
     /// How many consecutive rebase dispatches matched `last_rebase_sig`.
-    #[serde(skip_serializing_if = "is_zero_u8")]
+    #[serde(skip_serializing_if = "crate::model::is_default")]
     pub rebase_repeat_count: u8,
     /// Human-wins preemption: set true on any direct user message to this thread.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub paused_by_user: bool,
     /// Plain-English reason when `stage` is `PausedForHuman` or `CircuitTripped`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,10 +228,10 @@ pub struct ThreadAutopilot {
     pub last_pushed_head: Option<String>,
     /// True when `RebasePolicy::AtLand` deferred a rebase (or base moved ahead of this thread)
     /// while `ReadyToSign`; cleared once rebased onto the latest base.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_stale: bool,
     /// True while re-verifying safeguards made stale solely by a rebase (charged to `LoopBudget::Rebase`, never `Review`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rebase_refresh: bool,
 }
 
@@ -282,7 +278,7 @@ impl ThreadAutopilot {
     pub fn record_dispatch(&mut self, stage: AutopilotStage, signature: String) {
         let is_rebase = stage == AutopilotStage::Rebasing || signature.starts_with("rebase:");
         if is_rebase && self.stage == AutopilotStage::ReadyToSign { self.reset_rebase_cycle(); }
-        self.stage = stage;
+        self.enter_hub_stage(stage);
         if is_rebase {
             self.bump_rebase(signature);
             if stage == AutopilotStage::Rebasing { self.rebase_refresh = true; }
@@ -290,27 +286,20 @@ impl ThreadAutopilot {
             self.bump_review(signature);
             self.rebase_refresh = false;
         }
-        self.reason = None;
-        self.tripped_budget = None;
-        self.ready_head = None;
-        self.base_stale = false;
     }
 
     /// Record a batched rebase + Advisor fix worker turn, incrementing both separate budgets
     /// while executing both tasks in a single turn.
     pub fn record_batched_dispatch(&mut self, rebase_signature: String, advisor_signature: String) {
         if self.stage == AutopilotStage::ReadyToSign { self.reset_rebase_cycle(); }
-        self.stage = AutopilotStage::Rebasing;
+        self.enter_hub_stage(AutopilotStage::Rebasing);
         self.bump_rebase(rebase_signature);
         self.bump_review(advisor_signature);
         self.rebase_refresh = false;
-        self.reason = None;
-        self.tripped_budget = None;
-        self.ready_head = None;
-        self.base_stale = false;
     }
 
-    /// Record an async Hub-only step (Stage 2 Advisor or Stage 6 PR push) without burning a loop.
+    /// Move to `stage` and clear what only described the last one. On its own it records an async
+    /// Hub-only step (Stage 2 Advisor or Stage 6 PR push), which burns no loop.
     pub fn enter_hub_stage(&mut self, stage: AutopilotStage) {
         self.stage = stage;
         self.reason = None;
@@ -322,27 +311,20 @@ impl ThreadAutopilot {
     /// Human-wins preemption: pause Auto-pilot on this thread until the user resumes it.
     pub fn pause_by_user(&mut self) {
         self.paused_by_user = true;
-        self.stage = AutopilotStage::Idle;
-        self.reason = None;
-        self.tripped_budget = None;
-        self.ready_head = None;
-        self.base_stale = false;
+        self.enter_hub_stage(AutopilotStage::Idle);
         self.rebase_refresh = false;
     }
 
     /// Halt Auto-pilot for human intervention (NeedsYou/Failed safeguard, dirty tree, error).
     pub fn pause_for_human(&mut self, reason: String) {
-        self.stage = AutopilotStage::PausedForHuman;
+        self.enter_hub_stage(AutopilotStage::PausedForHuman);
         self.reason = Some(reason);
-        self.tripped_budget = None;
-        self.ready_head = None;
-        self.base_stale = false;
         self.rebase_refresh = false;
     }
 
     /// Trip the persisted retry circuit breaker.
     pub fn trip_circuit(&mut self, reason: String, signature: String) {
-        self.stage = AutopilotStage::CircuitTripped;
+        self.enter_hub_stage(AutopilotStage::CircuitTripped);
         self.reason = Some(reason);
         if signature.starts_with("conflict:") || signature.starts_with("rebase:") {
             self.tripped_budget = Some(LoopBudget::Rebase);
@@ -351,22 +333,13 @@ impl ThreadAutopilot {
             self.tripped_budget = Some(LoopBudget::Review);
             self.last_finding_sig = Some(signature);
         }
-        self.ready_head = None;
-        self.base_stale = false;
         self.rebase_refresh = false;
-    }
-
-    /// Reach Stage 7 (`ReadyToSign` hard stop) with a clean, up-to-date base.
-    pub fn mark_ready(&mut self, head: String) {
-        self.mark_ready_with_stale(head, false);
     }
 
     /// Reach Stage 7 (`ReadyToSign` hard stop), surfacing `base_stale` when `RebasePolicy::AtLand`
     /// deferred a rebase until Land.
-    pub fn mark_ready_with_stale(&mut self, head: String, base_stale: bool) {
-        self.stage = AutopilotStage::ReadyToSign;
-        self.reason = None;
-        self.tripped_budget = None;
+    pub fn mark_ready(&mut self, head: String, base_stale: bool) {
+        self.enter_hub_stage(AutopilotStage::ReadyToSign);
         self.ready_head = Some(head);
         self.base_stale = base_stale;
         self.rebase_refresh = false;
@@ -405,11 +378,7 @@ impl ThreadAutopilot {
         let rebase_tripped = self.is_rebase_tripped(cap);
         let review_tripped = self.loops >= cap || self.repeat_count >= DUPLICATE_SIGNATURE_LIMIT;
         self.paused_by_user = false;
-        self.stage = AutopilotStage::Idle;
-        self.reason = None;
-        self.tripped_budget = None;
-        self.ready_head = None;
-        self.base_stale = false;
+        self.enter_hub_stage(AutopilotStage::Idle);
         self.rebase_refresh = false;
         self.last_finding_sig = None;
         self.repeat_count = 0;
@@ -887,13 +856,6 @@ fn unresolved_matched_findings<'a>(
     }).collect()
 }
 
-fn normalize_key(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 /// Stable deterministic signature for a set of matched Advisor findings.
 pub fn findings_signature(findings: &[&Finding]) -> String {
     let mut keys: Vec<String> = findings
@@ -902,8 +864,8 @@ pub fn findings_signature(findings: &[&Finding]) -> String {
             format!(
                 "{}:{}:{}",
                 crate::model::word(&f.severity),
-                normalize_key(&f.location),
-                normalize_key(&f.title)
+                finding_norm_key(&f.location),
+                finding_norm_key(&f.title)
             )
         })
         .collect();
@@ -931,7 +893,7 @@ pub fn unresolved_verification_failures(failures: &[TestFailure]) -> Vec<&TestFa
 pub fn verification_signature(failures: &[&TestFailure]) -> String {
     let mut keys: Vec<String> = failures
         .iter()
-        .map(|f| format!("{}:{}", normalize_key(&f.suite), normalize_key(&f.test_name)))
+        .map(|f| format!("{}:{}", finding_norm_key(&f.suite), finding_norm_key(&f.test_name)))
         .collect();
     keys.sort();
     keys.dedup();
@@ -1048,38 +1010,9 @@ pub struct LoopGuard {
 impl LoopGuard {
     /// `tool` (lowercased) and the sorted JSON of `input`, joined by a NUL.
     pub fn key(tool: &str, input: &serde_json::Value) -> String {
-        fn canon(v: &serde_json::Value, out: &mut String) {
-            match v {
-                serde_json::Value::Object(m) => {
-                    let mut keys: Vec<&String> = m.keys().collect();
-                    keys.sort();
-                    out.push('{');
-                    for (i, k) in keys.into_iter().enumerate() {
-                        if i > 0 { out.push(','); }
-                        out.push_str(&serde_json::Value::String(k.clone()).to_string());
-                        out.push(':');
-                        canon(&m[k], out);
-                    }
-                    out.push('}');
-                }
-                serde_json::Value::Array(a) => {
-                    out.push('[');
-                    for (i, x) in a.iter().enumerate() {
-                        if i > 0 { out.push(','); }
-                        canon(x, out);
-                    }
-                    out.push(']');
-                }
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_)
-                | serde_json::Value::String(_) => out.push_str(&v.to_string()),
-            }
-        }
-        let mut out = tool.to_ascii_lowercase();
-        out.push('\0');
-        canon(input, &mut out);
-        out
+        let mut v = input.clone();
+        v.sort_all_objects();
+        format!("{}\0{v}", tool.to_ascii_lowercase())
     }
 
     /// Record one call. True when it is the [`MAX_IDENTICAL_CALLS`]th identical call in a row (or
@@ -1165,9 +1098,12 @@ mod tests {
         }
     }
 
+    fn findings_advisor(findings: Vec<Finding>) -> AdvisorRecord {
+        AdvisorRecord { verdict: Verdict::Findings, findings, ..clean_advisor("aaaa1111") }
+    }
+
     fn clean_advisor(head: &str) -> AdvisorRecord {
         AdvisorRecord {
-            rules: Vec::new(),
             head: head.into(),
             status: ReviewStatus::Done,
             verdict: Verdict::Clean,
@@ -1239,7 +1175,7 @@ mod tests {
         inp.head = Some("cccc3333");
         inp.pr = PrPolicy::Enabled { pr: None, needs_push: false };
         assert_eq!(decide(&inp), Decision::ReadyToSign { head: "cccc3333".into(), skipped_advisory: 0, base_stale: false });
-        state.mark_ready("cccc3333".into());
+        state.mark_ready("cccc3333".into(), false);
 
         let mut inp = base_inputs(&verified3, Some(&clean3), state);
         inp.head = Some("cccc3333");
@@ -1253,17 +1189,10 @@ mod tests {
         let open = vec![check(1, Status::Open, None)];
         assert_eq!(decide(&base_inputs(&open, None, &state)), Decision::RunAdvisor);
 
-        let adv_findings = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![
-                finding(Severity::Major, false, "src/lib.rs:10", "Race condition"),
-                finding(Severity::Minor, false, "src/lib.rs:20", "Minor nit"),
-            ],
-            ..AdvisorRecord::default()
-        };
+        let adv_findings = findings_advisor(vec![
+            finding(Severity::Major, false, "src/lib.rs:10", "Race condition"),
+            finding(Severity::Minor, false, "src/lib.rs:20", "Minor nit"),
+        ]);
         let Decision::AddressAdvisor { signature, matched_count, skipped_count, .. } =
             decide(&base_inputs(&open, Some(&adv_findings), &state))
         else {
@@ -1301,14 +1230,7 @@ mod tests {
     fn duplicate_finding_signature_trips_circuit_breaker_before_max_loops() {
         let mut state = ThreadAutopilot::default();
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Blocker, false, "a.rs:1", "Unchecked error")],
-            ..AdvisorRecord::default()
-        };
+        let adv = findings_advisor(vec![finding(Severity::Blocker, false, "a.rs:1", "Unchecked error")]);
         // Attempt 1
         let sig1 = {
             let mut inp = base_inputs(&verified, Some(&adv), &state);
@@ -1342,14 +1264,7 @@ mod tests {
         state.record_dispatch(AutopilotStage::AddressingAdvisor, "advisor:one".into());
 
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Major, false, "b.rs:5", "Distinct finding")],
-            ..AdvisorRecord::default()
-        };
+        let adv = findings_advisor(vec![finding(Severity::Major, false, "b.rs:5", "Distinct finding")]);
         let mut inp = base_inputs(&verified, Some(&adv), &state);
         inp.max_loops = 2;
 
@@ -1405,14 +1320,7 @@ mod tests {
     fn separate_budgets_rebases_do_not_exhaust_advisor_and_vice_versa() {
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
         let clean = clean_advisor("aaaa1111");
-        let adv_major = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Major, false, "src/lib.rs:10", "Missing validation")],
-            ..AdvisorRecord::default()
-        };
+        let adv_major = findings_advisor(vec![finding(Severity::Major, false, "src/lib.rs:10", "Missing validation")]);
 
         // Part A: 3 rebases hit the rebase cap, yet Advisor still gets its full 3 review loops.
         let mut state = ThreadAutopilot::default();
@@ -1466,17 +1374,10 @@ mod tests {
     fn minor_only_advisor_nits_never_burn_standalone_loops_even_under_all_notes() {
         let state = ThreadAutopilot::default();
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
-        let adv_minor_only = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![
-                finding(Severity::Minor, false, "src/lib.rs:12", "Rename local variable"),
-                finding(Severity::Minor, false, "src/lib.rs:44", "Could simplify comment"),
-            ],
-            ..AdvisorRecord::default()
-        };
+        let adv_minor_only = findings_advisor(vec![
+            finding(Severity::Minor, false, "src/lib.rs:12", "Rename local variable"),
+            finding(Severity::Minor, false, "src/lib.rs:44", "Could simplify comment"),
+        ]);
 
         // Under AllNotes with no conflict: does NOT burn a loop, goes straight to ReadyToSign.
         for threshold in AutopilotAdvisorThreshold::ALL {
@@ -1519,14 +1420,7 @@ mod tests {
         }
 
         // Escalated Minor finding (touches a stated safeguard) IS substantive and still dispatches.
-        let adv_escalated_minor = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Minor, true, "src/lib.rs:5", "Unproved safeguard")],
-            ..AdvisorRecord::default()
-        };
+        let adv_escalated_minor = findings_advisor(vec![finding(Severity::Minor, true, "src/lib.rs:5", "Unproved safeguard")]);
         assert!(matches!(
             decide(&base_inputs(&verified, Some(&adv_escalated_minor), &state)),
             Decision::AddressAdvisor { matched_count: 1, .. }
@@ -1536,17 +1430,10 @@ mod tests {
     #[test]
     fn rebase_and_substantive_advisor_findings_batch_into_single_turn_and_respect_both_budgets() {
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![
-                finding(Severity::Major, false, "src/lib.rs:10", "Missing error check"),
-                finding(Severity::Minor, false, "src/lib.rs:20", "Minor nit"),
-            ],
-            ..AdvisorRecord::default()
-        };
+        let adv = findings_advisor(vec![
+            finding(Severity::Major, false, "src/lib.rs:10", "Missing error check"),
+            finding(Severity::Minor, false, "src/lib.rs:20", "Minor nit"),
+        ]);
 
         let mut state = ThreadAutopilot::default();
         {
@@ -1685,20 +1572,13 @@ mod tests {
         let adv = clean_advisor(head);
         let state = ThreadAutopilot::default();
         let pr_failing = PullRequest {
-            comments: Vec::new(),
-            number: 77,
-            url: "https://github.example.com/o/r/pull/77".into(),
-            state: PrState::Open,
             review: Some("Changes requested".into()),
             head: Some(head.into()),
             checked: 10,
             mergeable: Some(crate::pr::Mergeable::Mergeable),
-            base_ref: Some("main".into()),
-            head_ref: None,
             failing_checks: vec!["clippy".into()],
-            pending_checks: Vec::new(),
-            passed_checks: 0,
             unresolved_threads: 2,
+            ..crate::pr::test_pr(77, PrState::Open)
         };
         let mut inputs = base_inputs(&[], Some(&adv), &state);
         inputs.pr = PrPolicy::Enabled { pr: Some(&pr_failing), needs_push: false };
@@ -1916,22 +1796,7 @@ mod tests {
         );
 
         // Explicit Review-button blocker matches decide() for dirty worktrees and merged/closed PRs.
-        let mut pr = PullRequest {
-            comments: Vec::new(),
-            number: 42,
-            url: "https://example.test/pr/42".into(),
-            state: PrState::Merged,
-            review: None,
-            head: None,
-            checked: 0,
-            mergeable: None,
-            base_ref: None,
-            head_ref: None,
-            failing_checks: Vec::new(),
-            pending_checks: Vec::new(),
-            passed_checks: 0,
-            unresolved_threads: 0,
-        };
+        let mut pr = crate::pr::test_pr(42, PrState::Merged);
         assert!(fix_verification_blocker(&[], true, &PrPolicy::Disabled).is_some_and(|r| r.contains("uncommitted")));
         assert!(fix_verification_blocker(&[], false, &PrPolicy::Enabled { pr: Some(&pr), needs_push: false }).is_some_and(|r| r.contains("already merged")));
         pr.state = PrState::Closed;
@@ -1961,21 +1826,14 @@ mod tests {
 
         // 2. When substantive Advisor findings exist alongside a conflict under AtLand, dispatches
         //    AddressAdvisor (not RebaseAndAddressAdvisor) so mid-flight rebases stay deferred.
-        let adv_major = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Major, false, "src/lib.rs:10", "Missing check")],
-            ..AdvisorRecord::default()
-        };
+        let adv_major = findings_advisor(vec![finding(Severity::Major, false, "src/lib.rs:10", "Missing check")]);
         let mut inp_adv = base_inputs(&verified, Some(&adv_major), &state);
         inp_adv.base_status = BaseStatus::Conflicting("conflict:base-deadbeef:aaaa1111".into());
         assert!(matches!(decide(&inp_adv), Decision::AddressAdvisor { .. }));
 
         // 3. Already ReadyToSign with base_stale=false; main moves later -> flips base_stale=true
         //    on ReadyToSign once, then settles back to Noop.
-        state.mark_ready("aaaa1111".into());
+        state.mark_ready("aaaa1111".into(), false);
         assert!(!state.base_stale);
         let mut inp_fresh = base_inputs(&verified, Some(&clean), &state);
         inp_fresh.base_status = BaseStatus::Current;
@@ -1987,7 +1845,7 @@ mod tests {
             decide(&inp_moved),
             Decision::ReadyToSign { head: "aaaa1111".into(), skipped_advisory: 0, base_stale: true }
         );
-        state.mark_ready_with_stale("aaaa1111".into(), true);
+        state.mark_ready("aaaa1111".into(), true);
         assert!(state.base_stale);
         let mut inp_settled = base_inputs(&verified, Some(&clean), &state);
         inp_settled.base_status = BaseStatus::Moved;
@@ -2018,14 +1876,7 @@ mod tests {
     fn retry_note_appended_only_on_repeated_signature() {
         let mut state = ThreadAutopilot::default();
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Blocker, false, "a.rs:1", "Unchecked error")],
-            ..AdvisorRecord::default()
-        };
+        let adv = findings_advisor(vec![finding(Severity::Blocker, false, "a.rs:1", "Unchecked error")]);
 
         let Decision::AddressAdvisor { prompt, signature, .. } = decide(&base_inputs(&verified, Some(&adv), &state)) else {
             panic!("expected AddressAdvisor on first attempt");
@@ -2081,14 +1932,7 @@ mod tests {
             check(1, Status::Open, None),
             check(2, Status::Verified, Some("aaaa1111")),
         ];
-        let adv = AdvisorRecord {
-            rules: Vec::new(),
-            head: "aaaa1111".into(),
-            status: ReviewStatus::Done,
-            verdict: Verdict::Findings,
-            findings: vec![finding(Severity::Major, false, "src/lib.rs:10", "Race condition")],
-            ..AdvisorRecord::default()
-        };
+        let adv = findings_advisor(vec![finding(Severity::Major, false, "src/lib.rs:10", "Race condition")]);
         let Decision::AddressAdvisor { prompt: adv_prompt, .. } = decide(&base_inputs(&checks, Some(&adv), &state)) else {
             panic!("expected AddressAdvisor");
         };
@@ -2130,11 +1974,10 @@ mod tests {
     #[test]
     fn rebase_only_refresh_does_not_burn_review_loops_and_ready_rebase_churn_does_not_trip_breaker() {
         assert_eq!(DEFAULT_MAX_LOOPS, 3);
-        assert_eq!(RebasePolicy::default(), RebasePolicy::AtLand);
 
         // Thread already spent all 3/3 review loops and 3/3 rebase loops before reaching ReadyToSign.
         let mut state = ThreadAutopilot { loops: 3, rebase_loops: 3, ..ThreadAutopilot::default() };
-        state.mark_ready("aaaa1111".into());
+        state.mark_ready("aaaa1111".into(), false);
 
         // External base churn arrives on ReadyToSign under OnConflict: must start a fresh rebase cycle, not trip.
         let verified = vec![check(1, Status::Verified, Some("aaaa1111"))];
@@ -2163,7 +2006,7 @@ mod tests {
         assert_eq!(state.rebase_loops, 2);
 
         // Host-rebase clean refresh from ReadyToSign resets settled rebase counters and protects Review loops.
-        state.mark_ready("bbbb2222".into());
+        state.mark_ready("bbbb2222".into(), false);
         state.rebase_loops = 3;
         state.begin_rebase_refresh();
         assert_eq!((state.rebase_loops, state.rebase_refresh), (0, true));

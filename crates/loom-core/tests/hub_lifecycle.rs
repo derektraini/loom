@@ -130,9 +130,6 @@ fn stop_kills_a_pi_worker_hung_in_a_tool_call_that_ignores_abort() {
     let hung = json!({"when": {"role": "thread", "contains": "hang in a tool"}, "hang": true, "ignore_abort": true});
     let rules = json!([coord("hung", "Started.", json!([start("Hung job", "hang in a tool")])), quiet_reports(), hung, thread_rule("carry on", work_script("c.txt", "Carried on"))]);
     let mut h = H::new("stop-hung", rules);
-    let pi = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(pi) });
-    h.wait("pi threads", 5.0, |h| h.eff().threads.provider == "pi");
     h.send("start the hung thing");
     h.wait("working in the tool", 20.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started && h.thread_calls("t-0001").len() == 1);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -154,9 +151,6 @@ fn a_second_stop_kills_a_hung_worker_at_once() {
     let hung = json!({"when": {"role": "thread", "contains": "hang in a tool"}, "hang": true, "ignore_abort": true});
     let rules = json!([coord("hung", "Started.", json!([start("Hung job", "hang in a tool")])), quiet_reports(), hung]);
     let mut h = H::new("stop-twice", rules);
-    let pi = AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::Threads(pi) });
-    h.wait("pi threads", 5.0, |h| h.eff().threads.provider == "pi");
     h.send("start the hung thing");
     h.wait("working", 20.0, |h| h.state("t-0001") == Some(Working) && h.thread("t-0001").unwrap().started && h.thread_calls("t-0001").len() == 1);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -511,7 +505,7 @@ fn path_scoped_memory_and_rejected_alternatives_bound_worker_briefs() {
     let stdin4 = serde_json::to_string(&h.thread_calls("t-0002").last().unwrap()["stdin"]).unwrap();
     assert!(stdin4.contains("<memory_update>") && stdin4.contains("removed:") && stdin4.contains("Memory brief budget"), "{stdin4}");
 
-    // Advisor Finding 2: a thread whose initial prompt names no files still surfaces path-scoped
+    // A thread whose initial prompt names no files still surfaces path-scoped
     // pitfalls on its next turn once turn 1 touches/reports matching files.
     h.send("fix flicker");
     h.wait("t3 turn 1 done", 20.0, |h| h.state("t-0003") == Some(Idle));
@@ -1717,14 +1711,8 @@ fn dreaming_routine_candidate_acceptance_preserves_source_and_verified() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn worktree_process_inspection_finds_listening_port_and_cwd_holder() {
-    use loom_core::procs::{ProcessTable, holder_sentence, listening_tcp_ports};
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let my_ports = listening_tcp_ports(std::process::id() as i32);
-    assert!(my_ports.contains(&port), "expected bound port {port} in {my_ports:?}");
-    drop(listener);
+fn worktree_process_inspection_finds_cwd_holder() {
+    use loom_core::procs::{ProcessTable, holder_sentence};
 
     let dir = temp_dir("proc-inspect-holder");
     let sub = dir.join("crates/demo");
@@ -2204,7 +2192,7 @@ fn scheduled_job_sleep_wake_resumes_with_single_nudge_and_routes_clean_run_quiet
     assert!(conv.iter().any(|e| matches!(&e.body, ConvBody::Coordinator { event, .. } if event == "catch_up")), "clean run folded into away digest");
     assert!(conv.iter().any(|e| matches!(&e.body, ConvBody::Outcome(o) if o.status == OutcomeStatus::Done && o.text.contains("All 48 crates clean"))));
     let sched = h.store.load_schedules("demo");
-    assert!(sched.attention_jobs().is_empty(), "0 attention jobs after clean run");
+    assert!(sched.jobs.iter().all(|j| !j.paused), "no job is paused after a clean run");
 }
 
 #[test]

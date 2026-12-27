@@ -589,12 +589,6 @@ fn a_user_message_goes_ahead_of_queued_thread_reports() {
     assert!(pos("On it.") < pos("Report noted.") || pos("Report noted.") < pos("Slow answer."), "the user's message is not stuck behind the report: {order:?}");
 }
 
-fn pi_coordinator(h: &mut H) {
-    let pi = loom_core::model::AgentChoice { provider: "pi".into(), model: "haiku".into(), effort: "low".into() };
-    h.cmd(Command::UpdateProject { slug: "demo".into(), edit: loom_core::hub::ProjectEdit::Coordinator(pi) });
-    h.wait("pi coordinator", 5.0, |h| h.eff().coordinator.provider == "pi");
-}
-
 /// Every live text the coordinator line showed during the turn.
 fn coord_streams(h: &H) -> Vec<String> {
     h.events.iter().filter_map(|e| {
@@ -610,7 +604,6 @@ fn coord_streams(h: &H) -> Vec<String> {
 fn a_pi_coordinator_answers_through_loom_respond_and_streams_its_say() {
     let say = "The checkout total is computed in cart/total.ts, after tax and before the delivery fee.";
     let mut h = H::new("pi-coord", json!([{"when": {"role": "coordinator", "event_contains": "where is the total"}, "delta_ms": 50, "envelope": {"say": say, "actions": []}}]));
-    pi_coordinator(&mut h);
     h.send("where is the total computed?");
     h.wait("the answer", 15.0, |h| h.conv_has("coordinator", say));
     let call = h.calls().into_iter().find(|c| c["role"] == "coordinator").unwrap();
@@ -629,7 +622,6 @@ fn a_retried_loom_respond_streams_only_the_newest_call() {
     let (first, last) = ("A first draft the schema refused.", "The final answer, after the retry.");
     let rules = json!([{"when": {"role": "coordinator", "event_contains": "retry please"}, "delta_ms": 50, "retry_envelope": {"say": first, "actions": []}, "envelope": {"say": last, "actions": []}}]);
     let mut h = H::new("pi-coord-retry", rules);
-    pi_coordinator(&mut h);
     h.send("retry please");
     h.wait("the final answer", 15.0, |h| h.conv_has("coordinator", last));
     assert!(!h.conv_has("coordinator", first), "the refused call is not the answer");

@@ -187,10 +187,11 @@ pub fn packet(p: &PacketParts) -> String {
     out
 }
 
-/// Where a handoff with no named target goes: a thread starts fresh on `pi`.
-pub fn other_provider(_current: &str) -> &'static str {
-    "pi"
-}
+/// Where a handoff with no named target goes, also for a thread of a retired engine.
+pub const DEFAULT_PROVIDER: &str = "pi";
+
+/// The model a handoff starts on when nothing better is known.
+pub const DEFAULT_MODEL: &str = "opus";
 
 /// The family aliases pi accepts (`opus`, `sonnet`, `haiku`, `fable`).
 fn is_alias(m: &str) -> bool {
@@ -212,11 +213,6 @@ pub fn model_for(_to: &str, model: &str, fallback: &str) -> String {
     } else {
         fallback.to_owned()
     }
-}
-
-/// The model a handoff starts on when nothing better is known.
-pub fn default_model(_provider: &str) -> String {
-    "opus".to_owned()
 }
 
 /// An effort level the receiving provider accepts: any level, with an empty one as `medium`.
@@ -399,8 +395,6 @@ mod tests {
 
     #[test]
     fn models_and_efforts_are_translated_for_the_receiving_provider() {
-        assert_eq!(other_provider("pi"), "pi");
-        assert_eq!(other_provider("retired"), "pi", "threads of a retired engine continue on pi");
         assert_eq!(model_for("pi", "anthropic.claude-sonnet-5-5", "opus"), "sonnet");
         assert_eq!(model_for("pi", "gcp:gemini-3.5-flash", "opus"), "opus");
         assert_eq!(card_lines("pi", "pi", "").0, "Started fresh");

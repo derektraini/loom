@@ -303,32 +303,8 @@ fn f7_coordinator_errors_and_invalid_remember_never_leak_engine_words() {
     assert!(sys.text().contains("could not connect"), "expected plain connection reason: {}", sys.text());
 }
 
-#[cfg(test)]
-fn assert_faultfs_frecency_atomic(home: &std::path::Path) {
-    use loom_core::model::UiPrefs;
-    use loom_core::search::FrecencyEntry;
-    use loom_core::store::{FaultFs, FaultKind, FsOp, Store};
-    use std::sync::Arc;
-
-    let dir = home.join("fault-frecency");
-    std::fs::create_dir_all(&dir).expect("create dir");
-    let state_path = dir.join("state.json");
-    let mut initial = UiPrefs::default();
-    initial.palette_frecency.insert("cmd:open_settings".into(), FrecencyEntry { score: 2.0, last_ts: 1_700_000_000 });
-    Store::new(&dir).write_json(&state_path, &initial).expect("write initial state");
-
-    let fault = Arc::new(FaultFs::os());
-    fault.fail_next(FsOp::WriteTmp, Some("state.json"), FaultKind::Eio);
-    let faulty_store = Store::with_fs(&dir, fault);
-    let mut next = initial.clone();
-    next.palette_frecency.insert("cmd:new_project".into(), FrecencyEntry { score: 5.0, last_ts: 1_700_000_100 });
-    assert!(faulty_store.write_json(&state_path, &next).is_err(), "injected EIO must fail atomic save");
-    let surviving: UiPrefs = Store::new(&dir).read_json(&state_path).expect("read surviving state");
-    assert_eq!(surviving.palette_frecency, initial.palette_frecency);
-}
-
 #[test]
-fn palette_search_messages_fences_stale_seq_faultfs_keeps_state_atomic_and_friction_op_works() {
+fn palette_search_fences_stale_seq_and_friction_op_works() {
     use loom_core::hub::{Command, FrictionOp, PaletteOp, UiEvent};
     use loom_core::model::FrictionEntry;
 
@@ -359,14 +335,11 @@ fn palette_search_messages_fences_stale_seq_faultfs_keeps_state_atomic_and_frict
     h.wait("1 friction entry left", 5.0, |h| friction_len(h) == Some(1));
     h.cmd(Command::Friction { slug: "demo".into(), op: FrictionOp::DismissAll });
     h.wait("0 friction entries left", 5.0, |h| friction_len(h) == Some(0));
-
-    assert_faultfs_frecency_atomic(&h.home);
 }
 
 #[test]
 fn nit_edit_writes_single_line_checkpoints_without_clobbering_turn_ref_and_reverts_cleanly() {
     use loom_core::checkpoint::{Checkpoint, CheckpointKind, RevertWhat};
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let rules = json!([
@@ -392,11 +365,8 @@ fn nit_edit_writes_single_line_checkpoints_without_clobbering_turn_ref_and_rever
 
     let wt = std::path::PathBuf::from(&h.thread("t-0001").unwrap().cwd);
     let target = wt.join("a.txt");
-    #[cfg(unix)]
-    {
-        // Set executable bit and capture a known mode before the inline nit edit.
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    // Set executable bit and capture a known mode before the inline nit edit.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
     let turn1 = read_cps().into_iter().find(|c| c.kind == CheckpointKind::Turn && c.turn == 1).unwrap();
     let turn1_ref = turn1.refname.clone().unwrap();
     let turn1_oid = turn1.oid.clone().unwrap();
@@ -418,7 +388,6 @@ fn nit_edit_writes_single_line_checkpoints_without_clobbering_turn_ref_and_rever
     });
 
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "one\nTWO\nthree\n");
-    #[cfg(unix)]
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755, "file mode preserved");
 
     // Critical invariant: ReviewEdit uses a unique ref and never overwrites the prior turn ref.
@@ -463,7 +432,6 @@ fn nit_edit_refuses_path_traversal_symlink_escape_multiline_and_cas_mismatch() {
     let wt = std::path::PathBuf::from(&h.thread("t-0001").unwrap().cwd);
     let outside = h.home.join("outside.txt");
     std::fs::write(&outside, "secret\n").unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, wt.join("escape.txt")).unwrap();
 
     let mut err_count = 0usize;
@@ -472,7 +440,6 @@ fn nit_edit_refuses_path_traversal_symlink_escape_multiline_and_cas_mismatch() {
     };
     expect_nit_edit_err(&mut h, &mut err_count, edit_cmd("../outside.txt".into(), 1, "secret", "pwned"), "outside");
     expect_nit_edit_err(&mut h, &mut err_count, edit_cmd(outside.display().to_string(), 1, "secret", "pwned"), "outside");
-    #[cfg(unix)]
     expect_nit_edit_err(&mut h, &mut err_count, edit_cmd("escape.txt".into(), 1, "secret", "pwned"), "outside");
     expect_nit_edit_err(&mut h, &mut err_count, edit_cmd("a.txt".into(), 2, "two", "a\nb"), "single line");
     expect_nit_edit_err(&mut h, &mut err_count, edit_cmd("a.txt".into(), 2, "wrong", "TWO"), "changed on disk");

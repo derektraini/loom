@@ -562,39 +562,8 @@ pub fn mark_thread_done(markdown: &str, tid: &str) -> Option<String> {
         return None;
     }
 
-    // Insert newly completed items at the top of `## Done` (creating it before `## Decisions`
-    // or at the end when missing).
-    let done_idx = kept.iter().position(|l| {
-        heading(l.trim()).is_some_and(|(lvl, h)| lvl == 2 && h.eq_ignore_ascii_case("done"))
-    });
-    if let Some(idx) = done_idx {
-        let mut insert_at = idx + 1;
-        while insert_at < kept.len() && kept[insert_at].trim().is_empty() {
-            insert_at += 1;
-        }
-        for (offset, item) in moved.into_iter().enumerate() {
-            kept.insert(insert_at + offset, item);
-        }
-    } else {
-        let decisions_idx = kept.iter().position(|l| {
-            heading(l.trim()).is_some_and(|(lvl, h)| lvl == 2 && h.eq_ignore_ascii_case("decisions"))
-        });
-        let mut block = Vec::with_capacity(moved.len() + 3);
-        block.push(String::new());
-        block.push("## Done".to_owned());
-        block.extend(moved);
-        block.push(String::new());
-        if let Some(idx) = decisions_idx {
-            for (offset, line) in block.into_iter().enumerate() {
-                kept.insert(idx + offset, line);
-            }
-        } else {
-            kept.extend(block);
-        }
-    }
-
-    let updated = normalize(&kept.join("\n"));
-    (updated.chars().count() <= PLAN_LIMIT && updated != normalize(markdown)).then_some(updated)
+    insert_at_section_top(&mut kept, "Done", moved, &["Decisions"]);
+    finalize_mutation(markdown, &kept)
 }
 
 /// Find the line index of a level-2 heading matching `name` (case-insensitive) outside code fences.

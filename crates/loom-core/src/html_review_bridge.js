@@ -4,7 +4,6 @@
   if (!CFG || !CFG.bar_origin || window.parent === window) return;
 
   const BAR_ORIGIN = String(CFG.bar_origin);
-  const VERSION = Number(CFG.version || 1);
   let mode = "interact";
   let trackedPins = [];
 
@@ -101,7 +100,7 @@
         top: r.top + Math.min(r.height - 14, Math.max(14, (p.relY || 0.5) * r.height)),
       });
     }
-    post({ type: "loom:pin_positions", version: VERSION, positions });
+    post({ type: "loom:pin_positions", positions });
   }
 
   window.addEventListener("message", (ev) => {
@@ -121,13 +120,12 @@
     if (mode !== "annotate") return;
     const target = ev.target;
     if (!target || target === document.body || target === document.documentElement) {
-      post({ type: "loom:hover", version: VERSION, rect: null });
+      post({ type: "loom:hover", rect: null });
       return;
     }
     const r = target.getBoundingClientRect();
     post({
       type: "loom:hover",
-      version: VERSION,
       selector: computeSelector(target),
       rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     });
@@ -143,7 +141,6 @@
     const sel = window.getSelection ? window.getSelection().toString().trim() : "";
     post({
       type: "loom:click",
-      version: VERSION,
       selector: computeSelector(target),
       label: shortLabel(target),
       quote: sel.slice(0, 180),
@@ -171,7 +168,7 @@
   window.addEventListener("scroll", reportPins, { passive: true });
   window.addEventListener("resize", reportPins, { passive: true });
 
-  const emitTheme = () => post({ type: "loom:theme", version: VERSION, theme: detectTheme() });
+  const emitTheme = () => post({ type: "loom:theme", theme: detectTheme() });
   if (window.MutationObserver && document.documentElement) {
     new MutationObserver(emitTheme).observe(document.documentElement, {
       attributes: true,

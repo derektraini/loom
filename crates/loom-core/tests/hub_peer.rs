@@ -7,11 +7,6 @@ use loom_core::hub::Command;
 use loom_core::model::StateKind::*;
 use serde_json::json;
 
-/// The text of every turn a thread was sent, across its processes.
-fn turns(h: &H, tid: &str) -> Vec<String> {
-    h.thread_calls(tid).iter().flat_map(|c| c["turns"].as_array().cloned().unwrap_or_default()).filter_map(|s| s["text"].as_str().map(str::to_owned)).collect()
-}
-
 fn report_with(summary: &str, messages: serde_json::Value) -> serde_json::Value {
     json!([{"text": "Done."}, {"report": {"status": "done", "summary": summary, "messages": messages}}])
 }
@@ -38,7 +33,7 @@ fn a_thread_message_reaches_the_other_thread_and_the_coordinator_hears_of_it() {
     assert!(alpha.iter().any(|i| i.kind() == "system" && i.text().contains("t-0001 not delivered: a thread cannot message itself")));
     assert!(alpha.iter().any(|i| i.kind() == "system" && i.text().contains("t-0009 not delivered: no thread")));
     // Neither refusal reached anyone; only the one delivery did.
-    assert_eq!(turns(&h, "t-0001").len(), 1);
+    assert_eq!(h.thread_turns("t-0001").len(), 1);
     h.wait("the coordinator heard about it", 10.0, |h| h.coordinator_prompts().iter().any(|p| p.contains("It messaged t-0002 \"Beta\"")));
 }
 
@@ -57,12 +52,12 @@ fn threads_cannot_ping_pong_forever() {
     h.wait("the streak cap stopped it", 60.0, |h| ["t-0001", "t-0002"].iter().any(|t| h.transcript(t).iter().any(|i| i.kind() == "system" && i.text().contains("in a row"))));
     h.wait("both settle", 20.0, |h| ["t-0001", "t-0002"].iter().all(|t| h.state(t).is_some_and(|s| s != Working && s != Queued)));
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let n = turns(&h, "t-0001").len() + turns(&h, "t-0002").len();
+    let n = h.thread_turns("t-0001").len() + h.thread_turns("t-0002").len();
     // Two first turns, then at most 6 hops before the cap refuses the next.
     assert!(n <= 2 + 6, "{n} turns");
     // A word from the user starts a new chain: messages flow again.
     h.send_thread("t-0002", "Message from thread t-0001 (relayed by hand)");
-    h.wait("delivered again", 20.0, |h| turns(h, "t-0001").len() + turns(h, "t-0002").len() > n + 1);
+    h.wait("delivered again", 20.0, |h| h.thread_turns("t-0001").len() + h.thread_turns("t-0002").len() > n + 1);
 }
 
 #[test]
@@ -82,10 +77,10 @@ fn resume_picks_a_failed_thread_up_in_the_same_session() {
     assert!(h.transcript("t-0001").iter().any(|i| i.kind() == "system" && i.text() == "Resumed by you."));
     let calls = h.thread_calls("t-0001");
     assert_eq!(calls.last().unwrap()["resume"], true, "the same session is resumed");
-    let sent = turns(&h, "t-0001").len();
+    let sent = h.thread_turns("t-0001").len();
     h.cmd(Command::ResumeThread { slug: "demo".into(), tid: "t-0001".into() });
     std::thread::sleep(std::time::Duration::from_millis(400));
-    assert_eq!(turns(&h, "t-0001").len(), sent, "Resume on a thread that did not fail sends nothing");
+    assert_eq!(h.thread_turns("t-0001").len(), sent, "Resume on a thread that did not fail sends nothing");
 }
 
 #[test]

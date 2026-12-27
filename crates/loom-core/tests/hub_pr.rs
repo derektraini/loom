@@ -82,10 +82,7 @@ fn open_pr_is_opt_in_pushes_and_tracks_the_pr_state() {
     let ghdir = temp_dir("openpr-gh");
     let gh_path = ghdir.join("gh");
     let mut h = H::with_gh_bin("openpr", rules, gh_path.clone());
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let origin = add_origin(&h);
 
     h.send("make one edit");
     h.wait("ready", 30.0, |h| h.state("t-0001") == Some(ReadyForReview));
@@ -148,17 +145,31 @@ fn open_pr_is_opt_in_pushes_and_tracks_the_pr_state() {
 }
 
 #[cfg(test)]
+/// A bare `origin` beside the project's repo, added as its remote. Nothing is pushed.
+fn add_origin(h: &H) -> std::path::PathBuf {
+    let origin = h.repo.parent().expect("test repo parent dir").join("origin.git");
+    let path = origin.to_str().expect("UTF-8 bare origin path");
+    git(&h.repo, &["init", "-q", "--bare", "-b", "main", path]);
+    git(&h.repo, &["remote", "add", "origin", path]);
+    origin
+}
+
+#[cfg(test)]
+/// Write `file` in `dir` and commit it, unsigned, as a throwaway identity.
+fn commit_file(dir: &Path, file: &str, body: &str, msg: &str) {
+    std::fs::write(dir.join(file), body).expect("write file");
+    git(dir, &["add", file]);
+    git(dir, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]);
+}
+
+#[cfg(test)]
 /// A project with pull requests on, a bare `origin`, a fake `gh`, and t-0001 ready for review.
 fn ready_with_origin(tag: &str) -> (H, std::path::PathBuf, std::path::PathBuf) {
     let rules = json!([coord("one edit", "Started.", json!([start("Add file", "job add")])), quiet_reports(), thread_rule("job add", work_script("new.txt", "Added new.txt"))]);
     let ghdir = temp_dir(&format!("{tag}-gh"));
     let gh = fake_gh(&ghdir);
     let mut h = H::with_gh_bin(tag, rules, gh);
-    let parent = h.repo.parent().expect("test repo parent dir");
-    let origin = parent.join("origin.git");
-    let origin_str = origin.to_str().expect("UTF-8 bare origin path");
-    git(parent, &["init", "-q", "--bare", origin_str]);
-    git(&h.repo, &["remote", "add", "origin", origin_str]);
+    let origin = add_origin(&h);
     git(&h.repo, &["push", "-q", "origin", "main"]);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("turned on", 5.0, |h| h.eff().pull_requests);
@@ -224,15 +235,11 @@ fn explicit_local_merge_emits_base_ahead_and_push_base_handles_ff_and_nff() {
     // Diverge origin/main and local main: PushBase must reject non-fast-forward without force-pushing.
     let other = h.repo.parent().unwrap().join("other-clone");
     git(h.repo.parent().unwrap(), &["clone", "-q", "-b", "main", origin.to_str().unwrap(), other.to_str().unwrap()]);
-    std::fs::write(other.join("remote.txt"), "remote\n").unwrap();
-    git(&other, &["add", "remote.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "remote commit"]);
+    commit_file(&other, "remote.txt", "remote\n", "remote commit");
     git(&other, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     let origin_remote_head = git(&origin, &["rev-parse", "main"]);
 
-    std::fs::write(h.repo.join("local_only.txt"), "local\n").unwrap();
-    git(&h.repo, &["add", "local_only.txt"]);
-    git(&h.repo, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "local commit"]);
+    commit_file(&h.repo, "local_only.txt", "local\n", "local commit");
 
     let mark3 = h.events.len();
     h.cmd(Command::PushBase { slug: "demo".into(), repo: None });
@@ -295,9 +302,7 @@ fn merge_with_an_open_pull_request_merges_it_on_github_and_fast_forwards_main() 
     h.wait("check done", 5.0, |h| h.store.checks("demo", "t-0001")[0].done());
 
     // A local commit the PR does not have: push first.
-    std::fs::write(wt.join("more.txt"), "more\n").unwrap();
-    git(&wt, &["add", "more.txt"]);
-    git(&wt, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "more"]);
+    commit_file(&wt, "more.txt", "more\n", "more");
     merge(&h);
     h.wait("unpushed refusal", 5.0, |h| h.toasts().iter().any(|t| t == "The branch has 1 commit that pull request #1 does not have. Press Push to PR first."));
     assert!(!gh_log(&ghdir).contains("pr merge"), "nothing reached gh pr merge yet: {}", gh_log(&ghdir));
@@ -336,9 +341,7 @@ fn a_remote_merge_leaves_a_local_main_that_cannot_fast_forward_alone() {
     h.cmd(Command::Pr { slug: "demo".into(), op: PrOp::Open { tid: "t-0001".into() } });
     h.wait("pr opened", 15.0, |h| h.thread("t-0001").and_then(|t| t.pr).is_some_and(|p| p.state == PrState::Open));
     // The local main has a commit of its own: it cannot fast-forward, and is never forced.
-    std::fs::write(h.repo.join("local.txt"), "mine\n").unwrap();
-    git(&h.repo, &["add", "local.txt"]);
-    git(&h.repo, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "local only"]);
+    commit_file(&h.repo, "local.txt", "mine\n", "local only");
     let main_before = git(&h.repo, &["rev-parse", "main"]);
     std::fs::write(ghdir.join("on_merge"), format!("git --git-dir='{}' update-ref refs/heads/main refs/heads/{branch}\n", origin.display())).unwrap();
     merge(&h);
@@ -484,9 +487,7 @@ fn a_merged_pull_request_without_the_branchs_newest_commits_does_not_merge_the_t
     git(&wt, &["push", "-q", "origin", &format!("{branch}:{branch}")]);
     merge_on_github(&ghdir, &origin, &branch, 1);
     // The thread went on after the merge: this commit is in no pull request.
-    std::fs::write(wt.join("later.txt"), "later\n").unwrap();
-    git(&wt, &["add", "later.txt"]);
-    git(&wt, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "later"]);
+    commit_file(&wt, "later.txt", "later\n", "later");
     let main_before = git(&h.repo, &["rev-parse", "main"]);
     merge(&h);
     let line = "Pull request #1 was merged on GitHub without some of this branch's commits, so Loom did not merge. Ask the thread to open a new pull request for them.";
@@ -557,18 +558,14 @@ fn prepare_fetches_fresh_origin_base_and_falls_back_gracefully_when_offline() {
     ]);
     let mut h = H::new("prep-fetch", rules);
     let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
+    let origin = add_origin(&h);
     let other = root.join("other");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     let stale_local = git(&h.repo, &["rev-parse", "main"]);
 
     // Another clone advances origin/main while local main stays behind.
     git(&root, &["clone", "-q", origin.to_str().unwrap(), "other"]);
-    std::fs::write(other.join("upstream.txt"), "from remote\n").unwrap();
-    git(&other, &["add", "upstream.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "upstream"]);
+    commit_file(&other, "upstream.txt", "from remote\n", "upstream");
     git(&other, &["push", "-q", "origin", "main"]);
     let fresh_remote = git(&other, &["rev-parse", "HEAD"]);
     assert_ne!(stale_local, fresh_remote);
@@ -600,9 +597,7 @@ fn sync_base_fast_forwards_clean_local_main_and_leaves_dirty_checkout_alone() {
     let other = root.join("other");
     git(&root, &["clone", "-q", origin.to_str().unwrap(), "other"]);
     git(&other, &["checkout", "-q", "main"]);
-    std::fs::write(other.join("remote.txt"), "remote\n").unwrap();
-    git(&other, &["add", "remote.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "remote"]);
+    commit_file(&other, "remote.txt", "remote\n", "remote");
     git(&other, &["push", "-q", "origin", "main"]);
     let remote_tip = git(&other, &["rev-parse", "HEAD"]);
 
@@ -614,9 +609,7 @@ fn sync_base_fast_forwards_clean_local_main_and_leaves_dirty_checkout_alone() {
     assert!(h.toasts().iter().any(|t| t.contains("Fast-forwarded local main by 1 commit from origin/main.")));
 
     // Dirty tracked file: SyncBase fetches origin/main but refuses to touch local main.
-    std::fs::write(other.join("remote2.txt"), "remote2\n").unwrap();
-    git(&other, &["add", "remote2.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "remote2"]);
+    commit_file(&other, "remote2.txt", "remote2\n", "remote2");
     git(&other, &["push", "-q", "origin", "main"]);
     let remote_tip2 = git(&other, &["rev-parse", "HEAD"]);
     std::fs::write(h.repo.join("README.md"), "uncommitted local edit\n").unwrap();
@@ -674,10 +667,8 @@ fn ask_rebase_fetches_origin_base_and_targets_origin_main() {
     ]);
     let mut h = H::new("ask-rebase-fetch", rules);
     let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
+    let origin = add_origin(&h);
     let other = root.join("other");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
 
     h.send("one edit");
@@ -685,9 +676,7 @@ fn ask_rebase_fetches_origin_base_and_targets_origin_main() {
 
     // Advance origin/main externally before pressing AskRebase.
     git(&root, &["clone", "-q", origin.to_str().unwrap(), "other"]);
-    std::fs::write(other.join("upstream.txt"), "up\n").unwrap();
-    git(&other, &["add", "upstream.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "up"]);
+    commit_file(&other, "upstream.txt", "up\n", "up");
     git(&other, &["push", "-q", "origin", "main"]);
     let remote_tip = git(&other, &["rev-parse", "HEAD"]);
 
@@ -713,9 +702,7 @@ fn push_to_pr_after_rebase_uses_pinned_lease_repins_base_oid_and_surfaces_stale_
     let other = root.join("other");
     git(&root, &["clone", "-q", origin.to_str().unwrap(), "other"]);
     git(&other, &["checkout", "-q", "main"]);
-    std::fs::write(other.join("upstream.txt"), "up\n").unwrap();
-    git(&other, &["add", "upstream.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "upstream"]);
+    commit_file(&other, "upstream.txt", "up\n", "upstream");
     git(&other, &["push", "-q", "origin", "main"]);
     let new_origin_main = git(&other, &["rev-parse", "HEAD"]);
     git(&h.repo, &["fetch", "-q", "origin", "main"]);
@@ -740,9 +727,7 @@ fn push_to_pr_after_rebase_uses_pinned_lease_repins_base_oid_and_surfaces_stale_
     // The pinned lease MUST refuse to clobber their commit and surface the real git rejection (not "To ...").
     git(&other, &["fetch", "-q", "origin", &format!("{branch}:{branch}")]);
     git(&other, &["checkout", "-q", &branch]);
-    std::fs::write(other.join("teammate.txt"), "teammate\n").unwrap();
-    git(&other, &["add", "teammate.txt"]);
-    git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "teammate"]);
+    commit_file(&other, "teammate.txt", "teammate\n", "teammate");
     git(&other, &["push", "-q", "origin", &branch]);
     let teammate_tip = git(&origin, &["rev-parse", &format!("refs/heads/{branch}")]);
 
@@ -823,9 +808,7 @@ fn sign_at_land_signs_unsigned_commits_force_pushes_polls_mergeable_and_merges_p
     let (branch, wt) = (t.branch().unwrap().to_owned(), std::path::PathBuf::from(t.cwd));
 
     // Add a second unsigned commit on the branch, then push and open the PR unsigned.
-    std::fs::write(wt.join("second.txt"), "two\n").unwrap();
-    git(&wt, &["add", "second.txt"]);
-    git(&wt, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "second unsigned"]);
+    commit_file(&wt, "second.txt", "two\n", "second unsigned");
     let unsigned_head = git(&wt, &["rev-parse", "HEAD"]);
     let unsigned_tree = git(&wt, &["rev-parse", "HEAD^{tree}"]);
     h.cmd(Command::Pr { slug: "demo".into(), op: PrOp::Open { tid: "t-0001".into() } });
@@ -944,9 +927,7 @@ fn sign_at_land_fetches_origin_base_before_signing_so_upstream_commits_are_not_r
     let other = h.home.join("other-upstream");
     git(&h.home, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
     git(&other, &["checkout", "-q", "main"]);
-    std::fs::write(other.join("upstream.txt"), "from upstream\n").unwrap();
-    git(&other, &["add", "upstream.txt"]);
-    git(&other, &["-c", "user.name=Up", "-c", "user.email=up@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "upstream unsigned"]);
+    commit_file(&other, "upstream.txt", "from upstream\n", "upstream unsigned");
     git(&other, &["push", "-q", "origin", "main"]);
     let m2 = git(&origin, &["rev-parse", "refs/heads/main"]);
     assert_ne!(m2, m1);
@@ -1046,10 +1027,7 @@ fn send_and_second_merge_are_refused_while_a_thread_is_landing() {
     let ghdir = temp_dir("landing-refuse-gh");
     let gh_path = fake_gh(&ghdir);
     let mut h = H::with_gh_bin("landing-refuse", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    add_origin(&h);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::MaxParallelThreads(1) });
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
@@ -1148,10 +1126,7 @@ fn same_repo_merges_serialize_and_clean_ready_thread_may_merge_while_paused() {
     let ghdir = temp_dir("same-repo-merge-gh");
     let gh_path = fake_gh(&ghdir);
     let mut h = H::with_gh_bin("same-repo-merge", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    add_origin(&h);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
@@ -1183,20 +1158,6 @@ fn same_repo_merges_serialize_and_clean_ready_thread_may_merge_while_paused() {
     assert!(h.repo.join("one.txt").exists() && h.repo.join("two.txt").exists());
 }
 
-#[cfg(test)]
-fn setup_stateful_pr_view_gh(tag: &str, pr_num: u64) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    let dir = temp_dir(tag);
-    let state_file = dir.join("pr_view.json");
-    let gh_path = dir.join("gh");
-    let script = format!(
-        "#!/bin/sh\necho \"$*\" >> \"{d}/gh.log\"\ncase \"$1 $2\" in\n  \"auth status\") exit 0 ;;\n  \"pr view\")\n    if [ -f \"{sf}\" ]; then cat \"{sf}\"; exit 0; fi\n    echo \"no pull requests found\" >&2; exit 1 ;;\n  \"pr create\")\n    echo \"https://github.example.com/you/demo/pull/{pr_num}\"; exit 0 ;;\nesac\nexit 1\n",
-        d = dir.display(), sf = state_file.display()
-    );
-    std::fs::write(&gh_path, script).expect("write gh");
-    std::fs::set_permissions(&gh_path, std::fs::Permissions::from_mode(0o755)).expect("chmod gh");
-    (dir, state_file, gh_path)
-}
-
 #[test]
 fn draft_pr_stays_draft_until_safeguards_settle_and_propose_remote_gates_hard() {
     let rules = json!([
@@ -1207,10 +1168,7 @@ fn draft_pr_stays_draft_until_safeguards_settle_and_propose_remote_gates_hard() 
     ]);
     let ghdir = temp_dir("draft-remote-gh");
     let mut h = H::with_gh_bin("draft-remote", rules, fake_gh(&ghdir));
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let origin = add_origin(&h);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
@@ -1251,9 +1209,7 @@ fn draft_pr_stays_draft_until_safeguards_settle_and_propose_remote_gates_hard() 
 
     let t = h.thread("t-0001").unwrap();
     let (branch, wt) = (t.branch().unwrap().to_owned(), std::path::PathBuf::from(&t.cwd));
-    std::fs::write(wt.join("two.txt"), "second commit\n").unwrap();
-    git(&wt, &["add", "two.txt"]);
-    git(&wt, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "second"]);
+    commit_file(&wt, "two.txt", "second commit\n", "second");
     let new_head = git(&wt, &["rev-parse", "HEAD"]);
     h.send("propose push");
     h.wait("push card posted", 15.0, |h| h.store.remote_ops("demo").iter().any(|o| o.op == loom_core::remote::RemoteOpKind::Push && o.status == loom_core::remote::RemoteOpStatus::Open));
@@ -1266,7 +1222,8 @@ fn draft_pr_stays_draft_until_safeguards_settle_and_propose_remote_gates_hard() 
 
 #[test]
 fn pr_attention_dedup_and_one_time_merged_worker_notice() {
-    let (dir, state_file, gh_path) = setup_stateful_pr_view_gh("pr-attn-gh", 55);
+    let dir = temp_dir("pr-attn-gh");
+    let (state_file, gh_path) = (dir.join("pr.json"), fake_gh(&dir));
     let rules = json!([
         quiet_reports(),
         thread_rule("job one", work_script("a.txt", "First commit")),
@@ -1274,10 +1231,7 @@ fn pr_attention_dedup_and_one_time_merged_worker_notice() {
         thread_rule("third turn", json!({ "say": "All clear.", "report": { "status": "done", "summary": "Third turn done" } })),
     ]);
     let mut h = H::with_gh_bin("pr-attn", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    add_origin(&h);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
     h.cmd(Command::StartThread { slug: "demo".into(), title: "Attn".into(), prompt: "job one".into(), repo: Some("demo".into()) });
@@ -1323,13 +1277,11 @@ fn pr_attention_dedup_and_one_time_merged_worker_notice() {
 
 #[test]
 fn merged_pr_with_autopilot_active_still_delivers_one_time_coordinator_notice() {
-    let (_dir, state_file, gh_path) = setup_stateful_pr_view_gh("pr-ap-merged-gh", 88);
+    let dir = temp_dir("pr-ap-merged-gh");
+    let (state_file, gh_path) = (dir.join("pr.json"), fake_gh(&dir));
     let rules = json!([quiet_reports(), thread_rule("job ap", work_script("ap.txt", "Committed"))]);
     let mut h = H::with_gh_bin("pr-ap-merged", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    add_origin(&h);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
     h.cmd(Command::StartThread { slug: "demo".into(), title: "ApMerged".into(), prompt: "job ap".into(), repo: Some("demo".into()) });
@@ -1354,13 +1306,11 @@ fn merged_pr_with_autopilot_active_still_delivers_one_time_coordinator_notice() 
 
 #[test]
 fn new_ci_failure_with_autopilot_active_while_advisor_pending_notifies_coordinator() {
-    let (_dir, state_file, gh_path) = setup_stateful_pr_view_gh("pr-ap-ci-gh", 91);
+    let dir = temp_dir("pr-ap-ci-gh");
+    let (state_file, gh_path) = (dir.join("pr.json"), fake_gh(&dir));
     let rules = json!([quiet_reports(), thread_rule("job ci", work_script("ci.txt", "Committed"))]);
     let mut h = H::with_gh_bin("pr-ap-ci", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    add_origin(&h);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.wait("prs on", 5.0, |h| h.eff().pull_requests);
     h.cmd(Command::StartThread { slug: "demo".into(), title: "ApCi".into(), prompt: "job ci".into(), repo: Some("demo".into()) });
@@ -1489,10 +1439,7 @@ fn coordinator_push_remote_op_in_sign_and_push_pr_mode_signs_and_opens_ready_pr(
     let ghdir = temp_dir("coord-sign-push-gh");
     let gh_path = fake_gh(&ghdir);
     let mut h = H::with_gh_bin("coord-sign-push-op", rules, gh_path);
-    let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let origin = add_origin(&h);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     h.cmd(Command::UpdateProject { slug: "demo".into(), edit: ProjectEdit::PullRequests(true) });
     h.cmd(Command::UpdateProject {
@@ -1536,9 +1483,7 @@ fn seed_stacked_checkout_prs(root: &std::path::Path, origin: &std::path::Path, g
     git(root, &["clone", "-q", origin.to_str().expect("origin"), scratch.to_str().expect("scratch")]);
     let push_layer = |branch: &str, file: &str, body: &str, msg: &str, num: u64, title: &str, base: &str| {
         git(&scratch, &["checkout", "-q", "-b", branch]);
-        std::fs::write(scratch.join(file), body).expect("write layer");
-        git(&scratch, &["add", "-A"]);
-        git(&scratch, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]);
+        commit_file(&scratch, file, body, msg);
         let head = git(&scratch, &["rev-parse", "HEAD"]);
         git(&scratch, &["push", "-q", "origin", &format!("HEAD:refs/pull/{num}/head")]);
         std::fs::write(
@@ -1567,9 +1512,7 @@ fn checkout_pr_fetches_ref_deduplicates_auto_stacks_and_guards_foreign_push_and_
 
     let mut h = H::with_gh_bin("pr-checkout-stack", json!([quiet_reports()]), gh);
     let root = h.repo.parent().unwrap().to_path_buf();
-    let origin = root.join("origin.git");
-    git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-    git(&h.repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let origin = add_origin(&h);
     git(&h.repo, &["push", "-q", "-u", "origin", "main"]);
     seed_stacked_checkout_prs(&root, &origin, &ghdir);
 

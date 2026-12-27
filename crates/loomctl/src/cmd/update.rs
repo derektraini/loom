@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use loom_core::build_identity::{BuildChannel, BuildIdentity};
 use loom_core::model::DisplayState;
 use loom_core::store::{Store, signal_pid};
+use loom_core::words::format_bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -875,22 +876,6 @@ pub(crate) fn format_progress_line(downloaded: u64, total: u64, elapsed: Duratio
         )
     } else {
         format!("Downloaded {}  {speed}   ", format_bytes(downloaded))
-    }
-}
-
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.2} GiB", b / GIB)
-    } else if b >= MIB {
-        format!("{:.1} MiB", b / MIB)
-    } else if b >= KIB {
-        format!("{:.1} KiB", b / KIB)
-    } else {
-        format!("{bytes} B")
     }
 }
 

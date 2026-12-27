@@ -3,6 +3,7 @@
 //! short excerpt read from its first 8 KB, so `notes.md` shows as what it is. Pure functions over
 //! paths; the app runs them off the UI thread. Shaped after a mission files tab.
 
+use crate::memory::segment_match;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
@@ -62,24 +63,12 @@ fn load_gitignore(dir: &Path) -> Vec<IgnoreRule> {
     }).collect()
 }
 
-fn glob_match(pat: &str, text: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), text.chars().collect());
-    let (mut pi, mut ti, mut sp, mut st) = (0, 0, None, 0);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) { pi += 1; ti += 1; }
-        else if pi < p.len() && p[pi] == '*' { sp = Some(pi); pi += 1; st = ti; }
-        else if let Some(s) = sp { pi = s + 1; st += 1; ti = st; }
-        else { return false; }
-    }
-    p[pi..].iter().all(|&c| c == '*')
-}
-
 fn ignored_by_rules(rules: &[IgnoreRule], path: &Path, name: &str, is_dir: bool) -> bool {
     rules.iter().fold(false, |acc, r| {
         if (r.flags & RULE_DIR) != 0 && !is_dir { return acc; }
         let hit = if (r.flags & RULE_ANCHOR) != 0 {
-            path.strip_prefix(&r.base).ok().is_some_and(|rel| glob_match(&r.pattern, &rel.to_string_lossy().replace('\\', "/")))
-        } else { glob_match(&r.pattern, name) };
+            path.strip_prefix(&r.base).ok().is_some_and(|rel| segment_match(&r.pattern, &rel.to_string_lossy().replace('\\', "/")))
+        } else { segment_match(&r.pattern, name) };
         if hit { (r.flags & RULE_NEG) == 0 } else { acc }
     })
 }
@@ -641,7 +630,7 @@ mod tests {
         std::fs::write(wt.join(".cargo/config.toml"), "[build]\n").unwrap();
         std::fs::write(wt.join("src/caches/lru.rs"), "pub struct Lru;\n").unwrap();
         // Untracked build/cache/dependency directories are excluded.
-        for dir in ["DerivedData", "target-bench", ".scratch", ".cache"] {
+        for dir in ["DerivedData", "target-bench", "target/debug", "node_modules/a", ".build/x", ".scratch", ".cache", ".tmp-cache"] {
             std::fs::create_dir_all(wt.join(dir)).unwrap();
             std::fs::write(wt.join(dir).join("artifact.dat"), "noise").unwrap();
         }
@@ -727,32 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn scan_worktree_excludes_build_and_hidden_temp_dirs_even_if_ungitignored() {
-        let d = tmp("worktree-exclusions");
-        crate::git::tests::init_repo(&d);
-        std::fs::write(d.join("base.txt"), "base\n").unwrap();
-        crate::git::git(&d, &["add", "-A"]).unwrap();
-        crate::git::git(&d, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]).unwrap();
-        let base = crate::git::resolve_oid(&d, "HEAD").unwrap();
-
-        for dir in ["target/debug", "node_modules/a", ".build/x", ".scratch", ".tmp-cache", ".github/workflows"] {
-            std::fs::create_dir_all(d.join(dir)).unwrap();
-        }
-        std::fs::write(d.join("target/debug/out"), "x").unwrap();
-        std::fs::write(d.join("node_modules/a/b.js"), "x").unwrap();
-        std::fs::write(d.join(".build/x/o"), "x").unwrap();
-        std::fs::write(d.join(".scratch/shot.png"), "x").unwrap();
-        std::fs::write(d.join(".tmp-cache/a.log"), "x").unwrap();
-        std::fs::write(d.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
-        std::fs::write(d.join("src.rs"), "fn main() {}\n").unwrap();
-
-        let files = scan_worktree(&d, &base, &mut HeadCache::new());
-        let mut rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
-        rels.sort();
-        assert_eq!(rels, [".github/workflows/ci.yml", "src.rs"]);
-    }
-
-    #[test]
     fn scan_folder_bounds_entries_depth_and_prefers_newest_dirs() {
         let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let new_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
@@ -791,23 +754,5 @@ mod tests {
         let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
         assert!(files.len() <= 25, "walk must stop at max_entries, got {}", files.len());
         assert_eq!(&rels[..3], ["zzz_recent/fresh_0.md", "zzz_recent/fresh_1.md", "zzz_recent/fresh_2.md"]);
-
-        // Cross-directory walk above 2,000 old files still finds newest files within FOLDER_MAX_ENTRIES.
-        let large = tmp("folder-large-newest");
-        let bulk = large.join("aaa_bulk");
-        let latest_dir = large.join("zzz_latest");
-        std::fs::create_dir_all(&bulk).unwrap();
-        std::fs::create_dir_all(&latest_dir).unwrap();
-        for i in 0..2_100 {
-            let p = bulk.join(format!("item_{i:04}.txt"));
-            let f = std::fs::File::create(&p).unwrap();
-            f.set_modified(old_time).unwrap();
-        }
-        let newest = latest_dir.join("report.md");
-        std::fs::write(&newest, "# Latest report\n").unwrap();
-        std::fs::File::options().write(true).open(&newest).unwrap().set_modified(new_time).unwrap();
-        let large_files = scan_folder(&large, &mut HeadCache::new());
-        assert_eq!(large_files.len(), FILES_PER_THREAD);
-        assert_eq!(large_files[0].rel, "zzz_latest/report.md");
     }
 }

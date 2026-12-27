@@ -91,7 +91,7 @@ impl Hub {
             self.toast(THREAD_GONE);
             return;
         };
-        let to = to.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| handoff::other_provider(&t.provider).to_owned());
+        let to = to.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| handoff::DEFAULT_PROVIDER.to_owned());
         if let Some(why) = self.handoff_refusal(slug, tid, &to) {
             self.toast(format!("Not handed off. {why}"));
             return;
@@ -162,8 +162,8 @@ impl Hub {
     /// The model the receiving provider runs: the thread's own, translated; failing that, the
     /// project's thread model when the project already uses that provider, else `opus`.
     fn handoff_model(&self, slug: &str, to: &str, current: &str) -> String {
-        let fallback = self.eff_of(slug).map(|e| e.threads).filter(|t| t.provider == to).map(|t| t.model).unwrap_or_else(|| handoff::default_model(to));
-        handoff::model_for(to, current, &handoff::model_for(to, &fallback, &handoff::default_model(to)))
+        let fallback = self.eff_of(slug).map(|e| e.threads).filter(|t| t.provider == to).map(|t| t.model).unwrap_or_else(|| handoff::DEFAULT_MODEL.to_owned());
+        handoff::model_for(to, current, &handoff::model_for(to, &fallback, handoff::DEFAULT_MODEL))
     }
 
     /// Move handoff row `n` to `to`, with what happened and (once written) its packet.

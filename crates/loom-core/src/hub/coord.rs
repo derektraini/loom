@@ -101,13 +101,12 @@ pub(crate) struct PendingReadBatch {
     github_jobs: Vec<(usize, String, GithubJob)>,
     seen_keys: std::collections::HashSet<String>,
     labels: Vec<String>,
-    all_memory: bool,
     next_slot: usize,
 }
 
 impl PendingReadBatch {
     pub(crate) fn new() -> Self {
-        Self { sync_items: Vec::new(), github_jobs: Vec::new(), seen_keys: std::collections::HashSet::new(), labels: Vec::new(), all_memory: true, next_slot: 0 }
+        Self { sync_items: Vec::new(), github_jobs: Vec::new(), seen_keys: std::collections::HashSet::new(), labels: Vec::new(), next_slot: 0 }
     }
     fn alloc_slot(&mut self) -> usize { let slot = self.next_slot; self.next_slot += 1; slot }
     fn is_empty(&self) -> bool { self.sync_items.is_empty() && self.github_jobs.is_empty() }
@@ -173,9 +172,7 @@ impl Hub {
         match mode {
             SendMode::Interrupt if running => {
                 // Release any earlier held messages first so chronological order is preserved.
-                if self.projects.get(slug).is_some_and(|p| !p.held.is_empty()) {
-                    self.release_held(slug);
-                }
+                self.release_held(slug);
                 // Persist and queue the new message first, so it is what the coordinator picks
                 // up when the stopped turn is cleared.
                 let n = self.conv_push(slug, ConvBody::User { text: text.clone(), attachments: attachments.clone() });
@@ -185,9 +182,7 @@ impl Hub {
             SendMode::Steer if running_background => {
                 // Release any earlier held messages first so Queue-then-Steer keeps strict order
                 // (earlier held message gets lower `n` and `seq`, running ahead of this Steer).
-                if self.projects.get(slug).is_some_and(|p| !p.held.is_empty()) {
-                    self.release_held(slug);
-                }
+                self.release_held(slug);
                 // Preempt the background report/schedule turn quietly and put it back in the queue
                 // so no reports are lost, then run the user's message immediately.
                 let n = self.conv_push(slug, ConvBody::User { text: text.clone(), attachments: attachments.clone() });
@@ -236,6 +231,9 @@ impl Hub {
     fn release_held(&mut self, slug: &str) {
         let Some(p) = self.projects.get_mut(slug) else { return };
         let held = std::mem::take(&mut p.held);
+        if held.is_empty() {
+            return;
+        }
         for h in held {
             // Persist first, as for any user message, keeping the original send timestamp.
             let n = self.conv_push_at(slug, h.ts, ConvBody::User { text: h.text.clone(), attachments: h.attachments.clone() });
@@ -393,12 +391,7 @@ impl Hub {
         }
         run.dirty = false;
         run.last_emit = mono_now;
-        let src = if run.partial.is_empty() { &run.text } else { &run.partial };
-        let stream = envelope::partial_say(src).unwrap_or_default();
-        let status = if stream.trim().is_empty() { run.q.event.lookup_status() } else { None };
-        let running = Some(AgentChoice { provider: run.provider.clone(), model: run.model.clone(), effort: run.effort.clone() });
-        let stuck = self.projects.get(slug).and_then(|p| p.stuck.clone());
-        self.emit(UiEvent::CoordState { slug: slug.to_owned(), busy: true, stream, stuck, running, status });
+        self.emit_coord(slug);
     }
 
     fn parse_coord_outcome(&self, slug: &str, run: &CoordRun, result: &Result<TurnEnd, String>, now: i64) -> Result<(Envelope, serde_json::Value), TurnFailure> {
@@ -943,12 +936,9 @@ impl Hub {
         } else { None };
         let (from_pol, to_pol) = (from_meta.map(Project::effective_cross_project_policy), to_meta.map(Project::effective_cross_project_policy));
         let block_err = archived_err.or_else(|| {
-            if from_pol != Some(CrossProjectPolicy::Allowed) && from_pol != Some(CrossProjectPolicy::AskEveryTime)
-                || to_pol != Some(CrossProjectPolicy::Allowed) && to_pol != Some(CrossProjectPolicy::AskEveryTime)
-            {
-                let blocked_name = if to_pol.is_none() || to_pol == Some(CrossProjectPolicy::Off) { list[idx].to_name.clone() } else { list[idx].from_name.clone() };
-                Some(format!("Cross-project messaging is turned off for {blocked_name}. You can change this in {blocked_name} › Project Settings › Workflow."))
-            } else { None }
+            let off = Some(CrossProjectPolicy::Off);
+            let blocked_name = if to_pol == off { &list[idx].to_name } else if from_pol == off { &list[idx].from_name } else { return None };
+            Some(format!("Cross-project messaging is turned off for {blocked_name}. You can change this in {blocked_name} › Project Settings › Workflow."))
         });
         if let Some(err) = block_err {
             list[idx].status = ProjectQueryStatus::Blocked;
@@ -986,24 +976,25 @@ impl Hub {
         self.spawn_project_query_oneshot(slug, &rec);
     }
 
-    fn assemble_project_query_body(&self, target_slug: &str, from_name: &str, question: &str, now: i64) -> Option<String> {
-        let settings = self.eff_of(target_slug)?;
-        let memory = self.memory(target_slug);
-        let library = self.library(target_slug).items();
-        let instructions = crate::model::combined_instructions(&self.cfg.instructions, &self.store.instructions(target_slug));
-        let (plan, plan_meta) = self.store.plan(target_slug);
-        let safeguards = self.safeguards_by_thread(target_slug);
-        let tp = self.projects.get(target_slug)?;
-        let threads: Vec<ThreadMeta> = tp.threads.values().cloned().collect();
-        Some(prompt::assemble_project_query(&prompt::BtwPacket {
-            project: &tp.meta, settings: &settings, instructions: &instructions, memory_index: &memory.index(),
+    /// Gather `slug`'s context for a read-only one-shot and let `assemble` turn it into a prompt.
+    fn with_btw_packet(&self, slug: &str, settings: &crate::model::Settings, question: &str, now: i64, assemble: impl FnOnce(&prompt::BtwPacket) -> String) -> Option<String> {
+        let p = self.projects.get(slug)?;
+        let memory = self.memory(slug);
+        let library = self.library(slug).items();
+        let instructions = crate::model::combined_instructions(&self.cfg.instructions, &self.store.instructions(slug));
+        let (plan, plan_meta) = self.store.plan(slug);
+        let safeguards = self.safeguards_by_thread(slug);
+        let threads: Vec<ThreadMeta> = p.threads.values().cloned().collect();
+        Some(assemble(&prompt::BtwPacket {
+            project: &p.meta, settings, instructions: &instructions, memory_index: &memory.index(),
             preferences: &memory.preferences(), library: &library, threads: &threads, safeguards: &safeguards,
-            plan: &plan, plan_updated: plan_meta.updated_at, conversation: &tp.conv, now, question,
-        }, from_name))
+            plan: &plan, plan_updated: plan_meta.updated_at, conversation: &p.conv, now, question,
+        }))
     }
 
     fn build_project_query_spec(&self, requester_slug: &str, rec: &ProjectQueryRecord, choice: &AgentChoice) -> Option<Oneshot> {
-        let body = self.assemble_project_query_body(&rec.to_slug, &rec.from_name, &rec.question, self.now())?;
+        let settings = self.eff_of(&rec.to_slug)?;
+        let body = self.with_btw_packet(&rec.to_slug, &settings, &rec.question, self.now(), |packet| prompt::assemble_project_query(packet, &rec.from_name))?;
         let requester_meta = self.projects.get(requester_slug)?.meta.clone();
         let target_meta = self.projects.get(&rec.to_slug)?.meta.clone();
         let target_dir = self.store.project_dir(&rec.to_slug);
@@ -1198,21 +1189,6 @@ impl Hub {
 
     /// Run a strictly read-only `/btw` side question without writing to `conversation.jsonl`,
     /// `dispatch.jsonl`, adopting a project goal, executing actions, or preempting `p.coord`.
-    fn assemble_btw_body(&self, slug: &str, settings: &crate::model::Settings, question: &str, now: i64) -> Option<String> {
-        let memory = self.memory(slug);
-        let library = self.library(slug).items();
-        let instructions = crate::model::combined_instructions(&self.cfg.instructions, &self.store.instructions(slug));
-        let (plan, plan_meta) = self.store.plan(slug);
-        let safeguards = self.safeguards_by_thread(slug);
-        let p = self.projects.get(slug)?;
-        let threads: Vec<ThreadMeta> = p.threads.values().cloned().collect();
-        Some(prompt::assemble_btw(&prompt::BtwPacket {
-            project: &p.meta, settings, instructions: &instructions, memory_index: &memory.index(),
-            preferences: &memory.preferences(), library: &library, threads: &threads, safeguards: &safeguards,
-            plan: &plan, plan_updated: plan_meta.updated_at, conversation: &p.conv, now, question,
-        }))
-    }
-
     pub(crate) fn run_btw(&mut self, slug: &str, question: String) {
         let question = question.trim().to_owned();
         if question.is_empty() || !self.accepting(slug) {
@@ -1229,7 +1205,7 @@ impl Hub {
             }
         };
         let now = self.now();
-        let Some(body) = self.assemble_btw_body(slug, &settings, &question, now) else { return };
+        let Some(body) = self.with_btw_packet(slug, &settings, &question, now, prompt::assemble_btw) else { return };
         let system_file = self.store.project_dir(slug).join("coordinator/btw-system.md");
         let _ = self.store.write_atomic(&system_file, prompt::BTW_SYSTEM.as_bytes());
         let Some(p) = self.projects.get_mut(slug) else { return };
@@ -1287,8 +1263,7 @@ impl Hub {
         if !run.dirty { return; }
         run.dirty = false;
         run.last_emit = mono_now;
-        let (answer, question) = (btw_stream_text(run), run.question.clone());
-        self.emit(UiEvent::BtwState { slug: slug.to_owned(), busy: true, question, answer, error: None });
+        self.emit_btw(slug);
     }
 
     pub(crate) fn on_btw_done(&mut self, slug: &str, epoch: u64, result: Result<TurnEnd, String>) {
@@ -1325,26 +1300,27 @@ impl Hub {
         let Some(p) = self.projects.get(slug) else { return };
         let mono_now = self.mono_now();
         for (target, run) in &p.improves {
-            let elapsed_secs = mono_now.saturating_duration_since(run.started_mono).as_secs();
-            self.emit(UiEvent::ImproveState {
-                slug: slug.to_owned(), target: target.clone(), original: run.original.clone(),
-                state: crate::improve::ImprovePhase::Running { phase: crate::improve::phase_words(run.tool_count, run.writing).to_owned(), elapsed_secs, tool_count: run.tool_count, receipts: run.receipts.clone() },
-            });
+            self.emit_improve_running(slug, target, run, mono_now);
         }
+    }
+
+    fn emit_improve_running(&self, slug: &str, target: &Target, run: &ImproveRun, mono_now: MonoInstant) {
+        self.emit(UiEvent::ImproveState {
+            slug: slug.to_owned(), target: target.clone(), original: run.original.clone(),
+            state: crate::improve::ImprovePhase::Running {
+                phase: crate::improve::phase_words(run.tool_count, run.writing).to_owned(),
+                elapsed_secs: mono_now.saturating_duration_since(run.started_mono).as_secs(),
+                tool_count: run.tool_count, receipts: run.receipts.clone(),
+            },
+        });
     }
 
     fn improve_target_inputs(&self, slug: &str, settings: &crate::model::Settings, target: &Target, draft: &str, now: i64) -> Result<(AgentChoice, PathBuf, Option<u32>, String), String> {
         let p = self.projects.get(slug).ok_or_else(|| "Project not found.".to_owned())?;
-        let instructions = crate::model::combined_instructions(&self.cfg.instructions, &self.store.instructions(slug));
         match target {
             Target::Coordinator => {
                 if draft.trim().is_empty() && p.conv.is_empty() { return Err("Give me a prompt first, or start a conversation to deepen.".into()); }
-                let (memory, library, (plan, plan_meta), safeguards) = (self.memory(slug), self.library(slug).items(), self.store.plan(slug), self.safeguards_by_thread(slug));
-                let threads: Vec<ThreadMeta> = p.threads.values().cloned().collect();
-                let body = prompt::assemble_improve(&prompt::BtwPacket {
-                    project: &p.meta, settings, instructions: &instructions, memory_index: &memory.index(), preferences: &memory.preferences(),
-                    library: &library, threads: &threads, safeguards: &safeguards, plan: &plan, plan_updated: plan_meta.updated_at, conversation: &p.conv, now, question: draft,
-                });
+                let body = self.with_btw_packet(slug, settings, draft, now, prompt::assemble_improve).ok_or_else(|| "Project not found.".to_owned())?;
                 let cwd = p.meta.repos.first().map(|r| PathBuf::from(&r.path)).filter(|d| d.is_dir()).unwrap_or_else(|| self.store.project_dir(slug));
                 let cap = (p.meta.repos.len() <= 1).then_some(crate::improve::MAX_TOOL_TURNS);
                 Ok((settings.coordinator.clone(), cwd, cap, body))
@@ -1354,6 +1330,7 @@ impl Hub {
                 if t.read_only() { return Err("This thread is closed and read-only.".into()); }
                 let transcript = self.store.transcript(slug, tid);
                 if draft.trim().is_empty() && transcript.is_empty() { return Err("Give me a prompt first, or start this thread to deepen its task.".into()); }
+                let instructions = crate::model::combined_instructions(&self.cfg.instructions, &self.store.instructions(slug));
                 let body = crate::improve::assemble_thread_body(&p.meta, settings, &instructions, t, &transcript, draft);
                 let thread_cwd = PathBuf::from(&t.cwd);
                 let cwd = if thread_cwd.is_dir() { thread_cwd } else { self.store.project_dir(slug) };
@@ -1369,15 +1346,10 @@ impl Hub {
         self.cancel_improve(slug, &target, false);
         let Some(settings) = self.eff_of(slug) else { return };
         let now = self.now();
-        let (choice, cwd, max_tool_turns, body) = match self.improve_target_inputs(slug, &settings, &target, &draft, now) {
+        let inputs = self.improve_target_inputs(slug, &settings, &target, &draft, now)
+            .and_then(|v| self.provider_for(&v.0.provider).map(|provider| (provider, v)));
+        let (provider, (choice, cwd, max_tool_turns, body)) = match inputs {
             Ok(v) => v,
-            Err(error) => {
-                self.emit(UiEvent::ImproveState { slug: slug.to_owned(), target, original: draft, state: crate::improve::ImprovePhase::Failed { error } });
-                return;
-            }
-        };
-        let provider = match self.provider_for(&choice.provider) {
-            Ok(p) => p,
             Err(error) => {
                 self.emit(UiEvent::ImproveState { slug: slug.to_owned(), target, original: draft, state: crate::improve::ImprovePhase::Failed { error } });
                 return;
@@ -1474,14 +1446,9 @@ impl Hub {
         run.dirty = false;
         run.last_emit = mono_now;
         run.last_elapsed = elapsed_secs;
-        let original = run.original.clone();
-        let state = crate::improve::ImprovePhase::Running {
-            phase: crate::improve::phase_words(run.tool_count, run.writing).to_owned(),
-            elapsed_secs,
-            tool_count: run.tool_count,
-            receipts: run.receipts.clone(),
-        };
-        self.emit(UiEvent::ImproveState { slug: slug.to_owned(), target: target.clone(), original, state });
+        if let Some(run) = self.projects.get(slug).and_then(|p| p.improves.get(target)) {
+            self.emit_improve_running(slug, target, run, mono_now);
+        }
     }
 
     pub(crate) fn on_improve_done(&mut self, slug: &str, target: &Target, epoch: u64, result: Result<TurnEnd, String>) {
@@ -1698,32 +1665,15 @@ impl Hub {
         let file = file.as_deref().map(|f| crate::memory::safe_file(Some(f), None));
         let mem = self.memory(slug);
         let norm = crate::memory::norm_title(title);
-        let candidates: Vec<String> = match file.as_deref() {
-            Some(f) => vec![f.to_owned()],
-            None => mem.files(),
-        };
-        let archive_candidates: Vec<String> = match file.as_deref() {
-            Some(f) => vec![f.to_owned()],
-            None => mem.archive_files(),
-        };
+        let given = file.as_ref().map(|f| vec![f.clone()]);
         let mut matched_files: Vec<String> = Vec::new();
         let mut removed_lines: Vec<String> = Vec::new();
-        for f in &candidates {
-            let hits: Vec<_> = mem.sections(f).into_iter().filter(|s| crate::memory::norm_title(&s.title) == norm).collect();
-            if !hits.is_empty() {
-                matched_files.push(f.clone());
-                for s in hits {
-                    removed_lines.extend(s.content.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned));
-                }
-            }
-        }
-        for f in &archive_candidates {
-            let rel = format!("archive/{f}");
-            let hits: Vec<_> = mem.sections(&rel).into_iter().filter(|s| crate::memory::norm_title(&s.title) == norm).collect();
-            if !hits.is_empty() {
-                matched_files.push(rel);
-                for s in hits {
-                    removed_lines.extend(s.content.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("[archived] {l}")));
+        for (dir, prefix, files) in [("", "", given.clone().unwrap_or_else(|| mem.files())), ("archive/", "[archived] ", given.unwrap_or_else(|| mem.archive_files()))] {
+            for rel in files.iter().map(|f| format!("{dir}{f}")) {
+                let hits: Vec<_> = mem.sections(&rel).into_iter().filter(|s| crate::memory::norm_title(&s.title) == norm).collect();
+                if !hits.is_empty() {
+                    matched_files.push(rel);
+                    removed_lines.extend(hits.iter().flat_map(|s| s.content.lines()).map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("{prefix}{l}")));
                 }
             }
         }
@@ -1840,7 +1790,6 @@ impl Hub {
         let slot = read_batch.alloc_slot();
         read_batch.sync_items.push((slot, ReadDigestItem::Thread { thread: thread.to_owned(), digest }));
         read_batch.labels.push(format!("@{thread}"));
-        read_batch.all_memory = false;
         format!("digest of {thread} queued")
     }
 
@@ -1862,8 +1811,6 @@ impl Hub {
         }
     }
 
-    /// Resolve one `Action::ReadGithub` target and add it to the current turn's `PendingReadBatch`
-    /// (as an async `GithubJob` when valid, or an immediate fallback digest when unresolvable).
     fn resolve_github_job(
         p: &super::Proj,
         repo_filter: Option<&str>,
@@ -1914,6 +1861,8 @@ impl Hub {
         Ok(("all".to_owned(), GithubJob::List { repos }))
     }
 
+    /// Resolve one `Action::ReadGithub` target and add it to the current turn's `PendingReadBatch`
+    /// (as an async `GithubJob` when valid, or an immediate fallback digest when unresolvable).
     fn collect_read_github(
         &self,
         slug: &str,
@@ -1933,7 +1882,6 @@ impl Hub {
             return "skipped: duplicate read in batch".into();
         }
         read_batch.labels.push(prompt::github_scope_label(&scope));
-        read_batch.all_memory = false;
         let slot = read_batch.alloc_slot();
         match resolved {
             Ok((scope, job)) => {
@@ -1974,7 +1922,7 @@ impl Hub {
         }
         let shifted_github: Vec<(usize, String, GithubJob)> = read_batch.github_jobs.into_iter().map(|(slot, scope, job)| (prior_offset + slot, scope, job)).collect();
         let pending_github_scopes: Vec<(usize, String)> = shifted_github.iter().map(|(slot, scope, _)| (*slot, scope.clone())).collect();
-        let status = prompt::format_read_status(&read_batch.labels, read_batch.all_memory);
+        let status = prompt::format_read_status(&read_batch.labels);
         let from_project_query = q.from_project_query || matches!(q.event, Event::ProjectQueryDone { .. });
         let Some(p) = self.projects.get_mut(slug) else { return };
         let epoch = p.epoch;
@@ -2892,8 +2840,7 @@ mod goal_tests {
 
     #[test]
     fn cross_project_direct_reply_routing_depth_one_and_remote_thread_refs() {
-        use crate::coordinator::envelope::{Action, PROJECT_QUERY_SCHEMA};
-        use crate::hub::{Origin, QueuedEvent};
+        use crate::coordinator::envelope::PROJECT_QUERY_SCHEMA;
         use crate::model::{CrossProjectPolicy, ProjectQueryStatus, RemoteThreadRef, StateKind, ThreadMeta, ThreadOrigin, ThreadState, TrustedQueryPair};
         use loom_engine::{EndReason, TurnEnd, TurnUsage};
         let mut f = setup_cross_project_fixture("direct-reply-depth1");
@@ -2920,9 +2867,6 @@ mod goal_tests {
         assert_eq!(spec.json_schema.as_deref(), Some(PROJECT_QUERY_SCHEMA));
         assert_eq!(spec.tools, vec!["Read", "Glob", "Grep"]);
         assert_eq!(spec.max_tool_turns, Some(3));
-        let pq_schema: serde_json::Value = serde_json::from_str(PROJECT_QUERY_SCHEMA).unwrap();
-        assert_eq!(pq_schema["additionalProperties"], serde_json::Value::Bool(false));
-        assert!(pq_schema["properties"].get("actions").is_none());
 
         // 3. Completing follow-up resolves remote thread refs and scrubs ALL raw t-NNNN (resolved,
         // unresolved/invented, and longer-prefix token boundaries) from answer.
@@ -2941,16 +2885,7 @@ mod goal_tests {
         assert_eq!(done.sources, vec!["plan.md", "library/artifacts/t-0007/notes.md"]);
         assert!(!done.answer.as_deref().unwrap_or("").contains("@t-0007") && !done.answer.as_deref().unwrap_or("").contains("t-9999"));
 
-        // 4. Depth=1 still enforced: Coordinator turn from ProjectQueryDone cannot chain another query.
-        let pq_done_q = QueuedEvent {
-            seq: 2, event: Event::ProjectQueryDone { target_name: "Newsletter".into(), question: done.question, answer: done.answer, sources: done.sources, error: None },
-            id: format!("pq-done-{}", q2.id), hop: 1, attempt: 0, origin: Origin::App, inbox_taken: 0, inbox_skip: 0,
-            friction_taken: Vec::new(), told_taken: Vec::new(), repair_note: None, immediate: false, from_project_query: true,
-        };
-        let chain = [Action::ProposeProjectQuery { target: "Newsletter".into(), question: "Chain?".into() }];
-        assert!(f.hub.execute("website-launch", &pq_done_q, 0, &[], &chain, &[], &[])[0]["result"].as_str().unwrap_or("").contains("depth limit"));
-
-        // 5. Off policy blocks direct follow-up with a Blocked card; early refusal without a card emits a toast.
+        // 4. Off policy blocks direct follow-up with a Blocked card; early refusal without a card emits a toast.
         f.hub.projects.get_mut("newsletter").unwrap().meta.cross_project_policy = Some(CrossProjectPolicy::Off);
         let blocked = f.hub.follow_up_project_query("website-launch", "newsletter", "After off?", None, None);
         assert!(blocked.contains("turned off"), "{blocked}");

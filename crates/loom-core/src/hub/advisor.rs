@@ -80,8 +80,7 @@ impl Hub {
     }
 
     /// Auto-pilot Stage 2 pre-land Advisor runner: always runs on active Auto-pilot threads even
-    /// when `advisor_review == Off` or worker/Advisor share the same model. Returns `Ok(true)`
-    /// when launched, `Ok(false)` when already in flight, or `Err(reason)` on failure.
+    /// when `advisor_review == Off` or worker/Advisor share the same model.
     pub(crate) fn launch_autopilot_advisor(
         &mut self,
         slug: &str,
@@ -465,13 +464,6 @@ struct AdvisorWorkerJob {
     provider: Arc<dyn loom_engine::Provider>,
 }
 
-/// The repository's rule files for the packet, noting their names for the review record.
-fn rules_for_packet(worktree: &std::path::Path, base: &str, names: &mut Vec<String>) -> Vec<(String, String)> {
-    let rules = crate::advisor::read_repo_rules(worktree, base);
-    *names = rules.iter().map(|(name, _)| name.clone()).collect();
-    rules
-}
-
 struct PreparedPacket { packet: String, base: Option<String>, patch_id: Option<String>, rules: Vec<String> }
 
 fn prepare_advisor_packet(job: &AdvisorWorkerJob) -> Result<PreparedPacket, String> {
@@ -491,8 +483,8 @@ fn prepare_advisor_packet(job: &AdvisorWorkerJob) -> Result<PreparedPacket, Stri
     let prompt_md = std::fs::read_to_string(&job.prompt_path).unwrap_or_default();
     let gate_receipt = crate::advisor::read_gate_receipt(&job.worktree);
     let repo_invariants = crate::advisor::detect_repo_invariants(&job.worktree);
-    let mut rules = Vec::new();
-    let repo_rules = rules_for_packet(&job.worktree, &diff_base, &mut rules);
+    let repo_rules = crate::advisor::read_repo_rules(&job.worktree, &diff_base);
+    let rules = repo_rules.iter().map(|(name, _)| name.clone()).collect();
     let active_diff = inc.as_ref().map_or(diff.as_str(), |(_, _, d)| d.as_str());
     let modified_existing_tests = crate::advisor::modified_existing_test_summaries_in_worktree(&job.worktree, active_diff);
     let dismissed = job.prompt_path.parent().map(crate::advisor::load_dismissed).unwrap_or_default();

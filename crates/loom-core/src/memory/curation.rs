@@ -477,8 +477,9 @@ impl Memory {
     pub fn referenced_threads(&self) -> Vec<String> {
         let mut out = Vec::new();
         for file in self.active_files() {
-            for tid in extract_thread_refs(&self.read(&file)) {
-                if !out.contains(&tid) {
+            for tid in crate::plan::mentioned_threads(&self.read(&file)) {
+                // An id has at least four digits.
+                if tid.len() >= "t-0000".len() && !out.contains(&tid) {
                     out.push(tid);
                 }
             }
@@ -540,35 +541,6 @@ impl Memory {
         }
         Ok(updated)
     }
-}
-
-/// Extract distinct `t-NNNN` thread ids mentioned in text.
-pub fn extract_thread_refs(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 5 < bytes.len() {
-        if bytes[i] == b't'
-            && bytes[i + 1] == b'-'
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        {
-            let start = i + 2;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end - start >= 4 && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric()) {
-                let tid = text[i..end].to_owned();
-                if !out.contains(&tid) {
-                    out.push(tid);
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out
 }
 
 static PENDING_WORD_RE: LazyLock<Option<regex::Regex>> =

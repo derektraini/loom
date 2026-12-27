@@ -5,6 +5,7 @@
 //! buffer, with level counts, pause-snapshot accounting, and ordered UTF-8 byte spans for
 //! single-pass styled rendering.
 
+pub use loom_engine::event::clip_tail;
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -18,27 +19,6 @@ pub const MAX_STORED_CHARS: usize = 16_384;
 /// True for shell/command execution tools whose output belongs in a log card.
 pub fn is_command_tool(tool: &str) -> bool {
     crate::activity::ToolKind::of(tool) == crate::activity::ToolKind::Run
-}
-
-/// Keep at most the last `max_chars` characters of `text`, snapping forward past a partial first
-/// line when a newline exists within the kept tail so the first visible row stays whole.
-pub fn clip_tail(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    let skip = count - max_chars;
-    let byte_start = text.char_indices().nth(skip).map(|(b, _)| b).unwrap_or(text.len());
-    let tail = &text[byte_start..];
-    if let Some(nl) = tail.find('\n')
-        && nl + 1 < tail.len()
-    {
-        return tail[nl + 1..].to_owned();
-    }
-    tail.to_owned()
 }
 
 /// Severity level of one parsed log line.

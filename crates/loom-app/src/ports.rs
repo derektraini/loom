@@ -214,5 +214,5 @@ fn run_probe(target: &ProbeTarget) -> Vec<ListeningPort> {
         return Vec::new();
     };
     let labels = target.worktree.as_deref().map(|w| load_port_labels(w, target.port_offset)).unwrap_or_default();
-    table.listening_ports_for_excluding(target.worktree.as_deref(), &target.shell_pids, &[std::process::id() as i32], &labels)
+    table.listening_ports_for(target.worktree.as_deref(), &target.shell_pids, &[std::process::id() as i32], &labels)
 }

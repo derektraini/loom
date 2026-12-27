@@ -101,7 +101,6 @@ fn live_stall_facts(live: &mut Live, t: &ThreadMeta) -> StallFacts {
         WatchState::Idle
     };
     StallFacts {
-        provider: t.provider.clone(),
         activity,
         progress_at: if live.progress_at > 0 { live.progress_at } else { live.turn_started },
         heard_at: live.last_event.max(live.turn_started),

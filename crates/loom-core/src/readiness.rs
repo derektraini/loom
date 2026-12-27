@@ -176,7 +176,7 @@ fn push_safeguard_facts(out: &mut Vec<Fact>, checks: &[Check], head: Option<&str
 }
 
 /// A thread's readiness facts: those that block first, then the rest in a fixed order (pull
-/// request, commits, merge checks, skipped tests, comments). Only facts that exist show.
+/// request, commits, safeguards, skipped tests, comments). Only facts that exist show.
 pub fn facts(i: Inputs) -> Vec<Fact> {
     let fact = |kind, tone, text: String| Fact { kind, tone, text };
     let mut out = Vec::new();
@@ -215,7 +215,7 @@ pub fn facts(i: Inputs) -> Vec<Fact> {
     out
 }
 
-/// The facts as one line: "merge checks 1 of 3 · PR #131 · Approved · 2 commits".
+/// The facts as one line: "PR #131 · Approved · 2 commits".
 pub fn line(facts: &[Fact]) -> String {
     facts.iter().map(|f| f.text.as_str()).collect::<Vec<_>>().join(" · ")
 }
@@ -578,8 +578,6 @@ pub struct StackPosition {
     pub index: usize,
     /// Total threads in this stack (`>= 2`).
     pub total: usize,
-    /// Root thread id (layer `1/N`).
-    pub root_id: String,
     /// Ordered thread ids from root (`1/N`) to tip (`N/N`).
     pub chain_ids: Vec<String>,
 }
@@ -590,7 +588,6 @@ pub struct StackPosition {
 pub struct StackVerdict {
     pub ready_count: usize,
     pub total: usize,
-    pub next_to_land: Option<String>,
     pub blocker: Option<String>,
     pub tone: Tone,
 }
@@ -652,8 +649,7 @@ pub fn stack_info(t: &ThreadMeta, all: &[ThreadMeta]) -> Option<StackPosition> {
     }
     let index = chain_ids.iter().position(|id| id == &t.id)? + 1;
     let total = chain_ids.len();
-    let root_id = chain_ids[0].clone();
-    Some(StackPosition { index, total, root_id, chain_ids })
+    Some(StackPosition { index, total, chain_ids })
 }
 
 /// Own-layer blocker text for a stack member (ignoring stack `After` holds so each layer's own
@@ -690,15 +686,11 @@ fn layer_blocker(t: &ThreadMeta, checks: &[Check]) -> Option<String> {
 pub fn stack_verdict(pos: &StackPosition, all: &[ThreadMeta], checks: &dyn Fn(&str) -> Vec<Check>) -> StackVerdict {
     let total = pos.chain_ids.len();
     let mut ready_count = 0usize;
-    let mut next_to_land: Option<String> = None;
     let mut lowest_blocker: Option<(usize, String)> = None;
     let mut lower_or_self_blocker: Option<(usize, String)> = None;
     for (i, id) in pos.chain_ids.iter().enumerate() {
         let layer_num = i + 1;
         let Some(t) = all.iter().find(|x| x.id == *id) else { continue };
-        if !landed(t) && next_to_land.is_none() {
-            next_to_land = Some(id.clone());
-        }
         let c = checks(id);
         match layer_blocker(t, &c) {
             None => ready_count += 1,
@@ -716,17 +708,15 @@ pub fn stack_verdict(pos: &StackPosition, all: &[ThreadMeta], checks: &dyn Fn(&s
     let (blocker, tone) = if let Some((k, why)) = lower_or_self_blocker {
         (Some(format!("{prefix} · Blocked at {k}/{total}: {why}")), Tone::Blocks)
     } else if pos.index > 1 {
-        let root_title = next_to_land
-            .as_deref()
-            .and_then(|id| all.iter().find(|x| x.id == id))
-            .map_or_else(|| pos.root_id.clone(), |t| t.title.clone());
+        let root = &pos.chain_ids[0];
+        let root_title = all.iter().find(|x| x.id == *root).map_or(root, |t| &t.title);
         (Some(format!("{prefix} · Land {root_title} first · Sign each PR at Land")), Tone::Blocks)
     } else if let Some((k, why)) = lowest_blocker {
         (Some(format!("{prefix} · Ready to land · {k}/{total} blocked: {why}")), Tone::Warn)
     } else {
         (Some(format!("{prefix} · All {total} layers ready · Sign each PR at Land")), Tone::Plain)
     };
-    StackVerdict { ready_count, total, next_to_land, blocker, tone }
+    StackVerdict { ready_count, total, blocker, tone }
 }
 
 #[cfg(test)]
@@ -735,15 +725,13 @@ mod tests {
     use crate::model::Workspace;
 
     fn check(id: u64, done: bool) -> Check {
-        {
         let mut c = Check::new(id, format!("c{id}"), crate::checks::Origin::User, 0);
         c.set_done(done);
         c
     }
-    }
 
     fn pr(state: PrState, review: Option<&str>) -> PullRequest {
-        PullRequest { comments: Vec::new(), number: 131, url: String::new(), state, review: review.map(str::to_owned), head: None, checked: 0, mergeable: None, base_ref: None, head_ref: None, failing_checks: Vec::new(), pending_checks: Vec::new(), passed_checks: 0, unresolved_threads: 0 }
+        PullRequest { review: review.map(str::to_owned), head: None, base_ref: None, ..crate::pr::test_pr(131, state) }
     }
 
     fn inputs<'a>(git: &'a GitFacts, pr: Option<&'a PullRequest>, checks: &'a [Check], skipped: &'a [String]) -> Inputs<'a> {
@@ -843,11 +831,8 @@ mod tests {
 
     #[test]
     fn the_board_takes_ready_work_and_idle_open_prs_never_turns_in_flight() {
-        let mut t: ThreadMeta = serde_json::from_value(serde_json::json!({
-            "id": "t-0001", "title": "x", "state": "ready_for_review", "provider": "pi", "native_session_id": "",
-            "model": "", "effort": "", "kind": "code", "cwd": "", "origin": "user", "created": 0, "updated": 0
-        }))
-        .unwrap();
+        let mut t = code("t-0001", "x");
+        t.git.ahead = 0;
         assert!(!on_board(&t), "ready with nothing to land");
         t.git.ahead = 1;
         assert!(on_board(&t));
@@ -1166,9 +1151,9 @@ mod tests {
         let p1 = stack_info(&t1, &all).expect("root in stack");
         let p2 = stack_info(&t2, &all).expect("middle in stack");
         let p3 = stack_info(&t3, &all).expect("tip in stack");
-        assert_eq!((p1.index, p1.total, p1.root_id.as_str()), (1, 3, "t-0001"));
-        assert_eq!((p2.index, p2.total, p2.root_id.as_str()), (2, 3, "t-0001"));
-        assert_eq!((p3.index, p3.total, p3.root_id.as_str()), (3, 3, "t-0001"));
+        assert_eq!((p1.index, p1.total, p1.chain_ids[0].as_str()), (1, 3, "t-0001"));
+        assert_eq!((p2.index, p2.total, p2.chain_ids[0].as_str()), (2, 3, "t-0001"));
+        assert_eq!((p3.index, p3.total, p3.chain_ids[0].as_str()), (3, 3, "t-0001"));
         assert_eq!(p2.chain_ids, vec!["t-0001", "t-0002", "t-0003"]);
 
         // Standalone thread returns None.
@@ -1179,7 +1164,6 @@ mod tests {
         assert_eq!(v2_blocked.ready_count, 2);
         assert_eq!(v2_blocked.total, 3);
         assert_eq!(v2_blocked.tone, Tone::Blocks);
-        assert_eq!(v2_blocked.next_to_land.as_deref(), Some("t-0001"));
         assert!(v2_blocked.blocker.as_deref().is_some_and(|b| b.contains("Blocked at 1/3") && b.contains("1 safeguard unverified")), "{v2_blocked:?}");
 
         // When all layers are clear, 2/3 still blocks with human Sign-at-Land reminder and 1/3 is Plain.

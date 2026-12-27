@@ -303,10 +303,6 @@ pub enum ScheduleOutcome {
 }
 
 impl ScheduleOutcome {
-    pub fn is_clean(&self) -> bool {
-        matches!(self, Self::Clean { .. })
-    }
-
     pub fn short_line(&self) -> String {
         match self {
             Self::Clean { spend_usd, at, .. } => format!("Clean · {} · ${spend_usd:.2}", crate::clock::format_clock(*at)),
@@ -318,7 +314,7 @@ impl ScheduleOutcome {
 }
 
 /// One recurring scheduled job belonging to a project.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScheduledJob {
     pub id: String,
@@ -333,8 +329,6 @@ pub struct ScheduledJob {
     pub consecutive_failures: u8,
     pub next_run_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_outcome: Option<ScheduleOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tid: Option<String>,
@@ -342,28 +336,6 @@ pub struct ScheduledJob {
     pub pending_manual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_due_at: Option<i64>,
-}
-
-impl Default for ScheduledJob {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            prompt: String::new(),
-            preset: SchedulePreset::default(),
-            scope: ScheduleScope::Research,
-            catch_up: CatchUpPolicy::Coalesce,
-            paused: false,
-            pause_reason: None,
-            consecutive_failures: 0,
-            next_run_at: 0,
-            last_run_at: None,
-            last_outcome: None,
-            active_tid: None,
-            pending_manual: false,
-            queued_due_at: None,
-        }
-    }
 }
 
 /// Input payload for creating or updating a scheduled job.
@@ -425,6 +397,12 @@ impl ProjectSchedules {
         }
         self.month_key = key;
         self.month_spend_usd = 0.0;
+        self.clear_budget_pauses(now);
+        true
+    }
+
+    /// Unpause the jobs that only `MonthlyBudget` paused.
+    pub fn clear_budget_pauses(&mut self, now: i64) {
         for job in &mut self.jobs {
             if matches!(job.pause_reason, Some(SchedulePauseReason::MonthlyBudget { .. })) {
                 job.paused = false;
@@ -434,7 +412,6 @@ impl ProjectSchedules {
                 }
             }
         }
-        true
     }
 
     /// Record spend from `usage::cost_delta` and return `true` if the monthly cap is now reached.
@@ -513,11 +490,6 @@ impl ProjectSchedules {
             self.digest.drain(..drop);
         }
     }
-
-    /// Jobs that require human attention in the right rail (breaker or budget cap pause ONLY).
-    pub fn attention_jobs(&self) -> Vec<&ScheduledJob> {
-        self.jobs.iter().filter(|j| j.paused && j.pause_reason.as_ref().is_some_and(SchedulePauseReason::needs_attention)).collect()
-    }
 }
 
 /// Operations grouped under `Command::Schedule { slug, op }`.
@@ -535,12 +507,6 @@ pub enum ScheduleOp {
 pub struct PausedSleepThread {
     pub slug: String,
     pub tid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job_id: Option<String>,
-    pub native_session_id: String,
-    pub provider: String,
-    pub progress_at_before_sleep: i64,
-    pub turn_started_before_sleep: i64,
     /// Persisted before sending the resume nudge so duplicate wakes can never send >1 nudge.
     pub nudge_sent: bool,
 }
@@ -620,13 +586,12 @@ mod tests {
         assert!(sched.record_spend(5.0, dec));
         assert_eq!(sched.enforce_monthly_cap(), 1);
         assert!(sched.jobs[0].paused);
-        assert_eq!(sched.attention_jobs().len(), 1);
+        assert!(sched.jobs[0].pause_reason.as_ref().is_some_and(SchedulePauseReason::needs_attention));
 
         // Next month clears spend and unpauses MonthlyBudget-paused jobs.
         assert!(sched.roll_month_if_needed(jan));
         assert_eq!(sched.month_spend_usd, 0.0);
         assert!(!sched.jobs[0].paused);
         assert!(sched.jobs[0].pause_reason.is_none());
-        assert_eq!(sched.attention_jobs().len(), 0);
     }
 }

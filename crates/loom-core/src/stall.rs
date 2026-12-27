@@ -1,5 +1,4 @@
-//! Pure stall detection, planned-wait parsing, and wait-command heuristics (ported from
-//! `ProgramStall`, `MissionPlannedWait`, `MissionRunningCall`, and `MissionWaitCommand`).
+//! Pure stall detection, planned-wait parsing, and wait-command heuristics.
 //!
 //! A stall is the absence of forward progress (not the absence of raw wire events, since API
 //! retries keep emitting events while making zero progress). Deliberate long waits — either
@@ -32,8 +31,6 @@ pub enum StallKind {
     NoProgress,
     RetryingApi {
         status: Option<u16>,
-        #[serde(default)]
-        provider: String,
     },
     AgentNotRunning,
     /// The turn is open, no tool runs, and the model has sent nothing for [`MODEL_SILENT_SECS`].
@@ -102,8 +99,8 @@ impl Stall {
     pub fn sentence(&self) -> String {
         match &self.kind {
             StallKind::NoProgress => "Stop turn ends the turn so the thread can take a message.".into(),
-            StallKind::RetryingApi { status: Some(code), .. } => format!("pi cannot reach the API (error {code}) and tries again."),
-            StallKind::RetryingApi { status: None, .. } => "pi cannot reach the API and tries again.".into(),
+            StallKind::RetryingApi { status: Some(code) } => format!("pi cannot reach the API (error {code}) and tries again."),
+            StallKind::RetryingApi { status: None } => "pi cannot reach the API and tries again.".into(),
             StallKind::AgentNotRunning => "Its agent is not running. Restart agent starts it again on the same session.".into(),
             StallKind::ModelSilent => "Retry the turn, or switch the model first.".into(),
             StallKind::PlannedWaitOverran { job, until } => format!(
@@ -201,7 +198,6 @@ pub enum WatchState {
 /// Inputs to [`detect`], sampled from a thread's `Live` + `ThreadMeta` on a watchdog tick.
 #[derive(Clone, Debug, Default)]
 pub struct StallFacts {
-    pub provider: String,
     pub activity: WatchState,
     pub progress_at: i64,
     /// Unix seconds of the last event of any kind, thinking included (0 = unknown).
@@ -264,7 +260,7 @@ pub fn detect(tid: &str, f: &StallFacts, now: i64, threshold: i64) -> Option<Sta
     let kind = if !alive {
         StallKind::AgentNotRunning
     } else if let Some(ApiRetry { status }) = f.api_retry {
-        StallKind::RetryingApi { status, provider: f.provider.clone() }
+        StallKind::RetryingApi { status }
     } else {
         StallKind::NoProgress
     };
@@ -511,9 +507,9 @@ mod tests {
         assert_eq!(at(&StallFacts { tool_in_flight: true, ..quiet.clone() }, 1_000 + MODEL_SILENT_SECS), None);
         assert_eq!(at(&quiet, 1_000 + DEFAULT_STALL_AFTER_SECS), Some(StallKind::NoProgress), "the long stall still reports");
 
-        let retry = StallFacts { provider: "pi".into(), api_retry: Some(ApiRetry { status: Some(504) }), ..base.clone() };
+        let retry = StallFacts { api_retry: Some(ApiRetry { status: Some(504) }), ..base.clone() };
         let s = detect("t-1", &retry, 1_000 + 25 * 60, DEFAULT_STALL_AFTER_SECS).unwrap();
-        assert_eq!(s.kind, StallKind::RetryingApi { status: Some(504), provider: "pi".into() });
+        assert_eq!(s.kind, StallKind::RetryingApi { status: Some(504) });
         assert_eq!(s.sentence(), "pi cannot reach the API (error 504) and tries again.");
 
         // Dead agent -> RestartAgent.

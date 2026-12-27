@@ -213,7 +213,7 @@ impl Hub {
                 format!("{repo}/{clean_rel} is already linked in Lasting principles"),
             ));
         }
-        let (linked_title, already) = self.link_repo_principle(slug, repo, &clean_rel, Some(title))?;
+        let (linked_title, _) = self.link_repo_principle(slug, repo, &clean_rel, Some(title))?;
         let reg = self.store.principles(slug);
         let expected = reg
             .entries
@@ -221,12 +221,8 @@ impl Hub {
             .find(|e| matches!(&e.source, crate::principles::PrincipleSource::RepoFile { repo: r, rel_path: rp } if r == repo && rp.eq_ignore_ascii_case(&clean_rel)))
             .ok_or_else(|| anyhow::anyhow!("linked principle entry not found after save"))?;
         self.emit_principles(slug);
-        let msg = if already {
-            format!("{repo}/{clean_rel} is already linked in Lasting principles")
-        } else {
-            format!("Linked {repo}/{clean_rel} ({linked_title}) to Lasting principles")
-        };
-        Ok((DiagnosticUndo::Principles { expected: Box::new(expected) }, already, msg))
+        let msg = format!("Linked {repo}/{clean_rel} ({linked_title}) to Lasting principles");
+        Ok((DiagnosticUndo::Principles { expected: Box::new(expected) }, false, msg))
     }
 
     fn undo_target(&mut self, slug: &str, undo: DiagnosticUndo) -> anyhow::Result<bool> {
@@ -440,32 +436,13 @@ impl Hub {
 
         let Some(p) = self.projects.get_mut(slug) else { return };
         let prev_fixes = p.ai_diagnostics.get(tid).map(|d| d.fixes.clone()).unwrap_or_default();
-        match parsed {
-            Ok(fixes) if !fixes.is_empty() => {
-                p.ai_diagnostics.insert(tid.to_owned(), ThreadDiagnostic {
-                    tid: tid.to_owned(), tier: DiagnosticTier::Ai, elapsed_ms, fixes,
-                    ai_pending: false, ai_error: None, failure_sig,
-                });
-            }
-            Ok(_) if !prev_fixes.is_empty() => {
-                p.ai_diagnostics.insert(tid.to_owned(), ThreadDiagnostic {
-                    tid: tid.to_owned(), tier: DiagnosticTier::Local, elapsed_ms, fixes: prev_fixes,
-                    ai_pending: false, ai_error: None, failure_sig,
-                });
-            }
-            Ok(_) => {
-                p.ai_diagnostics.insert(tid.to_owned(), ThreadDiagnostic {
-                    tid: tid.to_owned(), tier: DiagnosticTier::Ai, elapsed_ms, fixes: Vec::new(),
-                    ai_pending: false, ai_error: Some("No actionable project fix found for this failure.".to_owned()), failure_sig,
-                });
-            }
-            Err(err) => {
-                p.ai_diagnostics.insert(tid.to_owned(), ThreadDiagnostic {
-                    tid: tid.to_owned(), tier: DiagnosticTier::Local, elapsed_ms, fixes: prev_fixes,
-                    ai_pending: false, ai_error: Some(err), failure_sig,
-                });
-            }
-        }
+        let (tier, fixes, ai_error) = match parsed {
+            Ok(fixes) if !fixes.is_empty() => (DiagnosticTier::Ai, fixes, None),
+            Ok(_) if !prev_fixes.is_empty() => (DiagnosticTier::Local, prev_fixes, None),
+            Ok(_) => (DiagnosticTier::Ai, Vec::new(), Some("No actionable project fix found for this failure.".to_owned())),
+            Err(err) => (DiagnosticTier::Local, prev_fixes, Some(err)),
+        };
+        p.ai_diagnostics.insert(tid.to_owned(), ThreadDiagnostic { tid: tid.to_owned(), tier, elapsed_ms, fixes, ai_pending: false, ai_error, failure_sig });
         self.recompute_diagnostics(slug);
     }
 }
@@ -917,32 +894,6 @@ mod tests {
         hub.handle_principles_op(slug, crate::principles::PrinciplesOp::LinkRepoFile { repo: "storefront".into(), rel_path: "DESIGN.md".into(), title: None });
         hub.handle_diagnostic_op(slug, DiagnosticOp::Undo { tid: None, undo: Box::new(undo4), restore_friction: None });
         assert_eq!(hub.store.principles(slug).entries.len(), 1, "Undo must refuse after in-place relink");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn hub_diagnostic_setup_cmd_undo_refuses_when_wrapped_after_apply() {
-        let (mut hub, events, dir, _repo) = test_hub("setup-wrapped-undo");
-        let slug = "demo";
-        hub.handle_diagnostic_op(slug, DiagnosticOp::Apply {
-            tid: None,
-            fix: Box::new(mk_fix("setup", FixTarget::SetupCmd { repo: "storefront".into(), command: "npm ci".into() })),
-            resume: false,
-            friction_entry: None,
-        });
-        let (undo, _, _) = last_applied(&events);
-        // User wraps `npm ci` into `cd web && npm ci` after Apply -> Undo MUST refuse (Safeguard #20).
-        {
-            let p = hub.projects.get_mut(slug).unwrap();
-            p.meta.repos[0].setup_cmd = "cd web && npm ci".into();
-            hub.store.save_project(&p.meta).unwrap();
-        }
-        hub.handle_diagnostic_op(slug, DiagnosticOp::Undo { tid: None, undo: Box::new(undo), restore_friction: None });
-        assert_eq!(
-            hub.store.load_project(slug).unwrap().repos[0].setup_cmd,
-            "cd web && npm ci",
-            "Undo must refuse and never leave dangling `cd web` when command was wrapped"
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

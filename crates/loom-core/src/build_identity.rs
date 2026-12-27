@@ -71,26 +71,16 @@ impl BuildIdentity {
     /// An absent or unrecognized `LOOM_BUILD_CHANNEL` defaults to [`BuildChannel::Release`] so
     /// existing releases stamped before this key existed continue to report as official releases.
     pub fn from_plist(xml: &str) -> Self {
-        let raw_channel = plist_string(xml, "LOOM_BUILD_CHANNEL").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let text = |key| plist_string(xml, key).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let raw_channel = text("LOOM_BUILD_CHANNEL");
         let has_channel_key = raw_channel.is_some();
         let channel = match raw_channel.as_deref() {
             Some(c) if c.eq_ignore_ascii_case("tot") => BuildChannel::Tot,
             _ => BuildChannel::Release,
         };
-        let version = plist_string(xml, "CFBundleShortVersionString")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
-        let sha = plist_string(xml, "LOOM_BUILD_SHA")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let branch = plist_string(xml, "LOOM_BUILD_BRANCH")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let dirty = plist_bool(xml, "LOOM_BUILD_DIRTY").unwrap_or(false);
-        let bundle_id = plist_string(xml, "CFBundleIdentifier")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+        let version = text("CFBundleShortVersionString").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        let (sha, branch, bundle_id) = (text("LOOM_BUILD_SHA"), text("LOOM_BUILD_BRANCH"), text("CFBundleIdentifier"));
+        let dirty = after_plist_key(xml, "LOOM_BUILD_DIRTY").is_some_and(|rest| rest.starts_with("<true/>"));
         Self { channel, has_channel_key, version, sha, branch, dirty, bundle_id }
     }
 
@@ -219,26 +209,6 @@ pub fn plist_string(xml: &str, name: &str) -> Option<String> {
     )
 }
 
-/// Parse a plist boolean (`<true/>`, `<false/>`, or `<string>true|false|1|0</string>`) after
-/// `<key>name</key>`.
-pub fn plist_bool(xml: &str, name: &str) -> Option<bool> {
-    let rest = after_plist_key(xml, name)?;
-    if rest.starts_with("<true/>") || rest.starts_with("<true />") {
-        return Some(true);
-    }
-    if rest.starts_with("<false/>") || rest.starts_with("<false />") {
-        return Some(false);
-    }
-    if let Some(s) = plist_string(xml, name) {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "1" => return Some(true),
-            "false" | "no" | "0" => return Some(false),
-            _ => {}
-        }
-    }
-    None
-}
-
 fn after_plist_key<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     let needle = format!("<key>{name}</key>");
     let at = xml.find(&needle)? + needle.len();
@@ -293,7 +263,7 @@ mod tests {
             <key>CFBundleShortVersionString</key><string>0.10.0</string>
             <key>LOOM_BUILD_CHANNEL</key><string>release</string>
             <key>LOOM_BUILD_SHA</key><string>abcdef1</string>
-            <key>LOOM_BUILD_DIRTY</key><string>false</string>
+            <key>LOOM_BUILD_DIRTY</key><false/>
         </dict></plist>"#;
         let id = BuildIdentity::from_plist(xml);
         assert_eq!(id.channel, BuildChannel::Release);

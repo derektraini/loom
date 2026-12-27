@@ -12,23 +12,23 @@ impl Hub {
     pub(crate) fn on_transient_error(&mut self, slug: &str, tid: &str, err: &str, stderr: &str) -> Option<String> {
         let kind = transient::classify(err)?;
         let now = self.now();
-        let (title, provider, model, already_retried) = {
+        let (title, model, already_retried) = {
             let t = self.projects.get(slug)?.threads.get(tid)?;
-            (t.title.clone(), t.provider.clone(), t.model.clone(), t.retried)
+            (t.title.clone(), t.model.clone(), t.retried)
         };
         if !already_retried {
             // Spread retries that wait together across the hub (every project shares the provider).
             let waiting = self.projects.iter().flat_map(|(s, p)| p.threads.values().map(move |t| (s, t))).filter(|(s, t)| !(s.as_str() == slug && t.id == tid) && t.state.retry().is_some()).count();
             let at = transient::retry_at(now, waiting);
-            let text = transient::scheduled_text(kind, &provider, at);
+            let text = transient::scheduled_text(kind, at);
             self.tr_push(slug, tid, Item::System { text: transient::transcript_waiting_text(at), mark: Some(SystemMark::RetryScheduled) });
-            let retry = Retry { at, cause: kind.cause_for(&provider), stopped_at: now };
+            let retry = Retry { at, cause: kind.cause().to_owned(), stopped_at: now };
             self.set_state(slug, tid, &Ev::ServiceError { why: text.clone(), retry: Some(retry) });
             return Some(text);
         }
         // Second transient failure: stop retrying, record per-model backoff, surface as plain
         // Failed, and tell the coordinator.
-        let msg = transient::no_retry_text(kind, &provider);
+        let msg = transient::no_retry_text(kind);
         if self.model_backoff.record_failure(&model, now, &msg).is_some() {
             self.save_model_backoff();
         }
@@ -39,7 +39,7 @@ impl Hub {
         self.tr_note(slug, tid, full);
         self.set_state(slug, tid, &Ev::ServiceError { why: msg.clone(), retry: None });
         // A Failed report (with its error), so the check-in rules can merge the same failure.
-        let line = transient::second_failure_report(tid, &title, kind, &provider);
+        let line = transient::second_failure_report(tid, &title, kind);
         let now = self.now();
         self.push_report(slug, crate::checkin::PendingReport { tid: tid.to_owned(), title: title.clone(), kind: crate::checkin::ReportKind::Failed, line, error: msg.clone(), at: now }, false);
         Some(msg)

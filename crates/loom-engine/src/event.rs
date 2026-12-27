@@ -327,7 +327,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 }
 
 /// Keep the trailing `max` characters of `s`, snapping past the first partial line when multi-line.
-pub(crate) fn clip_tail(s: &str, max: usize) -> String {
+pub fn clip_tail(s: &str, max: usize) -> String {
     let count = s.chars().count();
     if count <= max {
         return s.to_owned();

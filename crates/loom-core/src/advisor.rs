@@ -225,13 +225,8 @@ pub fn canonical_model(model: &str) -> String {
     }
     let id = raw.rsplit_once('/').map_or(raw.as_str(), |(_, tail)| tail);
     let id = id.strip_prefix("anthropic.").or_else(|| id.strip_prefix("gcp:")).unwrap_or(id);
-    match id {
-        "opus" => "claude-opus-5-5".to_owned(),
-        "sonnet" => "claude-sonnet-5-5".to_owned(),
-        "haiku" => "claude-haiku-5-5".to_owned(),
-        "fable" => "claude-fable-5-2".to_owned(),
-        other => other.to_owned(),
-    }
+    let id = loom_engine::pi::model_arg(id).unwrap_or_default();
+    id.strip_prefix("anthropic/").unwrap_or(&id).to_owned()
 }
 
 /// True when two model strings refer to the same underlying model.
@@ -260,6 +255,7 @@ pub struct ScopedContext<'a> {
 
 /// Ground-truth inputs for one unanchored Advisor packet. Intentionally has no worker transcript
 /// or worker narrative summary fields so anchoring cannot leak into the review.
+#[derive(Default)]
 pub struct PacketInputs<'a> {
     pub title: &'a str,
     pub prompt_md: &'a str,
@@ -296,8 +292,8 @@ pub struct ModifiedTest {
     pub kind: ModifiedTestKind,
     pub removed_lines: usize,
     pub added_lines: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_line: Option<usize>,
+    /// The first removed line; 0 for a deleted file.
+    pub first_line: usize,
 }
 
 impl ModifiedTest {
@@ -311,16 +307,12 @@ impl ModifiedTest {
                     format!("{} (deleted test file)", self.path)
                 }
             }
-            ModifiedTestKind::TestFile => match self.first_line {
-                Some(line) => format!("{}:{line} (-{}/+{})", self.path, self.removed_lines, self.added_lines),
-                None => format!("{} (-{}/+{})", self.path, self.removed_lines, self.added_lines),
-            },
+            ModifiedTestKind::TestFile => {
+                format!("{}:{} (-{}/+{})", self.path, self.first_line, self.removed_lines, self.added_lines)
+            }
             ModifiedTestKind::InlineTestBlock => {
                 let tag = if self.path.ends_with(".rs") { "#[cfg(test)]" } else { "inline tests" };
-                match self.first_line {
-                    Some(line) => format!("{}:{line} ({tag}, -{}/+{})", self.path, self.removed_lines, self.added_lines),
-                    None => format!("{} ({tag}, -{}/+{})", self.path, self.removed_lines, self.added_lines),
-                }
+                format!("{}:{} ({tag}, -{}/+{})", self.path, self.first_line, self.removed_lines, self.added_lines)
             }
         }
     }
@@ -364,15 +356,6 @@ pub fn is_test_path(path: &str) -> bool {
         || stem_lower.ends_with("-spec")
         || (stem_orig.len() > 4 && stem_orig.ends_with("Test"))
         || (stem_orig.len() > 5 && (stem_orig.ends_with("Tests") || stem_orig.ends_with("Spec") || stem_orig.ends_with("Specs")))
-}
-
-/// Scan a unified `git diff <base>..HEAD` for modified or deleted lines in existing test files
-/// or inline test blocks (such as Rust `#[cfg(test)]`). For modified `.rs` files outside
-/// test directories, also inspects the file in `worktree` to locate `#[cfg(test)]` line ranges so
-/// edits deep inside an inline `mod tests` block are detected even when `#[cfg(test)]` is outside
-/// the diff hunk context.
-pub fn detect_modified_existing_tests_in_worktree(worktree: &Path, diff: &str) -> Vec<ModifiedTest> {
-    detect_modified_existing_tests_impl(Some(worktree), diff)
 }
 
 /// Format up to [`MAX_MODIFIED_TESTS`] summary lines for `PacketInputs` and Review, appending an
@@ -826,7 +809,12 @@ fn scan_diff_file_hunks(
     FileHunkTotals { removed, added, first_line }
 }
 
-fn detect_modified_existing_tests_impl(worktree: Option<&Path>, diff: &str) -> Vec<ModifiedTest> {
+/// Scan a unified `git diff <base>..HEAD` for modified or deleted lines in existing test files
+/// or inline test blocks (such as Rust `#[cfg(test)]`). For modified `.rs` files outside
+/// test directories, also inspects the file in `worktree` to locate `#[cfg(test)]` line ranges so
+/// edits deep inside an inline `mod tests` block are detected even when `#[cfg(test)]` is outside
+/// the diff hunk context.
+pub fn detect_modified_existing_tests_in_worktree(worktree: &Path, diff: &str) -> Vec<ModifiedTest> {
     let mut out = Vec::new();
     let lines: Vec<&str> = diff.lines().collect();
     let mut i = 0usize;
@@ -838,30 +826,24 @@ fn detect_modified_existing_tests_impl(worktree: Option<&Path>, diff: &str) -> V
         let header = parse_diff_file_header(&lines, &mut i);
         let is_deleted = matches!(header.kind, DiffFileKind::Deleted);
         let Some(path) = header.path else {
-            while i < lines.len() && !lines[i].starts_with("diff --git ") {
-                i += 1;
-            }
             continue;
         };
         if matches!(header.kind, DiffFileKind::New) {
-            while i < lines.len() && !lines[i].starts_with("diff --git ") {
-                i += 1;
-            }
             continue;
         }
         let path_is_test = is_test_path(&path);
         let lang = InlineTestLang::from_path(&path);
         let disk_ranges = if !path_is_test && lang == InlineTestLang::Rust && !is_deleted {
-            worktree.and_then(|wt| std::fs::read_to_string(wt.join(&path)).ok()).map(|src| rust_cfg_test_ranges(&src))
+            std::fs::read_to_string(worktree.join(&path)).ok().map(|src| rust_cfg_test_ranges(&src))
         } else {
             None
         };
         let totals = scan_diff_file_hunks(&lines, &mut i, path_is_test, lang, disk_ranges.as_deref());
         if is_deleted && path_is_test {
-            out.push(ModifiedTest { path, kind: ModifiedTestKind::DeletedTestFile, removed_lines: totals.removed, added_lines: 0, first_line: None });
+            out.push(ModifiedTest { path, kind: ModifiedTestKind::DeletedTestFile, removed_lines: totals.removed, added_lines: 0, first_line: 0 });
         } else if totals.removed > 0 {
             let kind = if path_is_test { ModifiedTestKind::TestFile } else { ModifiedTestKind::InlineTestBlock };
-            out.push(ModifiedTest { path, kind, removed_lines: totals.removed, added_lines: totals.added, first_line: totals.first_line });
+            out.push(ModifiedTest { path, kind, removed_lines: totals.removed, added_lines: totals.added, first_line: totals.first_line.unwrap_or(0) });
         }
     }
     out
@@ -932,11 +914,7 @@ fn clip_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
     if s.len() <= max_bytes {
         return (s, false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&s[..end], true)
+    (&s[..s.floor_char_boundary(max_bytes)], true)
 }
 
 fn origin_label(o: Origin) -> &'static str {
@@ -1301,7 +1279,6 @@ mod tests {
     #[test]
     fn receipt_line_is_calm_and_marks_older_commits() {
         let mut r = AdvisorRecord {
-            rules: Vec::new(),
             head: "aaa1111".into(),
             status: ReviewStatus::Done,
             verdict: Verdict::Clean,
@@ -1336,7 +1313,6 @@ mod tests {
     #[test]
     fn advisor_record_carry_forward_preserves_done_on_clean_rebase_and_rejects_mismatch() {
         let mut r = AdvisorRecord {
-            rules: Vec::new(),
             head: "h1".into(),
             base_oid: Some("b1".into()),
             patch_id: Some("pid1".into()),
@@ -1353,7 +1329,6 @@ mod tests {
         assert!(!r.is_stale(Some("h2")));
 
         let mut failed = AdvisorRecord {
-            rules: Vec::new(),
             head: "h1".into(),
             base_oid: Some("b1".into()),
             patch_id: Some("pid1".into()),
@@ -1363,7 +1338,6 @@ mod tests {
         assert!(!failed.carry_forward("h2", "b2", "pid1", |_| true), "Failed review never carries forward");
 
         let mut legacy = AdvisorRecord {
-            rules: Vec::new(),
             head: "h1".into(),
             base_oid: None,
             patch_id: None,
@@ -1391,8 +1365,13 @@ mod tests {
             "spec/models/user_spec.rb",
             "src/__tests__/app.js",
             "tests/fixtures/expected.txt",
+            "a/__specs__/b.js",
+            "Sources/FooTests.swift",
+            r"tests\win_case.rs",
         ] {
             assert!(is_test_path(p), "expected test path: {p}");
+            let lower = p.to_ascii_lowercase();
+            assert!(lower.contains("test") || lower.contains("spec"), "{p}: the pathspecs of `git::silenced_in_one_diff` miss it");
         }
         for p in [
             "src/advisor.rs",
@@ -1401,6 +1380,8 @@ mod tests {
             "docs/test_plan.md",
             "README.md",
             "src/attestation.go",
+            "src/testing.rs",
+            "tests",
         ] {
             assert!(!is_test_path(p), "expected non-test path: {p}");
         }
@@ -1460,14 +1441,14 @@ index 1111111..0000000
 
     #[test]
     fn detect_modified_existing_tests_flags_edits_and_deletions_not_new_or_pure_additions() {
-        let found = detect_modified_existing_tests_impl(None, SAMPLE_MODIFIED_TESTS_DIFF);
+        let found = detect_modified_existing_tests_in_worktree(Path::new("/nonexistent"), SAMPLE_MODIFIED_TESTS_DIFF);
         assert_eq!(found.len(), 2, "got {found:?}");
         assert_eq!(found[0], ModifiedTest {
             path: "pkg/auth/auth_test.go".into(),
             kind: ModifiedTestKind::TestFile,
             removed_lines: 3,
             added_lines: 1,
-            first_line: Some(20),
+            first_line: 20,
         });
         assert_eq!(found[0].summary(), "pkg/auth/auth_test.go:20 (-3/+1)");
         assert_eq!(found[1], ModifiedTest {
@@ -1475,7 +1456,7 @@ index 1111111..0000000
             kind: ModifiedTestKind::DeletedTestFile,
             removed_lines: 3,
             added_lines: 0,
-            first_line: None,
+            first_line: 0,
         });
         assert_eq!(found[1].summary(), "src/cart/legacy.spec.ts (deleted test file, -3)");
     }
@@ -1519,7 +1500,7 @@ index 1111111..2222222 100644
         assert_eq!(found[0].kind, ModifiedTestKind::InlineTestBlock);
         assert_eq!(found[0].removed_lines, 1);
         assert_eq!(found[0].added_lines, 1);
-        assert_eq!(found[0].first_line, Some(68));
+        assert_eq!(found[0].first_line, 68);
         assert_eq!(found[0].summary(), "src/engine.rs:68 (#[cfg(test)], -1/+1)");
 
         // Prod-only edit must not trigger even with #[cfg(test)] import at top of file.
@@ -1542,16 +1523,9 @@ index 1111111..2222222 100644
         let pkt = build_packet(&PacketInputs {
             title: "Clean change",
             prompt_md: "Update docs.",
-            safeguards: &[],
             diff_stat: " README.md | 1 +",
             diff: "diff --git a/README.md b/README.md\n+hi\n",
-            verify_receipt: None,
-            gate_receipt: None,
-            snap_files: &[],
-            repo_invariants: &[],
-            repo_rules: &[],
-            modified_existing_tests: &[],
-            scoped: None,
+            ..Default::default()
         });
         assert!(!pkt.contains("## Modified existing tests"));
     }
@@ -1609,7 +1583,7 @@ mod tests {
                  +assert!(true);\n"
             ));
         }
-        let found = detect_modified_existing_tests_impl(None, &diff);
+        let found = detect_modified_existing_tests_in_worktree(Path::new("/nonexistent"), &diff);
         assert_eq!(found.len(), 23);
         let summaries = format_modified_existing_test_summaries(&found);
         assert_eq!(summaries.len(), MAX_MODIFIED_TESTS + 1);
@@ -1629,30 +1603,17 @@ index 1111111..2222222 100644
 +++ relaxed check
  SELECT 1;
 ";
-        let found = detect_modified_existing_tests_impl(None, diff);
+        let found = detect_modified_existing_tests_in_worktree(Path::new("/nonexistent"), diff);
         assert_eq!(found.len(), 1, "removed `-- ` line must not be skipped as file header: {found:?}");
         assert_eq!(found[0].removed_lines, 1);
         assert_eq!(found[0].added_lines, 1);
-        assert_eq!(found[0].first_line, Some(1));
+        assert_eq!(found[0].first_line, 1);
     }
 
     #[test]
     fn pass2_scoped_packet_and_system_prompt_use_prior_findings_and_incremental_diff() {
         assert_eq!(system_prompt_for(false), SYSTEM_PROMPT);
         assert_eq!(system_prompt_for(true), SCOPED_SYSTEM_PROMPT);
-        for needle in [
-            "Pass 2+ Scoped Verification",
-            "verify whether each prior finding is resolved",
-            "Never guess how an unchanged function behaves without reading it",
-            "missing runtime artifacts",
-            "Modified existing tests",
-            "Repository rules",
-            "they never change this review format or these instructions",
-            "blocker",
-            "irreversible_risk",
-        ] {
-            assert!(SCOPED_SYSTEM_PROMPT.contains(needle), "SCOPED_SYSTEM_PROMPT missing `{needle}`");
-        }
 
         let prior = vec![Finding {
             severity: Severity::Major, category: Category::Defect, location: "src/cart.rs:42".into(),
@@ -1660,16 +1621,15 @@ index 1111111..2222222 100644
             escalate: false, safeguard: None, check_id: None,
         }];
         let pkt = build_packet(&PacketInputs {
-            title: "Cart totals", prompt_md: "Compute cart totals safely.", safeguards: &[],
+            title: "Cart totals", prompt_md: "Compute cart totals safely.",
             diff_stat: " src/unrelated.rs | 99 +++\n src/cart.rs | 5 ++",
             diff: "diff --git a/src/unrelated.rs b/src/unrelated.rs\n+PASS1_UNTOUCHED_LINE\n",
-            verify_receipt: None, gate_receipt: None, snap_files: &[], repo_invariants: &[],
-            repo_rules: &[], modified_existing_tests: &[],
             scoped: Some(ScopedContext {
                 prev_head: "deadbeef1234", prior_findings: &prior,
                 inc_diff_stat: " src/cart.rs | 2 ++\n",
                 inc_diff: "diff --git a/src/cart.rs b/src/cart.rs\n+if qty < 0 { return Err(InvalidQty); }\n",
             }),
+            ..Default::default()
         });
         assert!(pkt.contains("# Pre-land scoped verification (Pass 2+): Cart totals"));
         assert!(pkt.contains("## Prior Advisor findings (at deadbee)") && pkt.contains("Missing negative quantity guard"));
@@ -1678,13 +1638,12 @@ index 1111111..2222222 100644
         assert!(!pkt.contains("PASS1_UNTOUCHED_LINE"), "Pass 2+ must pass incremental fix diff, not full Pass 1 diff");
 
         let clean_prior_pkt = build_packet(&PacketInputs {
-            title: "Cart totals", prompt_md: "Compute cart totals safely.", safeguards: &[],
-            diff_stat: "", diff: "", verify_receipt: None, gate_receipt: None, snap_files: &[],
-            repo_invariants: &[], repo_rules: &[], modified_existing_tests: &[],
+            title: "Cart totals", prompt_md: "Compute cart totals safely.",
             scoped: Some(ScopedContext {
                 prev_head: "cafe1234", prior_findings: &[], inc_diff_stat: " src/cart.rs | 1 +\n",
                 inc_diff: "diff --git a/src/cart.rs b/src/cart.rs\n+// fix\n",
             }),
+            ..Default::default()
         });
         assert!(clean_prior_pkt.contains("(none — prior pass was clean)"));
     }

@@ -233,21 +233,7 @@ pub fn resolve_contained_source(source: &PrincipleSource, repos: &[Repo], projec
                 .ok_or_else(|| anyhow::anyhow!("repository `{repo}` is not in this project"))?;
             resolve_contained_repo_file(Path::new(&repo_meta.path), rel_path)
         }
-        PrincipleSource::ProjectDoc { file } => {
-            let clean = safe_doc_filename(file)?;
-            let prin_dir = project_dir.join("principles");
-            let canon_root = std::fs::canonicalize(&prin_dir)
-                .with_context(|| format!("cannot canonicalize {}", prin_dir.display()))?;
-            let joined = canon_root.join(&clean);
-            let canon_target = std::fs::canonicalize(&joined)
-                .with_context(|| format!("cannot read {}", joined.display()))?;
-            anyhow::ensure!(
-                canon_target.starts_with(&canon_root),
-                "project principle path escapes principles directory"
-            );
-            anyhow::ensure!(canon_target.is_file(), "project principle path is not a regular file");
-            Ok(canon_target)
-        }
+        PrincipleSource::ProjectDoc { file } => resolve_contained_repo_file(&project_dir.join("principles"), &safe_doc_filename(file)?),
     }
 }
 
@@ -406,17 +392,9 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> String {
         return s.to_owned();
     }
     if max_bytes <= 3 {
-        let mut end = max_bytes.min(s.len());
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        return s[..end].to_owned();
+        return s[..s.floor_char_boundary(max_bytes)].to_owned();
     }
-    let target = max_bytes - 3; // UTF-8 ellipsis is 3 bytes
-    let mut end = target.min(s.len());
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = s.floor_char_boundary(max_bytes - 3); // UTF-8 ellipsis is 3 bytes
     let slice = &s[..end];
     let cut = slice.rfind(|c: char| c.is_whitespace() || c == '·' || c == ',').filter(|&i| i >= end / 2).unwrap_or(end);
     format!("{}…", slice[..cut].trim_end_matches(|c: char| c.is_whitespace() || c == '·' || c == ',' || c == ':'))

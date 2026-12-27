@@ -1,11 +1,9 @@
 //! Property-based tests (`tear-pbt`) for `loom-core`'s highest-risk pure modules:
 //! - `scope`: `OutsideGrant::covers` privilege-escalation bounds and path normalization safety
-//! - `openui`: panic-freedom and strict `MAX_DEPTH` / `MAX_WORK` / `MAX_TABLE_CELLS` caps
 //! - `report`: fence stripping, truncation limits, and decision-card safety
 //! - `thread_fsm`: arbitrary `Ev` sequence state-machine invariants
 
 use loom_core::model::{LimitPark, Retry, StateKind, ThreadState, Wait};
-use loom_core::openui::{self, Action, MAX_DEPTH, MAX_SOURCE_BYTES, MAX_TABLE_CELLS, Node};
 use loom_core::report::{self, CONSEQUENCE_LIMIT, LABEL_LIMIT, MAX_MESSAGES, MESSAGE_LIMIT, ReportStatus, SUMMARY_LIMIT};
 use loom_core::scope::{OutsideGrant, ScopeReach, covered_by_grants_with_roots, reach_of_with_roots};
 use loom_core::thread_fsm::{self, Ev};
@@ -226,163 +224,7 @@ fn scope_path_normalization_safety(case: PathCase) {
 }
 
 // =================================================================================================
-// 2. openui.rs
-// =================================================================================================
-
-const OPENUI_MAX_WORK: usize = 20_000;
-
-fn arb_openui_fragment() -> Gen<String> {
-    let token = g::constant_from(vec![
-        "root = ",
-        "a = ",
-        "b = ",
-        "Card([",
-        "Stack([",
-        "Row([",
-        "Text(\"",
-        "Heading(\"",
-        "Badge(\"",
-        "Table([\"A\",\"B\"], [",
-        "Button(\"go\", @ToAssistant(\"hi\"))",
-        "Button(\"url\", @OpenUrl(\"https://example.com\"))",
-        "Button(\"bad\", @OpenUrl(\"javascript:alert(1)\"))",
-        "@Count([1,2])",
-        "@Sum([1,2])",
-        "@Round(1.5, 1)",
-        "a",
-        "b",
-        "root",
-        "\"x\"",
-        "123",
-        "true",
-        "null",
-        "])",
-        "], title: \"t\")",
-        "\")",
-        ", ",
-        "\n",
-        "# comment\n",
-        "```openui\n",
-        "```\n",
-        "{label: \"k\", checked: true}",
-    ]);
-    g::one_of(vec![
-        g::string().max_len(256),
-        g::vec(token, 0..=40).map(|parts| parts.concat()),
-    ])
-}
-
-#[derive(Clone, Debug, Arbitrary)]
-struct OpenUiFuzzCase {
-    #[arbitrary(with = arb_openui_fragment())]
-    source: String,
-    streaming: bool,
-}
-
-#[tear_pbt::test(runs = 300)]
-fn openui_arbitrary_input_never_panics_and_obeys_caps(case: OpenUiFuzzCase) {
-    // split_blocks must never panic on any string.
-    let (blocks, _prose) = openui::split_blocks(&case.source);
-    for b in &blocks {
-        let _ = openui::parse(b, case.streaming);
-    }
-
-    let res = openui::parse(&case.source, case.streaming);
-    if case.source.len() > MAX_SOURCE_BYTES {
-        prop_assert!(res.is_err(), "oversized source must be rejected");
-        return;
-    }
-    if let Ok(doc) = res {
-        let depth = doc.max_depth();
-        prop_assert!(depth <= MAX_DEPTH, "depth {depth} exceeded MAX_DEPTH ({MAX_DEPTH})");
-
-        let cells = doc.table_cells();
-        prop_assert!(cells <= MAX_TABLE_CELLS, "table cells {cells} exceeded MAX_TABLE_CELLS ({MAX_TABLE_CELLS})");
-
-        let nodes = doc.nodes();
-        prop_assert!(nodes.len() <= OPENUI_MAX_WORK, "node count {} exceeded MAX_WORK ({OPENUI_MAX_WORK})", nodes.len());
-
-        // Every accepted OpenUrl action must be http(s) with no whitespace or control characters.
-        for n in nodes {
-            if let Node::Button { action: Action::OpenUrl(url), .. } = n {
-                let lower = url.to_ascii_lowercase();
-                prop_assert!(lower.starts_with("http://") || lower.starts_with("https://"), "non-http URL accepted: {url:?}");
-                prop_assert!(!url.chars().any(|c| c.is_whitespace() || c.is_control()), "unsafe chars in URL: {url:?}");
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, Arbitrary)]
-struct OpenUiCapCase {
-    #[arbitrary(with = g::usize_range(1..=(MAX_DEPTH + 4)))]
-    depth: usize,
-    via_refs: bool,
-    #[arbitrary(with = g::usize_range(1..=25))]
-    cols: usize,
-    #[arbitrary(with = g::usize_range(0..=30))]
-    rows: usize,
-    #[arbitrary(with = g::usize_range(1..=14))]
-    dag_levels: usize,
-    #[arbitrary(with = g::usize_range(2..=4))]
-    dag_fanout: usize,
-}
-
-#[tear_pbt::test(runs = 200)]
-fn openui_structured_caps_depth_work_and_table_cells(case: OpenUiCapCase) {
-    // 1. Depth cap (both direct nesting and reference chains).
-    let depth_src = if case.via_refs {
-        let mut s = String::new();
-        for i in 0..(case.depth - 1) {
-            s.push_str(&format!("n{i} = Stack([n{}])\n", i + 1));
-        }
-        s.push_str(&format!("n{} = Text(\"leaf\")\nroot = n0\n", case.depth - 1));
-        s
-    } else {
-        format!("root = {}Text(\"leaf\"){}", "Stack([".repeat(case.depth - 1), "])".repeat(case.depth - 1))
-    };
-    let depth_res = openui::parse(&depth_src, false);
-    if case.depth > MAX_DEPTH {
-        prop_assert!(depth_res.is_err(), "depth {} (via_refs={}) should have been rejected", case.depth, case.via_refs);
-    } else {
-        let doc = depth_res.unwrap_or_else(|e| panic!("depth {} should parse: {e}", case.depth));
-        prop_assert_eq!(doc.max_depth(), case.depth);
-    }
-
-    // 2. Table cell cap (`cols * rows.max(1) <= MAX_TABLE_CELLS`).
-    let col_list = (0..case.cols).map(|i| format!("\"c{i}\"")).collect::<Vec<_>>().join(",");
-    let row_item = format!("[{}]", (0..case.cols).map(|_| "\"v\"").collect::<Vec<_>>().join(","));
-    let row_list = (0..case.rows).map(|_| row_item.as_str()).collect::<Vec<_>>().join(",");
-    let table_src = format!("root = Table([{col_list}], [{row_list}])");
-    let expected_cells = case.cols * case.rows.max(1);
-    let table_res = openui::parse(&table_src, false);
-    if table_src.len() <= MAX_SOURCE_BYTES {
-        if expected_cells > MAX_TABLE_CELLS {
-            prop_assert!(table_res.is_err(), "table with {expected_cells} cells should be rejected");
-        } else {
-            let doc = table_res.unwrap_or_else(|e| panic!("table with {expected_cells} cells should parse: {e}"));
-            prop_assert_eq!(doc.table_cells(), expected_cells);
-        }
-    }
-
-    // 3. Exponential DAG expansion cap (`MAX_WORK`): keep depth <= MAX_DEPTH so only MAX_WORK triggers.
-    let mut dag_src = String::new();
-    for i in 0..case.dag_levels {
-        let kids = vec![format!("d{}", i + 1); case.dag_fanout].join(", ");
-        dag_src.push_str(&format!("d{i} = Stack([{kids}])\n"));
-    }
-    dag_src.push_str(&format!("d{} = Text(\"x\")\nroot = d0\n", case.dag_levels));
-    let total_leaves = case.dag_fanout.saturating_pow(case.dag_levels as u32);
-    let dag_res = openui::parse(&dag_src, false);
-    if total_leaves > OPENUI_MAX_WORK {
-        prop_assert!(dag_res.is_err(), "exponential DAG ({}^{} leaves) must hit MAX_WORK", case.dag_fanout, case.dag_levels);
-    } else if let Ok(doc) = dag_res {
-        prop_assert!(doc.nodes().len() <= OPENUI_MAX_WORK);
-    }
-}
-
-// =================================================================================================
-// 3. report.rs
+// 2. report.rs
 // =================================================================================================
 
 fn arb_report_text() -> Gen<String> {
@@ -536,7 +378,7 @@ fn report_fence_stripping_and_limits_on_structured_payloads(case: StructuredRepo
 }
 
 // =================================================================================================
-// 4. thread_fsm.rs
+// 3. thread_fsm.rs
 // =================================================================================================
 
 #[derive(Clone, Copy, Debug, Arbitrary)]
@@ -852,7 +694,7 @@ fn thread_fsm_every_reachable_state_and_event_preserves_invariants() {
 }
 
 // =================================================================================================
-// 5. store.rs (StoreFs + FaultFs write_atomic & append_jsonl crash boundaries)
+// 4. store.rs (StoreFs + FaultFs write_atomic & append_jsonl crash boundaries)
 // =================================================================================================
 
 #[derive(Clone, Copy, Debug, Arbitrary)]

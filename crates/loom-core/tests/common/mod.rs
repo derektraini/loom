@@ -338,6 +338,10 @@ impl H {
     pub fn thread_calls(&self, tid: &str) -> Vec<Value> {
         self.calls().into_iter().filter(|c| c["env"]["LOOM_THREAD_ID"] == tid).collect()
     }
+    /// The text of every turn a thread was sent, across its processes.
+    pub fn thread_turns(&self, tid: &str) -> Vec<String> {
+        self.thread_calls(tid).iter().flat_map(|c| c["turns"].as_array().cloned().unwrap_or_default()).filter_map(|s| s["text"].as_str().map(str::to_owned)).collect()
+    }
     pub fn coordinator_prompts(&self) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -363,7 +367,6 @@ impl H {
     pub fn memory(&self) -> loom_core::memory::Memory {
         loom_core::memory::Memory::new(self.store.memory_dir(&self.slug))
     }
-    /// Wait until the coordinator has nothing running or queued.
     /// Wait until the hub has finished reacting: after [`H::send`], the coordinator went busy and
     /// idle again since that message; in every case the coordinator is idle and no event arrived
     /// for 60 ms. (A fixed sleep here returned before a loaded hub had even started the turn.)
@@ -524,9 +527,6 @@ pub trait OnDisk: serde::Serialize {
     fn title(&self) -> String {
         self.field("title")
     }
-    fn model(&self) -> String {
-        self.field("model")
-    }
     fn question(&self) -> String {
         self.field("question")
     }
@@ -547,9 +547,6 @@ pub trait OnDisk: serde::Serialize {
     }
     fn event(&self) -> String {
         self.field("event")
-    }
-    fn effort(&self) -> String {
-        self.field("effort")
     }
     fn step(&self) -> String {
         self.field("step")
